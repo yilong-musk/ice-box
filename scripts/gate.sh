@@ -73,6 +73,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
   echo "== vitest =="
   (cd apps/desktop && npm test)
 
+  echo "== shellcheck =="
+  git ls-files -z '*.sh' | xargs -0 shellcheck
+
   echo "== gate-local scope fixtures =="
   bash "$ROOT/scripts/test-gate-local.sh"
 

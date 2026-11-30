@@ -18,6 +18,7 @@ mod tray_delay;
 /// events itself, so a click on it leaves the menu open for the running test.
 #[cfg(target_os = "macos")]
 mod tray_delay_view;
+mod tray_labels;
 mod tray_panel;
 #[cfg(target_os = "macos")]
 mod tray_speed;

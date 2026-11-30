@@ -30,7 +30,7 @@
 #             parallel), desktop Vitest, fast version Vitest when the website
 #             entry changes, website installer-link tests, and website build
 #             + mobile Live Demo smoke (reusing cached Playwright Chromium)
-#   fixtures  `bash -n` on changed scripts plus all release/updater/signing/
+#   fixtures  `bash -n` and shellcheck on changed scripts plus all release/updater/signing/
 #             Android/gate-local fixture suites in parallel
 #
 # `cargo fmt --check`, the Rust toolchain pin check, and the documentation
@@ -83,6 +83,7 @@ run_fixtures=0
 # Changed shell scripts, syntax-checked in the fixtures bucket.
 changed_scripts=()
 
+# shellcheck disable=SC2034 # value and existing are read inside the eval.
 add_unique() {
   local array_name="$1"
   local value="$2"
@@ -98,10 +99,8 @@ add_unique() {
 
 is_desktop_test_path() {
   case "$1" in
-  apps/desktop/src/*.test.ts | apps/desktop/src/*.test.tsx | \
-    apps/desktop/src/*/*.test.ts | apps/desktop/src/*/*.test.tsx | \
-    apps/desktop/src/*/*/*.test.ts | apps/desktop/src/*/*/*.test.tsx | \
-    apps/desktop/src/test/*)
+  # A case `*` also matches `/`, so these cover nested directories.
+  apps/desktop/src/*.test.ts | apps/desktop/src/*.test.tsx | apps/desktop/src/test/*)
     return 0
     ;;
   *)
@@ -562,6 +561,7 @@ batch_add() {
   (
     _TASK_T0="$SECONDS"
     _TASK_RC_FILE="$rc_file"
+    # shellcheck disable=SC2030 # the child drops the parent's pid list on purpose.
     ACTIVE_PIDS=()
     trap finish_task EXIT
     trap 'exit 130' INT
@@ -575,6 +575,7 @@ batch_add() {
   BATCH_LOGS+=("$log_file")
   BATCH_RCS+=("$rc_file")
   BATCH_STARTS+=("$start_s")
+  # shellcheck disable=SC2031 # the subshell's reset above must not reach here.
   ACTIVE_PIDS+=("$pid")
 }
 
@@ -588,7 +589,7 @@ batch_wait() {
   while [[ "$i" -lt "$count" ]]; do
     wait "${BATCH_PIDS[$i]}" 2>/dev/null || true
     local rc=1
-    local elapsed=$((SECONDS - BATCH_STARTS[$i]))
+    local elapsed=$((SECONDS - BATCH_STARTS[i]))
     if [[ -f "${BATCH_RCS[$i]}" ]]; then
       read -r rc elapsed <"${BATCH_RCS[$i]}" || true
     fi
@@ -769,12 +770,17 @@ run_bash_syntax_checks() {
   for script in ${changed_scripts[@]+"${changed_scripts[@]}"}; do
     bash -n "$script" || return $?
   done
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck ${changed_scripts[@]+"${changed_scripts[@]}"} || return $?
+  else
+    echo "gate-local: shellcheck not installed; CI runs it on every script"
+  fi
 }
 
 run_fixtures_bucket() {
   batch_reset
   if [[ "${#changed_scripts[@]}" -gt 0 ]]; then
-    batch_add "bash -n (changed scripts)" run_bash_syntax_checks
+    batch_add "bash -n + shellcheck (changed scripts)" run_bash_syntax_checks
   fi
 
   local fixture
