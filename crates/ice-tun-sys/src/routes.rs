@@ -3,7 +3,7 @@
 //! Shared auto-route model and route-probe helpers (`docs/tun.md`).
 //!
 //! The sub-range sets sing-box installs for `auto_route` on macOS (verified
-//! live in the T0 spike). Both the host-free fake backend and the macOS
+//! live). Both the host-free fake backend and the macOS
 //! backend derive the owned-route set from here, so tests assert the same
 //! shape the native path produces. The probe helpers are shared by the
 //! macOS and Windows backends (host-free parsing, never OS mutations).

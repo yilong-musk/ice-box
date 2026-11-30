@@ -2314,14 +2314,11 @@ fn restore_runtime_config_from_bak_missing_returns_false() {
 #[test]
 fn tun_gate_status_is_stable_per_platform() {
     let macos = tun_gate_for(HostPlatform::MacOs);
-    assert!(macos.ready, "macos_tun_ready is green after the T0 spike");
+    assert!(macos.ready, "macos_tun_ready");
     assert_eq!(macos.reason, None);
 
     let windows = tun_gate_for(HostPlatform::Windows);
-    assert!(
-        windows.ready,
-        "windows_tun_ready is green after the V1-V13 host spike"
-    );
+    assert!(windows.ready, "windows_tun_ready");
     assert_eq!(windows.reason, None);
 
     let linux = tun_gate_for(HostPlatform::Linux);

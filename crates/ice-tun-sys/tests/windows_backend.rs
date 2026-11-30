@@ -94,7 +94,7 @@ fn win_config() -> TunConfig {
 }
 
 /// Destinations the fake core installs for the adapter (the sample set the
-/// backend probes; the real set is a T0 spike item).
+/// backend probes).
 fn fake_owned_destinations() -> Vec<&'static str> {
     vec![
         "10.0.0.0/8",

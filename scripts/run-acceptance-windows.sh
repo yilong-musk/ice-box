@@ -7,13 +7,15 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=scripts/cargo-test-lib.sh
+source "$ROOT/scripts/cargo-test-lib.sh"
 
 echo "========== workspace gate =========="
 bash scripts/gate.sh
 
 echo ""
 echo "========== headless acceptance =========="
-cargo test -p ice-runtime --lib acceptance::tests:: -- --nocapture
+cargo_test_selected -p ice-runtime --lib acceptance::tests:: -- --nocapture
 
 if [[ "${OS:-}" != "Windows_NT" ]]; then
   echo "Skip live Windows tests (not Windows)"
@@ -27,16 +29,16 @@ fi
 
 echo ""
 echo "========== WinInet proxy roundtrip =========="
-cargo test -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture
-cargo test -p ice-proxy-sys restore_preserves_prior_user_proxy -- --ignored --nocapture
+cargo_test_selected -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture
+cargo_test_selected -p ice-proxy-sys restore_preserves_prior_user_proxy -- --ignored --nocapture
 
 echo ""
 echo "========== live acceptance (sing-box + mode switching via Clash API) =========="
-cargo test -p ice-runtime --lib acceptance::live:: -- --ignored --nocapture
+cargo_test_selected -p ice-runtime --lib acceptance::live:: -- --ignored --nocapture
 
 echo ""
 echo "========== WinInet restore check (after live tests) =========="
-cargo test -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture
+cargo_test_selected -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture
 
 echo ""
 echo "========== Manual only (not automated) =========="

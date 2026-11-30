@@ -18,6 +18,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=scripts/cargo-test-lib.sh
+source "$ROOT/scripts/cargo-test-lib.sh"
 
 if [[ "$(uname -s)" != MINGW* && "$(uname -s)" != MSYS* && "$(uname -s)" != CYGWIN* && "${OS:-}" != "Windows_NT" ]]; then
   echo "Windows TUN live acceptance must run on a Windows host" >&2
@@ -40,7 +42,7 @@ fi
 
 echo ""
 echo "== TUN enable -> mixed curl -> disable -> adapter removal =="
-cargo test -p ice-runtime --lib acceptance::live::live_tun_enable_curl_disable -- --ignored --nocapture
+cargo_test_selected -p ice-runtime --lib acceptance::live::live_tun_enable_curl_disable -- --ignored --nocapture
 
 echo ""
 echo "Windows TUN acceptance: OK (production backend)"
