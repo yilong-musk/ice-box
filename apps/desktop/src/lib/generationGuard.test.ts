@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it } from "vitest";
+import {
+  formatListenValidationError,
+  formatPortValidationError,
+  isLoopbackListenHost,
+  parsePortInput,
+} from "./listenValidation";
+describe("listenValidation", () => {
+  it("parsePortInput accepts valid ports", () => {
+    expect(parsePortInput("17890")).toBe(17890);
+    expect(parsePortInput("1024")).toBe(1024);
+    expect(parsePortInput("65535")).toBe(65535);
+  });
+
+  it("parsePortInput rejects out of range and empty", () => {
+    expect(parsePortInput("")).toBeUndefined();
+    expect(parsePortInput("0")).toBeUndefined();
+    expect(parsePortInput("1023")).toBeUndefined();
+    expect(parsePortInput("99999")).toBeUndefined();
+    expect(parsePortInput("abc")).toBeUndefined();
+  });
+
+  it("formatPortValidationError is readable", () => {
+    expect(formatPortValidationError("Mixed port")).toContain("1024");
+  });
+
+  it("isLoopbackListenHost accepts backend loopback hosts", () => {
+    expect(isLoopbackListenHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackListenHost("localhost")).toBe(true);
+    expect(isLoopbackListenHost("[::1]")).toBe(true);
+  });
+
+  it("isLoopbackListenHost rejects non-loopback listens", () => {
+    expect(isLoopbackListenHost("0.0.0.0")).toBe(false);
+    expect(isLoopbackListenHost("192.168.1.1")).toBe(false);
+    expect(isLoopbackListenHost("::")).toBe(false);
+  });
+
+  it("formatListenValidationError is readable", () => {
+    expect(formatListenValidationError("Mixed listen")).toContain("loopback");
+  });
+});

@@ -1,0 +1,102 @@
+name: Linux gate
+description: Install the Linux prerequisites and run the full workspace gate.
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: "1.94.1"
+        components: rustfmt, clippy
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ice-box-${{ runner.os }}
+        cache-on-failure: true
+
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "22"
+        cache: npm
+        cache-dependency-path: |
+          apps/desktop/package-lock.json
+          apps/website/package-lock.json
+
+    # The Ubuntu mirror the runners use is sometimes slow enough to add minutes
+    # to the job, so downloaded .deb files are kept in a cached directory and
+    # only packages missing from it are fetched. This covers both the system
+    # dependencies and the ones Playwright installs for Chromium.
+    - name: Point apt at a cacheable archive directory
+      id: apt-cache-dir
+      shell: bash
+      run: |
+        dir="$HOME/.cache/apt-archives"
+        mkdir -p "$dir/partial"
+        # Sandbox::User root: the _apt user cannot write into $HOME.
+        printf '%s\n' \
+          "Dir::Cache::Archives \"$dir\";" \
+          'APT::Keep-Downloaded-Packages "true";' \
+          'APT::Sandbox::User "root";' \
+          | sudo tee /etc/apt/apt.conf.d/99ci-archive-cache >/dev/null
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        echo "os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+        echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v6
+      with:
+        path: ${{ steps.apt-cache-dir.outputs.dir }}
+        # A new runner image, package list or Playwright version (whose
+        # install-deps packages land here too) saves a fresh cache, seeded from
+        # the closest older one so only changed packages are downloaded.
+        key: apt-${{ steps.apt-cache-dir.outputs.image }}-${{ hashFiles('.github/actions/gate-linux/action.yml', 'apps/website/package-lock.json') }}
+        restore-keys: |
+          apt-${{ steps.apt-cache-dir.outputs.image }}-
+          apt-${{ steps.apt-cache-dir.outputs.os }}-
+
+    - name: Install system dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+          libayatana-appindicator3-dev librsvg2-dev libssl-dev minisign
+
+    - name: Install frontend deps
+      shell: bash
+      working-directory: apps/desktop
+      run: npm ci
+
+    - name: Install website deps
+      shell: bash
+      working-directory: apps/website
+      run: npm ci
+
+    - name: Resolve Playwright version
+      id: playwright
+      shell: bash
+      working-directory: apps/website
+      run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v6
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+    - name: Install Playwright Chromium
+      shell: bash
+      working-directory: apps/website
+      run: |
+        # A no-op when the browser came from the cache.
+        npx playwright install chromium
+        npx playwright install-deps chromium
+
+    - name: Prepare apt archives for caching
+      shell: bash
+      run: |
+        # Drop packages superseded upstream so the cache does not keep growing,
+        # and hand the directory to the runner user so the cache can save it.
+        sudo apt-get autoclean
+        sudo chown -R "$(id -u):$(id -g)" "${{ steps.apt-cache-dir.outputs.dir }}"
+
+    - name: Workspace gate (G9.10)
+      shell: bash
+      run: bash scripts/gate.sh

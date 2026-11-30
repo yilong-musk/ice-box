@@ -1,0 +1,16 @@
+vless://11111111-2222-4333-8444-555555555555@ap1.example.com:443?type=ws&encryption=none&host=ap1.example.com&path=%2Fproxy%2Fap&headerType=none&quicSecurity=none&serviceName=&security=tls&fp=safari&insecure=0&sni=ap1.example.com#AP-01%7C900%20GB
+vless://11111111-2222-4333-8444-555555555555@eu1.example.com:36458?type=tcp&encryption=none&host=&path=&headerType=none&quicSecurity=none&serviceName=&security=tls&flow=xtls-rprx-vision&fp=safari&insecure=1&sni=www.example.com&pcs=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef#EU-01%7CISP-A
+vless://11111111-2222-4333-8444-555555555555@eu2.example.com:27786?type=tcp&encryption=none&host=&path=&headerType=none&quicSecurity=none&serviceName=&security=reality&flow=xtls-rprx-vision&fp=ios&insecure=0&sni=www.example.org&pbk=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI&sid=deadbeef#EU-02%7CISP-B
+vless://11111111-2222-4333-8444-555555555555@ap2.example.com:443?type=ws&encryption=none&host=ap2.example.com&path=%2Fproxy%2Fap2&headerType=none&quicSecurity=none&serviceName=&security=tls&fp=safari&insecure=0&sni=ap2.example.com#AP-02%7CISP-C
+hysteria2://11111111-2222-4333-8444-555555555555@eu3.example.com:60000/?insecure=false&sni=www.example.com&pinSHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&mport=60000-65530#EU-03%7CISP-A
+hysteria2://secret%40word@hy2.example.com:8443?insecure=1&sni=hy2.example.com&obfs=salamander&obfs-password=salty#EU-01
+hysteria://example.com:443?protocol=udp&auth=sekret&insecure=1&sni=example.com&obfs=xplus&upmbps=100&downmbps=200&alpn=h3#HYS-01
+trojan://trojan-pass@trojan.example.com:443?type=ws&host=cdn.example.com&path=%2Ftrojan&sni=cdn.example.com&allowInsecure=1&fp=chrome&alpn=h2%2Chttp%2F1.1#TROJAN-01
+vmess://eyJ2IjogIjIiLCAicHMiOiAiVk1FU1MtMDEiLCAiYWRkIjogInZtZXNzLmV4YW1wbGUuY29tIiwgInBvcnQiOiAiNDQzIiwgImlkIjogIjExMTExMTExLTIyMjItNDMzMy04NDQ0LTU1NTU1NTU1NTU1NSIsICJhaWQiOiAiMCIsICJzY3kiOiAiYXV0byIsICJuZXQiOiAid3MiLCAidHlwZSI6ICJub25lIiwgImhvc3QiOiAiY2RuLmV4YW1wbGUuY29tIiwgInBhdGgiOiAiL3ZtZXNzIiwgInRscyI6ICJ0bHMiLCAic25pIjogImNkbi5leGFtcGxlLmNvbSIsICJhbHBuIjogImgyLGh0dHAvMS4xIiwgImZwIjogImNocm9tZSJ9
+tuic://11111111-2222-4333-8444-555555555555:token123@tuic.example.com:443?sni=tuic.example.com&alpn=h3&congestion_control=bbr&allow_insecure=1&udp_relay_mode=native#TUIC-01
+ss://YWVzLTEyOC1nY206c2VjcmV0@ss.example.com:8388#SS-01
+ss://YWVzLTEyOC1nY206c2VjcmV0@ss.example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dss.example.com#SS-plugin
+socks5://user:pass@socks.example.com:1080#SOCKS-01
+http://user:pass@http.example.com:8080#HTTP-01
+wireguard://AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=@wg.example.com:443?privatekey=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=&presharedkey=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=&reserved=0,1,2&address=10.0.0.1%2F32&mtu=1420#WG-01
+ssr://cmFuc2RvbV9zZXJ2ZXI6ODM4ODpvcmlnaW46YWVzLTI1Ni1jZmI6cGxhaW46bmV4dD9vYnZzcGFyYW09JnJlbWFya3M9U1NSLTAx

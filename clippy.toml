@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Thresholds for the workspace clippy policy in Cargo.toml.
+
+# A function taking more positional arguments than this must group them into a
+# struct, so every call site names what it passes.
+too-many-arguments-threshold = 7

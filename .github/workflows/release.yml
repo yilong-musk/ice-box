@@ -1,0 +1,929 @@
+name: Release
+run-name: >-
+  Release (${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'release' }})${{ github.event_name == 'push' && format(' {0}', github.ref_name) || (inputs.tag != '' && format(' {0}', inputs.tag) || '') }}
+
+on:
+  push:
+    tags:
+      - "v*"
+  # Manual runs use the current main commit:
+  #   preflight  validate the tag, version sources, CI status, and
+  #              the real signing/Android secrets; no build, no tag
+  #   release    the same checks, then create the tag on that commit, build,
+  #              and publish (the alternative to pushing the tag by hand). If
+  #              the tag already exists, the run resumes that tag's commit
+  #              instead, like re-running a tag push
+  #   rehearse   build main's current version and stage it as a throwaway draft
+  #              under a rehearsal-<run id> name, run every publish check except
+  #              the final publish, then delete the draft
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z); ignored by rehearse
+        required: false
+        type: string
+      mode:
+        description: What to run
+        required: true
+        default: preflight
+        type: choice
+        options:
+          - preflight
+          - release
+          - rehearse
+
+# Least privilege: only the tag and publish jobs write to the repository.
+permissions:
+  contents: read
+
+# Serialize every release run, including different tags: a slower older build
+# must not publish after a newer tag and move GitHub's "latest" backwards.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # scripts/verify-ci-status.sh reads the CI check runs of the commit.
+      checks: read
+      # scripts/verify-release-environment.sh reads the environment's rules.
+      actions: read
+    outputs:
+      prerelease: ${{ steps.check.outputs.prerelease }}
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+      mode: ${{ steps.check.outputs.mode }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Validate tag, version sources, secrets, and signing key
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_MODE: ${{ inputs.mode }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          git rev-parse --verify --quiet origin/main >/dev/null
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            mode="$INPUT_MODE"
+            commit="$(git rev-parse HEAD)"
+            if [[ "$mode" == rehearse ]]; then
+              # Rehearse whatever main currently carries; that version is
+              # usually already released, so the newer-than checks are skipped.
+              TAG="v$(python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')"
+            else
+              TAG="$INPUT_TAG"
+              if [[ -z "$TAG" ]]; then
+                echo "the $mode mode needs the tag input" >&2
+                exit 1
+              fi
+            fi
+            # An existing tag fixes the release commit: "Re-run all jobs" after
+            # the tag job, or a new dispatch for a tag whose build failed,
+            # resumes that commit even after main moved on, exactly like
+            # re-running a tag push. Validate the files of that commit.
+            if [[ "$mode" == release ]] && git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+              commit="$(git rev-list -n 1 "$TAG")"
+              echo "note: tag $TAG already exists; resuming its commit $commit"
+              git checkout --quiet --detach "$commit"
+            fi
+            echo "$mode: validating $TAG at $commit"
+          else
+            mode=release
+            TAG="$GITHUB_REF_NAME"
+            # Tags pushed from an unmerged release branch must not publish.
+            commit="$(git rev-list -n 1 "$TAG")"
+          fi
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "$TAG ($commit) is not reachable from main" >&2
+            exit 1
+          fi
+
+          {
+            echo "mode=$mode"
+            echo "tag=$TAG"
+            echo "version=${TAG#v}"
+            echo "sha=$commit"
+            if [[ "$mode" == preflight ]]; then
+              echo "build=false"
+            else
+              echo "build=true"
+            fi
+            if [[ "$TAG" == *-* ]]; then
+              echo "prerelease=true"
+            else
+              echo "prerelease=false"
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+          # The release builds do not re-run the gate: they rely on the CI run
+          # on main for this exact commit.
+          bash scripts/verify-ci-status.sh "$commit"
+
+          # The publish job deploys to the `release` environment from this
+          # run's ref; fail now, not after the builds (including in preflight
+          # dry runs), if its rules reject it.
+          bash scripts/verify-release-environment.sh "$GITHUB_REF"
+
+          # A published release is verification-only on a rerun, so it does
+          # not need the signing secrets. A new or draft release still needs
+          # them and must be newer than every published release and tag.
+          if [[ "$mode" == rehearse ]]; then
+            release_state=rehearse
+          else
+            release_state="$(bash scripts/gh-release-state.sh "$TAG")"
+          fi
+          args=()
+          if [[ "$release_state" == "false" ]]; then
+            args+=(--allow-existing)
+          else
+            missing=0
+            for name in TAURI_SIGNING_PRIVATE_KEY ANDROID_KEYSTORE_BASE64 \
+              ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              if [[ -z "${!name:-}" ]]; then
+                echo "GitHub Actions secret $name is empty" >&2
+                missing=1
+              fi
+            done
+            test "$missing" -eq 0
+
+            # A wrong key would leave every installed client unable to verify
+            # the update; catch it before the platform builds start. Validate
+            # the Android keystore too so a bad base64/password/alias does not
+            # waste the Android build.
+            bash scripts/verify-signing-key.sh
+            bash scripts/verify-android-keystore.sh
+          fi
+
+          if [[ "$release_state" == rehearse ]]; then
+            args+=(--allow-existing)
+          elif [[ "$release_state" != "false" ]]; then
+            latest_tags="$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false) | .tag_name')"
+            while IFS= read -r latest; do
+              if [[ -n "$latest" ]]; then
+                args+=(--latest-tag "$latest")
+              fi
+            done <<< "$latest_tags"
+
+            # A newer tag without a release must also block an older release.
+            # Ignore non-release tags (e.g. a temporary v-test tag) and tags
+            # that are not on main so they cannot break the semver checks.
+            source scripts/version-lib.sh
+            existing_tags="$(git tag -l 'v*' | grep -Fvx "$TAG" || true)"
+            while IFS= read -r existing; do
+              if [[ -z "$existing" ]]; then
+                continue
+              fi
+              if release_version "$existing" >/dev/null 2>&1; then
+                if git merge-base --is-ancestor "$existing" origin/main 2>/dev/null; then
+                  args+=(--existing-tag "$existing")
+                else
+                  echo "note: ignoring tag not reachable from main: $existing"
+                fi
+              else
+                echo "note: ignoring non-release tag $existing"
+              fi
+            done <<< "$existing_tags"
+          fi
+          bash scripts/release-preflight.sh "$TAG" "${args[@]}"
+
+  # The release does not re-run the gate: the preflight requires the CI run on
+  # main to have passed for the exact commit being released.
+
+  # The single gate for every build and publish job: it runs whenever the
+  # preflight asks for a build, so the jobs after it need no `if:` of their own.
+  # Manual `release` runs also create the tag here, on the commit the preflight
+  # validated. A tag pushed with GITHUB_TOKEN does not start another workflow
+  # run, so this run carries on with the build and publish jobs.
+  tag:
+    name: Create tag
+    needs: preflight
+    if: needs.preflight.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+      SHA: ${{ needs.preflight.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - name: Create and push the annotated tag
+        # Tag pushes already have their tag; rehearsals never create one.
+        if: github.event_name == 'workflow_dispatch' && needs.preflight.outputs.mode == 'release'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The preflight already resolved an existing tag to its commit;
+          # this only catches a tag pushed by someone else in the meantime.
+          git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || true
+          if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+            if [[ "$(git rev-list -n 1 "$TAG")" != "$SHA" ]]; then
+              echo "tag $TAG was created on another commit after the preflight" >&2
+              exit 1
+            fi
+            echo "tag $TAG already points at $SHA"
+            exit 0
+          fi
+          git tag -a "$TAG" -m "ice-box $TAG" "$SHA"
+          git push origin "refs/tags/$TAG"
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: [preflight, tag]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.94.1"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ice-box-${{ runner.os }}
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install frontend deps
+        run: npm ci
+        working-directory: apps/desktop
+
+      - name: Fetch sing-box binary
+        run: ./scripts/fetch-singbox.sh mac-arm64
+
+      - name: Build app bundle (tauri build)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build -- --config src-tauri/tauri.updater.conf.json
+        working-directory: apps/desktop
+
+      - name: Verify privileged helper embedded (T5)
+        run: |
+          APP=$(find target/release/bundle/macos -name '*.app' -maxdepth 1 | head -n 1)
+          test -n "$APP"
+          test -x "$APP/Contents/Resources/ice-helper"
+          echo "helper embedded: $APP/Contents/Resources/ice-helper"
+
+      - name: Verify app bundle code signature (R3)
+        run: |
+          APP=$(find target/release/bundle/macos -name '*.app' -maxdepth 1 | head -n 1)
+          test -n "$APP"
+          bash scripts/verify-macos-code-sign.sh "$APP"
+
+      - name: Verify macOS architecture and DMG name
+        run: |
+          APP=$(find target/release/bundle/macos -name '*.app' -maxdepth 1 | head -n 1)
+          test -n "$APP"
+          BIN="$APP/Contents/MacOS/ice-box"
+          test -x "$BIN"
+          archs="$(lipo -archs "$BIN")"
+          echo "app architectures: $archs"
+          case " $archs " in
+          *" arm64 "*) ;;
+          *)
+            echo "expected an arm64 binary, got: $archs" >&2
+            exit 1
+            ;;
+          esac
+          case " $archs " in
+          *" x86_64 "*)
+            echo "unexpected x86_64 slice: $archs" >&2
+            exit 1
+            ;;
+          esac
+          shopt -s nullglob
+          dmg=(target/release/bundle/dmg/*.dmg)
+          test "${#dmg[@]}" -eq 1
+          expected="ice-box_${VERSION}_aarch64.dmg"
+          case "$(basename "${dmg[0]}")" in
+          "$expected") ;;
+          *)
+            echo "unexpected DMG name: ${dmg[0]} (expected $expected)" >&2
+            exit 1
+            ;;
+          esac
+          echo "release DMG: ${dmg[0]}"
+
+      - name: Verify updater artifacts (macOS)
+        run: |
+          shopt -s nullglob
+          tar=(target/release/bundle/macos/*.app.tar.gz)
+          sig=(target/release/bundle/macos/*.app.tar.gz.sig)
+          test "${#tar[@]}" -eq 1
+          test "${#sig[@]}" -eq 1
+          test -s "${sig[0]}"
+          echo "updater archive: ${tar[0]}"
+          echo "updater signature: ${sig[0]}"
+
+      - name: Package and verify CLI archive (macOS arm64)
+        run: bash scripts/package-cli.sh --platform mac-arm64 --version "$VERSION"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ice-box-macos
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/*.app.tar.gz.sig
+            target/release/cli-dist/*.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (NSIS)
+    needs: [preflight, tag]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.94.1"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ice-box-${{ runner.os }}
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install frontend deps
+        run: npm ci
+        working-directory: apps/desktop
+
+      - name: Fetch sing-box binary
+        run: ./scripts/fetch-singbox.sh win
+
+      # Cache the Tauri NSIS toolset and retry transient 5xx downloads on cache
+      # miss, matching ci.yml's windows-build hardening.
+      - name: Resolve Tauri CLI version
+        id: tauri-cli
+        run: echo "version=$(node -p "require('@tauri-apps/cli/package.json').version")" >> "$GITHUB_OUTPUT"
+        working-directory: apps/desktop
+
+      - name: Restore Tauri NSIS toolset
+        id: nsis-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/tauri
+          key: tauri-nsis-${{ runner.os }}-${{ steps.tauri-cli.outputs.version }}
+
+      - name: Build app bundle (tauri build, NSIS)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >-
+          bash ../../scripts/retry-tauri-build.sh
+          --label "NSIS toolset"
+          --cache-hit "${{ steps.nsis-cache.outputs.cache-hit || 'false' }}"
+          --clear-cache-dir "$HOME/AppData/Local/tauri"
+          -- npm run build:win -- --config src-tauri/tauri.updater.conf.json
+        working-directory: apps/desktop
+
+      - name: Verify updater artifacts (Windows)
+        run: |
+          shopt -s nullglob
+          exe=(target/release/bundle/nsis/*-setup.exe)
+          if [[ "${#exe[@]}" -eq 0 ]]; then
+            exe=(target/release/bundle/nsis/*.exe)
+          fi
+          sig=(target/release/bundle/nsis/*.exe.sig)
+          test "${#exe[@]}" -ge 1
+          test "${#sig[@]}" -ge 1
+          test -s "${sig[0]}"
+          expected="ice-box_${VERSION}_x64-setup.exe"
+          case "$(basename "${exe[0]}")" in
+          "$expected") ;;
+          *)
+            echo "unexpected NSIS artifact name: ${exe[0]} (expected $expected)" >&2
+            exit 1
+            ;;
+          esac
+          echo "nsis installer: ${exe[0]}"
+          echo "updater signature: ${sig[0]}"
+
+      - name: Verify Windows NSIS payload (sing-box, libcronet, launcher)
+        run: |
+          shopt -s nullglob
+          exe=(target/release/bundle/nsis/*-setup.exe)
+          if [[ "${#exe[@]}" -eq 0 ]]; then
+            exe=(target/release/bundle/nsis/*.exe)
+          fi
+          test "${#exe[@]}" -ge 1
+          listing=""
+          if command -v 7z >/dev/null; then
+            listing=$(7z l "${exe[0]}")
+          elif [[ -x "/c/Program Files/7-Zip/7z.exe" ]]; then
+            listing=$("/c/Program Files/7-Zip/7z.exe" l "${exe[0]}")
+          else
+            echo "7z not found; falling back to target/release resources"
+            test -f target/release/sing-box.exe
+            test -f target/release/libcronet.dll
+            test -f target/release/ice-tun-launcher.exe
+            exit 0
+          fi
+          echo "$listing"
+          for name in sing-box.exe libcronet.dll ice-tun-launcher.exe; do
+            echo "$listing" | grep -Fq "$name" || {
+              echo "missing $name in NSIS payload"
+              exit 1
+            }
+          done
+
+      - name: Package and verify CLI archive (Windows x64)
+        run: bash scripts/package-cli.sh --platform win --version "$VERSION"
+
+      - name: Upload NSIS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ice-box-windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
+            target/release/cli-dist/*.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    needs: [preflight, tag]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+            platform: linux-x64
+            deb_arch: amd64
+            appimage_arch: amd64
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            platform: linux-arm64
+            deb_arch: arm64
+            appimage_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      DEB_ARCH: ${{ matrix.deb_arch }}
+      APPIMAGE_ARCH: ${{ matrix.appimage_arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.94.1"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ice-box-${{ runner.os }}-${{ matrix.runner }}-${{ matrix.arch }}
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            squashfs-tools file patchelf xdg-utils libfuse2 binutils
+
+      - name: Install frontend deps
+        run: npm ci
+        working-directory: apps/desktop
+
+      - name: Fetch sing-box binary
+        run: ./scripts/fetch-singbox.sh ${{ matrix.platform }}
+
+      # Cache ~/.cache/tauri keyed on OS, arch, and Tauri CLI version so release
+      # builds skip transient GitHub Releases downloads (and avoid floating on
+      # linuxdeploy-plugin-appimage's `continuous` tag once cached).
+      - name: Resolve Tauri CLI version
+        id: tauri-cli
+        run: echo "version=$(node -p "require('@tauri-apps/cli/package.json').version")" >> "$GITHUB_OUTPUT"
+        working-directory: apps/desktop
+
+      - name: Restore Tauri AppImage toolset
+        id: appimage-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/tauri
+          key: tauri-appimage-${{ runner.os }}-${{ matrix.arch }}-${{ steps.tauri-cli.outputs.version }}
+
+      - name: Build app bundles (tauri build, deb + AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >-
+          bash ../../scripts/retry-tauri-build.sh
+          --label "AppImage toolset"
+          --cache-hit "${{ steps.appimage-cache.outputs.cache-hit || 'false' }}"
+          --clear-cache-dir "$HOME/.cache/tauri"
+          -- npm run build:linux -- --config src-tauri/tauri.updater.conf.json
+        working-directory: apps/desktop
+
+      - name: Verify Linux bundle payloads, glibc floor, and updater artifacts
+        run: |
+          bash scripts/verify-linux-bundles.sh \
+            --bundle-dir target/release/bundle \
+            --version "$VERSION" \
+            --deb-arch "$DEB_ARCH" \
+            --appimage-arch "$APPIMAGE_ARCH" \
+            --require-sig
+
+      - name: Package and verify CLI archive (Linux ${{ matrix.arch }})
+        run: bash scripts/package-cli.sh --platform "${{ matrix.platform }}" --version "$VERSION"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ice-box-linux-${{ matrix.arch }}
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/appimage/*.AppImage.sig
+            target/release/cli-dist/*.tar.gz
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android (arm64)
+    needs: [preflight, tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      # Cache ~/.gradle/caches and ~/.gradle/wrapper to avoid repeated Maven
+      # Central downloads (and intermittent HTTP 429 rate limits).
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            apps/mobile/**/*.gradle*
+            apps/mobile/**/gradle.properties
+            apps/mobile/**/gradle-wrapper.properties
+
+      # Go builds libbox from a sing-box checkout that does not exist yet.
+      # The default module cache looks for a repo go.mod and warns when it
+      # is missing.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+          cache: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.94.1"
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ice-box-${{ runner.os }}-android-release
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install frontend deps
+        run: npm ci
+        working-directory: apps/desktop
+
+      # See ci.yml: do not install the removed `tools` package.
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install Android SDK packages
+        run: bash scripts/ci-install-android-sdk.sh
+
+      - name: Materialize release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "GitHub Actions secret $name is empty" >&2
+              missing=1
+            fi
+          done
+          test "$missing" -eq 0
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ice-box-release.jks"
+          test -s "$RUNNER_TEMP/ice-box-release.jks"
+
+      # Disable the persistent Gradle daemon so no background process holds
+      # lock files when setup-java archives ~/.gradle/caches.
+      - name: Build signed release APK
+        env:
+          ICE_BOX_ANDROID_KEYSTORE: ${{ runner.temp }}/ice-box-release.jks
+          ICE_BOX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ICE_BOX_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ICE_BOX_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+        run: bash scripts/build-android-apk.sh release arm64
+
+      - name: Name and verify the release APK
+        run: |
+          ver="$VERSION"
+          src="$(find apps/mobile/src-tauri/gen/android/app/build/outputs/apk -type f -path '*/release/*.apk' | head -n 1)"
+          test -n "$src"
+          cp "$src" "ice-box_${ver}_android_arm64.apk"
+          bash scripts/verify-android-apk.sh --release --version "$ver" \
+            "ice-box_${ver}_android_arm64.apk"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ice-box-android
+          path: ice-box_*_android_arm64.apk
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [preflight, tag, build-macos, build-windows, build-linux, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Configure required reviewers on this environment to gate publication.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # TAG is the version tag; RELEASE_TAG names the GitHub release. They
+      # differ only for a rehearsal, whose draft must never claim the real tag.
+      TAG: ${{ needs.preflight.outputs.tag }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      SHA: ${{ needs.preflight.outputs.sha }}
+      REHEARSAL: ${{ needs.preflight.outputs.mode == 'rehearse' }}
+      RELEASE_TAG: ${{ needs.preflight.outputs.mode == 'rehearse' && format('rehearsal-{0}-{1}', github.run_id, github.run_attempt) || needs.preflight.outputs.tag }}
+      PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+
+      - name: Detect release state
+        id: release
+        run: |
+          set -euo pipefail
+          state="$(bash scripts/gh-release-state.sh "$RELEASE_TAG")"
+          if [[ "$REHEARSAL" == true && "$state" != missing ]]; then
+            echo "rehearsal release $RELEASE_TAG unexpectedly exists ($state)" >&2
+            exit 1
+          fi
+          case "$state" in
+          true)
+            echo "draft release $RELEASE_TAG already exists"
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            ;;
+          false)
+            echo "release $RELEASE_TAG is already published; verification only"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            ;;
+          missing)
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            ;;
+          *)
+            echo "unexpected release state: $state" >&2
+            exit 1
+            ;;
+          esac
+
+      - name: Download build artifacts
+        if: steps.release.outputs.published != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      # upload-artifact keeps bundle subdirs (macos/, dmg/, nsis/, deb/, appimage/).
+      # Flatten so merge-updater-latest.sh and the release upload see files at one level.
+      - name: Flatten downloaded artifacts
+        if: steps.release.outputs.published != 'true'
+        run: |
+          find release-assets -mindepth 2 -type f -exec mv -t release-assets {} +
+          find release-assets -mindepth 1 -type d -empty -delete
+          ls -la release-assets
+
+      - name: Install minisign
+        if: steps.release.outputs.published != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - name: Prepare release assets
+        if: steps.release.outputs.published != 'true'
+        run: |
+          set -euo pipefail
+          version="$VERSION"
+
+          cp LICENSE NOTICE release-assets/
+          cp third_party/sing-box/LICENSE release-assets/sing-box-LICENSE
+
+          bash scripts/release-notes.sh "$TAG" > RELEASE_NOTES.md
+          test -s RELEASE_NOTES.md
+
+          bash scripts/verify-updater-signatures.sh --strict --version "$VERSION" release-assets
+
+          test -s "release-assets/ice-box_${version}_aarch64.dmg"
+          test -s "release-assets/ice-box_${version}_x64-setup.exe"
+          test -s "release-assets/ice-box_${version}_amd64.deb"
+          test -s "release-assets/ice-box_${version}_amd64.AppImage"
+          test -s "release-assets/ice-box_${version}_arm64.deb"
+          test -s "release-assets/ice-box_${version}_aarch64.AppImage"
+          test -s "release-assets/ice-box_${version}_android_arm64.apk"
+          test -s "release-assets/ice-box-cli_${version}_darwin_aarch64.tar.gz"
+          test -s "release-assets/ice-box-cli_${version}_windows_x86_64.zip"
+          test -s "release-assets/ice-box-cli_${version}_linux_x86_64.tar.gz"
+          test -s "release-assets/ice-box-cli_${version}_linux_aarch64.tar.gz"
+
+          if [[ "$PRERELEASE" == "true" ]]; then
+            # A pre-release must never feed the stable in-app updater.
+            rm -f release-assets/latest.json
+            echo "pre-release: latest.json is intentionally not published"
+          else
+            bash scripts/merge-updater-latest.sh \
+              release-assets "$TAG" RELEASE_NOTES.md > release-assets/latest.json
+            test -s release-assets/latest.json
+          fi
+
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' |
+              sort | xargs -d '\n' sha256sum > SHA256SUMS
+            sha256sum -c --quiet SHA256SUMS
+          )
+
+          ls -la release-assets
+
+      - name: Create or resume draft release
+        if: steps.release.outputs.published != 'true'
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.release.outputs.exists }}" == "true" ]]; then
+            echo "resuming draft release $RELEASE_TAG"
+            gh release edit "$RELEASE_TAG" --notes-file RELEASE_NOTES.md
+          else
+            title="ice-box $TAG"
+            [[ "$REHEARSAL" == true ]] && title="Rehearsal of $TAG (run ${{ github.run_id }}) - will be deleted"
+            # A draft does not create its tag until it is published, so a
+            # rehearsal never creates the rehearsal-* tag.
+            gh release create "$RELEASE_TAG" --draft --target "$SHA" \
+              --title "$title" --notes-file RELEASE_NOTES.md
+          fi
+
+          # The same lookup the rerun path depends on must see the new draft.
+          state="$(bash scripts/gh-release-state.sh "$RELEASE_TAG")"
+          if [[ "$state" != true ]]; then
+            echo "draft $RELEASE_TAG not found as a draft after create (state: $state)" >&2
+            exit 1
+          fi
+
+      - name: Upload draft assets
+        if: steps.release.outputs.published != 'true'
+        run: gh release upload "$RELEASE_TAG" release-assets/* --clobber
+
+      - name: Verify draft assets
+        if: steps.release.outputs.published != 'true'
+        run: |
+          set -euo pipefail
+          expected="$(cd release-assets && find . -maxdepth 1 -type f -printf '%f\n' | sort)"
+          actual="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort)"
+          extras="$(comm -13 <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") |
+            grep -v '^$' || true)"
+          if [[ -n "$extras" ]]; then
+            while IFS= read -r name; do
+              echo "removing stale draft asset: $name"
+              gh release delete-asset "$RELEASE_TAG" "$name" --yes
+            done <<< "$extras"
+            actual="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort)"
+          fi
+          if [[ "$expected" != "$actual" ]]; then
+            echo "draft asset list does not match the prepared assets" >&2
+            diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") || true
+            exit 1
+          fi
+
+      - name: Publish release
+        if: steps.release.outputs.published != 'true' && env.REHEARSAL != 'true'
+        run: |
+          set -euo pipefail
+          # `gh release view` resolves drafts as well; the REST
+          # /releases/tags/<tag> endpoint returns 404 for a draft release.
+          id="$(gh release view "$RELEASE_TAG" --json databaseId --jq '.databaseId')"
+          test -n "$id"
+          if [[ "$PRERELEASE" == "true" ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+              -F draft=false -F prerelease=true -f make_latest=false
+          else
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+              -F draft=false -F prerelease=false -f make_latest=true
+          fi
+
+      - name: Verify published release
+        if: env.REHEARSAL != 'true'
+        run: |
+          if [[ "$PRERELEASE" == "true" ]]; then
+            bash scripts/verify-release-assets.sh --prerelease "$TAG"
+          else
+            bash scripts/verify-release-assets.sh "$TAG"
+          fi
+
+      # Rehearsal: resolve the draft id the same way the publish step does,
+      # then delete the draft. Runs on failure too so no rehearsal draft lingers.
+      - name: Resolve and delete the rehearsal draft
+        if: always() && env.REHEARSAL == 'true'
+        run: |
+          set -euo pipefail
+          state="$(bash scripts/gh-release-state.sh "$RELEASE_TAG")"
+          if [[ "$state" == missing ]]; then
+            echo "no rehearsal draft to delete"
+            exit 0
+          fi
+          if [[ "$state" != true ]]; then
+            echo "rehearsal release $RELEASE_TAG is not a draft ($state); delete it by hand" >&2
+            exit 1
+          fi
+          id="$(gh release view "$RELEASE_TAG" --json databaseId --jq '.databaseId')"
+          test -n "$id"
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          echo "deleted rehearsal draft $RELEASE_TAG (id $id)"

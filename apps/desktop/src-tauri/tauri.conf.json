@@ -1,0 +1,76 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ice-box",
+  "version": "../package.json",
+  "identifier": "com.yilong-musk.icebox",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bash ../../scripts/prepare-singbox-resource.sh && npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ice-box",
+        "width": 740,
+        "height": 620,
+        "minWidth": 600,
+        "minHeight": 500,
+        "visible": false,
+        "hiddenTitle": true,
+        "titleBarStyle": "Overlay",
+        "trafficLightPosition": {
+          "x": 14,
+          "y": 16
+        }
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; script-src 'self' 'sha256-Y5ZBWvas03KR6MKIVnySqvPxCgAb2wEd/zIOf+bFb9I='; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; font-src 'self'",
+      "devCsp": "default-src 'self' http://localhost:1420 ipc: http://ipc.localhost; connect-src ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420 ws://127.0.0.1:1420; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:1420; style-src 'self' 'unsafe-inline' http://localhost:1420; img-src 'self' data: asset: http://asset.localhost http://localhost:1420; font-src 'self' data: http://localhost:1420"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "icon": [
+      "icons/icon.ico",
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
+    "resources": {
+      "resources/sing-box": "sing-box",
+      "resources/ice-helper": "ice-helper"
+    },
+    "macOS": {
+      "entitlements": "entitlements/ice-box.entitlements",
+      "signingIdentity": "-",
+      "minimumSystemVersion": "12.0"
+    },
+    "publisher": "ice-box",
+    "copyright": "Copyright (C) 2026 ice-box contributors",
+    "license": "GPL-3.0-or-later",
+    "shortDescription": "Lightweight sing-box proxy client",
+    "homepage": "https://yilong-musk.github.io/ice-box/"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk0OTU0QTFDOTlDMTIzNzgKUldSNEk4R1pIRXFWbEhTTW92andVUzl6WDA0TFJsTmRSUGhLUERyazl2RTFJVU51anQrZkZBOGQK",
+      "endpoints": [
+        "https://github.com/yilong-musk/ice-box/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

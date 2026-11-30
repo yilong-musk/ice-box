@@ -1,0 +1,106 @@
+[package]
+name = "ice-box"
+version.workspace = true
+description = "ice-box desktop shell (Tauri)"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "ice_box_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
+tauri-plugin-opener = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+ice-core = { workspace = true }
+ice-proxy-sys = { workspace = true }
+ice-engine = { workspace = true }
+ice-config = { workspace = true }
+ice-runtime = { workspace = true }
+libc = "0.2"
+tracing = { workspace = true }
+time = { workspace = true }
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.3.1"
+url = "2.5.8"
+tauri-plugin-dialog = "2"
+
+[dev-dependencies]
+ice-config = { workspace = true, features = ["test-hooks"] }
+ice-core = { workspace = true, features = ["test-hooks"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The AppKit work the tray does itself: `with_inner_tray_icon` reaches the
+# status item's button (the menu-bar readout, `tray_speed.rs`) and its menu
+# (the delay buttons' own views, `tray_delay_view.rs`), and the tray colours
+# its delay results in place (`tray.rs`). Versions match what `tauri`'s own
+# macOS stack already resolves to, so no extra code enters the app.
+block2 = "0.6"
+# The delay button's click marker hands its clear to the main queue
+# (`tray_delay.rs`), which is what tells the close a click brings from a
+# dismissal after the row's handler has returned.
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "block2",
+    "NSApplication",
+    "NSAttributedString",
+    "NSBezierPath",
+    "NSButton",
+    "NSColor",
+    "NSControl",
+    "NSEvent",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSImage",
+    "NSMenu",
+    "NSParagraphStyle",
+    "NSResponder",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSText",
+    "NSStringDrawing",
+    "NSTrackingArea",
+    "NSVisualEffectView",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSAttributedString",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSLocale",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSRange",
+    "NSString",
+    "block2",
+    "objc2-core-foundation",
+] }
+
+[lints]
+workspace = true

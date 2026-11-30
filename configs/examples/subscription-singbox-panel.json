@@ -1,0 +1,60 @@
+{
+  "log": { "level": "info", "timestamp": true },
+  "dns": {
+    "servers": [
+      { "tag": "remote", "address": "tls://8.8.8.8", "detour": "main" },
+      { "tag": "local", "address": "9.9.9.9", "detour": "direct" },
+      { "tag": "block", "address": "rcode://success" }
+    ],
+    "rules": [
+      { "outbound": ["any"], "server": "local" },
+      { "clash_mode": "Off", "server": "remote" },
+      { "clash_mode": "Off", "server": "local" },
+      { "rule_set": ["geosite-us"], "server": "local" },
+      { "rule_set": ["geosite-category-ads-all"], "server": "block" }
+    ],
+    "final": "remote"
+  },
+  "outbounds": [
+    { "type": "selector", "tag": "main", "outbounds": ["auto", "node-a", "node-b"] },
+    { "type": "urltest", "tag": "auto", "outbounds": ["node-a", "node-b"] },
+    { "type": "direct", "tag": "direct" },
+    { "type": "socks", "tag": "node-a", "server": "192.0.2.10", "server_port": 1080 },
+    { "type": "socks", "tag": "node-b", "server": "192.0.2.11", "server_port": 1080 }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "clash_mode": "Off", "outbound": "direct" },
+      { "clash_mode": "Off", "outbound": "main" },
+      { "rule_set": ["geosite-us", "geoip-us"], "outbound": "direct" },
+      { "ip_is_private": true, "outbound": "direct" },
+      { "rule_set": ["geosite-category-ads-all"], "action": "reject" }
+    ],
+    "rule_set": [
+      {
+        "tag": "geosite-us",
+        "type": "remote",
+        "format": "binary",
+        "url": "https://testingcf.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-us.srs",
+        "download_detour": "main"
+      },
+      {
+        "tag": "geosite-category-ads-all",
+        "type": "remote",
+        "format": "binary",
+        "url": "https://testingcf.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs",
+        "download_detour": "main"
+      },
+      {
+        "tag": "geoip-us",
+        "type": "remote",
+        "format": "binary",
+        "url": "https://testingcf.jsdelivr.net/gh/Loyalsoldier/geoip@release/srs/us.srs",
+        "download_detour": "main"
+      }
+    ]
+  }
+}
