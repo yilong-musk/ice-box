@@ -245,8 +245,8 @@ describe("Nodes", () => {
 
   it("does not warn while the service status is still loading", async () => {
     getStatus.mockImplementation(async () => {
-      // Hold the status past the node/settings reads: the list used to render
-      // with running=false before the status arrived and flashed the warning.
+      // Hold the status past the node/settings reads so the list must not
+      // render with running=false and flash the warning before it arrives.
       await new Promise((resolve) => setTimeout(resolve, 20));
       return {
         core: { status: "running", message: null, inbound_host: "127.0.0.1", inbound_port: 17890 },

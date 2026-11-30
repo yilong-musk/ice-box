@@ -149,7 +149,7 @@ jobs:
 
       # Rust half only: frontend/website checks are platform independent
       # and run in gate (linux).
-      - name: Workspace gate (G9.10, rust)
+      - name: Workspace gate (rust)
         env:
           GATE_SCOPE: rust
         run: bash scripts/gate.sh
@@ -243,7 +243,7 @@ jobs:
           shared-key: ice-box-${{ runner.os }}-test
           cache-on-failure: true
 
-      - name: Workspace gate (G9.10, rust)
+      - name: Workspace gate (rust)
         env:
           GATE_SCOPE: rust
         run: bash scripts/gate.sh

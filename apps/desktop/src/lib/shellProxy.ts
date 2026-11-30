@@ -24,7 +24,7 @@ const MAX_SHELL_PROXY_HOST_LEN = 255;
  */
 export function isSafeShellProxyHost(host: string): boolean {
   if (host.length === 0 || host.length > MAX_SHELL_PROXY_HOST_LEN) return false;
-  return /^[0-9A-Za-z._:\[\]-]+$/.test(host);
+  return /^[0-9A-Za-z._:[\]-]+$/.test(host);
 }
 
 /**

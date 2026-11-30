@@ -416,14 +416,14 @@ merging or tagging, as described above. The maintained reference
 for gate coverage, platform splits, and manual live tests is
 [`testing.md`](testing.md).
 
-The Rust toolchain is pinned in `rust-toolchain.toml` (CI-3). The workflows
+The Rust toolchain is pinned in `rust-toolchain.toml`. The workflows
 pin the same version for `dtolnay/rust-toolchain`;
 `scripts/check-toolchain-pins.sh` (run by both gates) fails when any pin under
 `.github/` differs (a `toolchain:` input, quoted or not, a
 `dtolnay/rust-toolchain@<version>` ref, or a `rustup` install/default), or when
 a `dtolnay/rust-toolchain@stable` step has no `toolchain:` input, so bump them
 together. `scripts/fetch-singbox.sh` pins a git ref and verifies SHA-256
-against `third_party/sing-box/CHECKSUMS.sha256` (CI-8); the committed checksum
+against `third_party/sing-box/CHECKSUMS.sha256`; the committed checksum
 file is the trust root.
 
 ## Known issues and workarounds

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Run Windows acceptance (Git Bash): automated gate + headless G9 + live (--ignored) tests.
+# Run Windows acceptance (Git Bash): automated gate + headless acceptance + live (--ignored) tests.
 # Live steps mutate the real WinInet Internet Settings and spawn real sing-box;
 # run only on a Windows host you are willing to let the script restore.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=scripts/cargo-test-lib.sh
+source "$ROOT/scripts/cargo-test-lib.sh"
 
-echo "========== G9.10 workspace gate =========="
+echo "========== workspace gate =========="
 bash scripts/gate.sh
 
 echo ""
-echo "========== G9.1 / G9.6 / G9.7 (headless) =========="
-cargo test -p ice-box --lib 'g9_' -- --nocapture
+echo "========== headless acceptance =========="
+cargo_test_selected -p ice-runtime --lib acceptance::tests:: -- --nocapture
 
 if [[ "${OS:-}" != "Windows_NT" ]]; then
   echo "Skip live Windows tests (not Windows)"
@@ -26,17 +28,17 @@ if [[ ! -x third_party/sing-box/windows-x86_64/sing-box.exe ]]; then
 fi
 
 echo ""
-echo "========== G4.3-windows then G4.4-windows (WinInet roundtrip) =========="
-cargo test -p ice-proxy-sys g4_3 -- --ignored --nocapture
-cargo test -p ice-proxy-sys g4_4 -- --ignored --nocapture
+echo "========== WinInet proxy roundtrip =========="
+cargo_test_selected -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture
+cargo_test_selected -p ice-proxy-sys restore_preserves_prior_user_proxy -- --ignored --nocapture
 
 echo ""
-echo "========== G9 live (sing-box + mode switching via Clash API) =========="
-cargo test -p ice-box --lib 'live::' -- --ignored --nocapture
+echo "========== live acceptance (sing-box + mode switching via Clash API) =========="
+cargo_test_selected -p ice-runtime --lib acceptance::live:: -- --ignored --nocapture
 
 echo ""
-echo "========== G4.3-windows restore check (after live tests) =========="
-cargo test -p ice-proxy-sys g4_3 -- --ignored --nocapture
+echo "========== WinInet restore check (after live tests) =========="
+cargo_test_selected -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture
 
 echo ""
 echo "========== Manual only (not automated) =========="

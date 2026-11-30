@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Workspace gate (plan G9.10): fmt, clippy, tests, frontend typecheck.
+# Workspace gate: fmt, clippy, tests, frontend typecheck.
 #
 # GATE_SCOPE picks which half runs:
 #   all      (default) both halves — local runs and the Linux CI gate
@@ -36,6 +36,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == rust ]]; then
   echo "== cargo clippy =="
   cargo clippy --workspace --all-targets -- -D warnings
 
+  echo "== generated TypeScript is current =="
+  cargo run -q -p ice-codegen -- --check
+
   echo "== cargo test (workspace: lib + integration + doc) =="
   # ice-box is the Tauri shell (cdylib, no crate integration tests). Test it
   # with `--lib`; other crates still run lib + integration + doc tests.
@@ -47,6 +50,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == rust ]]; then
 fi
 
 if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
+  echo "== oxlint =="
+  npm run lint
+
   echo "== tsc --noEmit =="
   # `npx tsc` resolves the stub npm package `tsc`, not `typescript`.
   (cd apps/desktop && npm run typecheck)
@@ -66,6 +72,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
 
   echo "== vitest =="
   (cd apps/desktop && npm test)
+
+  echo "== shellcheck =="
+  git ls-files -z '*.sh' | xargs -0 shellcheck
 
   echo "== gate-local scope fixtures =="
   bash "$ROOT/scripts/test-gate-local.sh"
@@ -139,4 +148,4 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
   # scripts/capture-docs.sh; the gate does not write tracked files.
 fi
 
-echo "G9.10 gate ($SCOPE): OK"
+echo "gate ($SCOPE): OK"

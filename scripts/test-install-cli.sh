@@ -73,11 +73,13 @@ EOF
 echo "== syntax check =="
 bash -n "$SCRIPT"
 test -f "$PS_SCRIPT"
+# shellcheck disable=SC2016 # literal PowerShell variable
 grep -Fq 'ice-box-cli_${bareVersion}_windows_x86_64' "$PS_SCRIPT" ||
   fail "ps1: missing canonical Windows archive pattern"
 grep -Fq 'SHA256SUMS' "$PS_SCRIPT" ||
   fail "ps1: missing SHA256SUMS verification"
 if command -v pwsh >/dev/null 2>&1; then
+  # shellcheck disable=SC2016 # PowerShell expands this script, not bash
   ICE_BOX_PS_SCRIPT="$PS_SCRIPT" pwsh -NoProfile -NonInteractive -Command '
     $ErrorActionPreference = "Stop"
     $errors = $null

@@ -67,7 +67,7 @@ pub fn binary_in_target_root(root: &Path) -> PathBuf {
 /// 3. else `core.not_found`
 ///
 /// Packaged builds ship a flat `sing-box` under the Tauri resource directory; when the
-/// development tree path is missing, that resource must still resolve (G8.3).
+/// development tree path is missing, that resource must still resolve.
 pub fn resolve_singbox_binary(
     dev_third_party: &Path,
     resource_dir: Option<&Path>,
@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn g8_3_resource_used_when_dev_tree_missing() {
+    fn resource_used_when_dev_tree_missing() {
         let empty_dev = temp_dir("empty-dev");
         let res = temp_dir("res-flat");
         let bin = res.join(binary_file_name());
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn g8_3_dev_preferred_over_resource_when_both_exist() {
+    fn dev_preferred_over_resource_when_both_exist() {
         let root = temp_dir("dev-pref");
         let res = temp_dir("res-pref");
         let dev_bin = binary_in_target_root(&root);

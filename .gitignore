@@ -56,7 +56,7 @@ third_party/sing-box/**
 !third_party/sing-box/LICENSE
 !third_party/sing-box/.gitkeep
 
-# Copied into the Tauri bundle at build time (CI-6: the GeoIP source is
+# Copied into the Tauri bundle at build time (the GeoIP source is
 # third_party/; a local `resources/geoip/` is a developer's cached
 # rule-sets, never committed)
 apps/desktop/src-tauri/resources/sing-box

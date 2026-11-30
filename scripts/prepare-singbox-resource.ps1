@@ -173,10 +173,8 @@ if ($Platform -eq "win") {
   Copy-Item $LauncherExe (Join-Path $DestDir "ice-tun-launcher.exe") -Force
   Write-Host "Prepared resource ice-tun-launcher.exe for $Platform (TUN task elevation)"
 
-  # Windows archive companion (Windows TUN packaging): the
-  # NaiveProxy outbound needs libcronet.dll next to sing-box.exe. wintun.dll
-  # is embedded in the pinned binary; the T0 spike re-verifies this before
-  # the Windows TUN gate flips.
+  # The NaiveProxy outbound needs libcronet.dll next to sing-box.exe;
+  # wintun.dll is embedded in the pinned binary.
   $Cronet = Join-Path $DestDir "libcronet.dll"
   $CronetSrc = Join-Path $Root "third_party/sing-box/$TargetDir/libcronet.dll"
   if (Test-Path $CronetSrc) {

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Windows backend tests (`windows_tun_ready` green since 2026-09-03;
-//! host-free on every CI platform).
+//! Windows backend tests (host-free on every CI platform).
 //!
 //! The backend logic runs against a fake `WindowsHost` (simulated `netsh` /
 //! `route print` state) and a fake `CoreCoordinator` that starts/stops the
@@ -95,7 +94,7 @@ fn win_config() -> TunConfig {
 }
 
 /// Destinations the fake core installs for the adapter (the sample set the
-/// backend probes; the real set is a T0 spike item).
+/// backend probes).
 fn fake_owned_destinations() -> Vec<&'static str> {
     vec![
         "10.0.0.0/8",
@@ -1153,8 +1152,7 @@ fn create_backend_capability_matches_the_platform_gate() {
     }
     #[cfg(target_os = "windows")]
     {
-        // windows_tun_ready flipped 2026-09-03: production uses the real
-        // backend; without a bundled binary it stays fail-closed at
+        // Production uses the real backend; without a bundled binary it stays fail-closed at
         // tun.permission_required (the deferred coordinator), never
         // Unsupported.
         assert!(

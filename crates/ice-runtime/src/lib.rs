@@ -392,15 +392,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
-
-    #[test]
-    fn manifest_has_no_tauri_or_gui_deps() {
-        let manifest = include_str!("../Cargo.toml");
-        for forbidden in ["tauri", "objc2", "webkit", "gtk"] {
-            assert!(
-                !manifest.contains(forbidden),
-                "{forbidden} must not appear in ice-runtime"
-            );
-        }
-    }
 }

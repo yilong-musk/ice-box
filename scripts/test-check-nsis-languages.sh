@@ -28,6 +28,7 @@ write_repo() {
     local key
     for key in $KEYS; do
       [[ "$key" == "$skip_key" ]] && continue
+      # shellcheck disable=SC2016 # literal NSIS variable syntax
       printf 'LangString %s ${%s} "text"\n' "$key" "$identifier"
     done
   } >"$root/apps/desktop/src-tauri/nsis/English.nsh"
@@ -69,6 +70,7 @@ expect_fail "missing-key" "$TMP/missing" "LangString noPermissionToCloseApp is d
 
 echo "== duplicated key =="
 write_repo "$TMP/dup" '"English"' LANG_ENGLISH
+# shellcheck disable=SC2016 # literal NSIS variable syntax
 printf 'LangString deleteAppData ${LANG_ENGLISH} "again"\n' \
   >>"$TMP/dup/apps/desktop/src-tauri/nsis/English.nsh"
 expect_fail "duplicate" "$TMP/dup" "LangString deleteAppData is defined 2 times"
@@ -88,6 +90,7 @@ expect_fail "orphan-file" "$TMP/orphan" "has a custom language file but is not l
 
 echo "== mixed LANG_ identifiers =="
 write_repo "$TMP/mixed" '"English"' LANG_ENGLISH
+# shellcheck disable=SC2016 # literal NSIS variable syntax
 printf 'LangString extraCopy ${LANG_GERMAN} "mixed"\n' \
   >>"$TMP/mixed/apps/desktop/src-tauri/nsis/English.nsh"
 expect_fail "mixed-identifiers" "$TMP/mixed" "mixes LANG_* identifiers"

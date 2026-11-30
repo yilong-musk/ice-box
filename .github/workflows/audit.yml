@@ -23,6 +23,26 @@ jobs:
         with:
           command: check advisories bans licenses sources
 
+  dependency-boundaries:
+    name: dependency boundaries (${{ matrix.crate }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - crate: ice-runtime
+            policy: deny/headless.toml
+          - crate: ice-cli
+            policy: deny/headless.toml
+          - crate: ice-app
+            policy: deny/ice-app.toml
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: crates/${{ matrix.crate }}/Cargo.toml
+          arguments: --config ${{ matrix.policy }}
+          command: check bans
+
   npm-audit:
     name: npm audit (${{ matrix.app }})
     runs-on: ubuntu-latest

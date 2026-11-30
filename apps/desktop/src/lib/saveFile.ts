@@ -12,6 +12,7 @@ export function coreLogExportFilename(now: Date): string {
 export function singboxExportFilename(name: string): string {
   const cleaned = name
     .replace(/[\\/:*?"<>|]/g, "_")
+    // oxlint-disable-next-line no-control-regex -- stripping control characters is the intent
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .trim()
     .replace(/^\.+|\.+$/g, "");

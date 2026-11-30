@@ -1,4 +1,4 @@
-# G6.8 — known + unknown mixed (skip count ≥ 1, still success)
+# known + unknown mixed (skip count ≥ 1, still success)
 proxies:
   - name: "ss-ok"
     type: ss

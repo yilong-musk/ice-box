@@ -126,7 +126,7 @@ reset_worktree
 echo "== rust crate scoping: leaf crate (ice-elevate -> ice-runtime -> ice-cli) =="
 printf '// edit\n' >>"$REPO/crates/ice-elevate/src/lib.rs"
 out="$(run_dry)"
-assert_contains "leaf-crate" "$out" "rust(ice-cli ice-elevate ice-runtime)"
+assert_contains "leaf-crate" "$out" "rust(ice-cli ice-codegen ice-elevate ice-runtime)"
 assert_not_contains "leaf-crate" "$out" "ice-config"
 assert_not_contains "leaf-crate" "$out" "frontend("
 assert_not_contains "leaf-crate" "$out" "fixtures"
@@ -135,7 +135,7 @@ reset_worktree
 echo "== rust crate scoping: reverse deps (ice-helper -> ice-tun-sys -> ice-runtime -> ice-cli) =="
 printf '// edit\n' >>"$REPO/crates/ice-helper/src/lib.rs"
 out="$(run_dry)"
-assert_contains "helper-revdeps" "$out" "rust(ice-cli ice-helper ice-runtime ice-tun-sys)"
+assert_contains "helper-revdeps" "$out" "rust(ice-cli ice-codegen ice-helper ice-runtime ice-tun-sys)"
 assert_not_contains "helper-revdeps" "$out" "ice-config"
 assert_not_contains "helper-revdeps" "$out" "shells("
 reset_worktree
@@ -148,13 +148,19 @@ assert_not_contains "shell-only" "$out" "rust("
 assert_not_contains "shell-only" "$out" "frontend("
 reset_worktree
 
-echo "== rust application boundary triggers fast arch-vitest, not full vitest =="
+echo "== rust application change stays in the rust bucket =="
 printf '// edit\n' >>"$REPO/crates/ice-runtime/src/application/common.rs"
 out="$(run_dry)"
-assert_contains "app-boundary" "$out" "rust(ice-cli ice-runtime)"
-assert_contains "app-boundary" "$out" "frontend(arch-vitest)"
-assert_not_contains "app-boundary" "$out" "mobile-demo"
-assert_not_contains "app-boundary" "$out" "frontend(typecheck"
+assert_contains "app-boundary" "$out" "rust(ice-cli ice-codegen ice-runtime)"
+assert_not_contains "app-boundary" "$out" "frontend("
+reset_worktree
+
+echo "== generated TypeScript edit adds the codegen freshness check =="
+mkdir -p "$REPO/apps/desktop/src/api"
+printf '// edit\n' >>"$REPO/apps/desktop/src/api/errorCodes.ts"
+out="$(run_dry)"
+assert_contains "generated-ts" "$out" "rust(ice-codegen)"
+assert_contains "generated-ts" "$out" "frontend(typecheck vitest"
 reset_worktree
 
 echo "== desktop test-only skips website build + mobile demo =="
@@ -172,10 +178,10 @@ assert_contains "website-only" "$out" "frontend(typecheck website-test mobile-de
 assert_not_contains "website-only" "$out" "vitest"
 reset_worktree
 
-echo "== website main.js adds fast arch-vitest =="
+echo "== website main.js adds fast version-vitest =="
 printf '// edit\n' >>"$REPO/apps/website/src/main.js"
 out="$(run_dry)"
-assert_contains "website-main" "$out" "frontend(typecheck arch-vitest website-test mobile-demo)"
+assert_contains "website-main" "$out" "frontend(typecheck version-vitest website-test mobile-demo)"
 reset_worktree
 
 echo "== working tree vs HEAD ignores earlier branch commits; --branch includes them =="
@@ -194,14 +200,14 @@ assert_contains "clean-branch" "$out_clean" "fixtures"
 printf '// follow-up rust edit\n' >>"$REPO/crates/ice-elevate/src/lib.rs"
 out_wt="$(run_dry)"
 assert_contains "wt-vs-head" "$out_wt" "diff = working tree vs HEAD"
-assert_contains "wt-vs-head" "$out_wt" "rust(ice-cli ice-elevate ice-runtime)"
+assert_contains "wt-vs-head" "$out_wt" "rust(ice-cli ice-codegen ice-elevate ice-runtime)"
 assert_not_contains "wt-vs-head" "$out_wt" "frontend("
 assert_not_contains "wt-vs-head" "$out_wt" "fixtures"
 
 # Explicit --branch includes both earlier branch commits and working tree edit.
 out_branch="$(run_dry --branch)"
 assert_contains "explicit-branch" "$out_branch" "diff = branch vs main"
-assert_contains "explicit-branch" "$out_branch" "rust(ice-cli ice-elevate ice-runtime)"
+assert_contains "explicit-branch" "$out_branch" "rust(ice-cli ice-codegen ice-elevate ice-runtime)"
 assert_contains "explicit-branch" "$out_branch" "frontend(typecheck website-test mobile-demo)"
 assert_contains "explicit-branch" "$out_branch" "fixtures"
 reset_worktree
@@ -300,7 +306,8 @@ printf '// edit\n' >>"$REPO/crates/ice-elevate/src/lib.rs"
 printf '// edit\n' >>"$REPO/crates/ice-spawn/src/lib.rs"
 CARGO_LOG="$CARGO_LOG" run_exec >/dev/null
 cargo_calls="$(cat "$CARGO_LOG")"
-assert_contains "multi-crate-exec" "$cargo_calls" "clippy -p ice-cli -p ice-core -p ice-elevate"
+assert_contains "multi-crate-exec" "$cargo_calls" "clippy -p ice-cli -p ice-codegen -p ice-core -p ice-elevate"
+assert_contains "multi-crate-exec" "$cargo_calls" "run -q -p ice-codegen -- --check"
 reset_worktree
 
 CARGO_LOG="$TMP/ws-one-shell.log"

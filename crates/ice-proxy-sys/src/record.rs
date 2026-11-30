@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn g4_5_apply_failure_does_not_write_applied_true() {
+    fn apply_failure_does_not_write_applied_true() {
         let path = temp_path("fail");
         let seed = ProxyBackupFile {
             applied: false,

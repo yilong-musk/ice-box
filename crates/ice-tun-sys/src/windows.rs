@@ -979,8 +979,7 @@ impl WindowsTunBackend {
     /// Observe the routes the route table actually resolves to the adapter
     /// after convergence. Windows auto-route does not use the macOS sub-range
     /// trick, so the owned set is observed rather than derived from a locked
-    /// constant; the T0 spike reconciles this with a deterministic set if the
-    /// pinned sing-box shape is stable. Probes a conservative sample of the
+    /// constant. Probes a conservative sample of the
     /// RFC1918 / CGNAT / ULA space; routes that resolve to this adapter's
     /// addresses (v4) or index (v6) are owned.
     fn observe_owned_routes(
@@ -1362,7 +1361,7 @@ impl TunBackend for WindowsTunBackend {
             return Err(TunError::new(
                 ErrorCode::TunRecoveryRequired,
                 format!(
-                    "interface {} still present after core stop; removal needs the privileged helper path (T0 spike item)",
+                    "interface {} still present after core stop; removal needs the privileged helper path",
                     name.unwrap_or("<unknown>")
                 ),
             ));

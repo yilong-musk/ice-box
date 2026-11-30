@@ -1852,6 +1852,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ice-codegen"
+version = "0.4.1"
+dependencies = [
+ "ice-runtime",
+ "ice-types",
+]
+
+[[package]]
 name = "ice-config"
 version = "0.4.1"
 dependencies = [

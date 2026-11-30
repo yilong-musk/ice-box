@@ -98,20 +98,18 @@ else
   fi
 fi
 
-# Windows archive companions: libcronet.dll (NaiveProxy outbound, shipped in
-# the same zip since 1.13) must sit next to sing-box.exe. wintun.dll is NOT
-# needed — the pinned binary embeds the wintun driver (sing-tun loads it from
-# memory); the T0 spike re-verifies this before the Windows TUN gate flips.
+# libcronet.dll (NaiveProxy outbound, shipped in the same zip since 1.13) must
+# sit next to sing-box.exe. wintun.dll is not needed: the pinned binary embeds
+# the wintun driver and sing-tun loads it from memory.
 case "$ASSET" in
   *windows*)
-    for companion in libcronet.dll; do
-      companion_src="$(find "$TMP" -type f -name "$companion" | head -n 1)"
-      if [[ -n "${companion_src:-}" && -f "$companion_src" ]]; then
-        cp "$companion_src" "$dest/$companion"
-        echo "Installed $dest/$companion"
-      else
-        echo "warning: $companion not found in $ASSET" >&2
-      fi
-    done
+    companion=libcronet.dll
+    companion_src="$(find "$TMP" -type f -name "$companion" | head -n 1)"
+    if [[ -n "${companion_src:-}" && -f "$companion_src" ]]; then
+      cp "$companion_src" "$dest/$companion"
+      echo "Installed $dest/$companion"
+    else
+      echo "warning: $companion not found in $ASSET" >&2
+    fi
     ;;
 esac

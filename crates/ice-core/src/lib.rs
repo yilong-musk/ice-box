@@ -248,7 +248,7 @@ impl<S: ProcessSpawner, H: HealthProbe + 'static> CoreController<S, H> {
         self.needs_proxy_restore = false;
     }
 
-    /// Enter Starting from Stopped/Error without spawning (for G2.2 / guards).
+    /// Enter Starting from Stopped/Error without spawning (for state-guard tests).
     pub fn begin_start(&mut self) -> Result<(), CoreError> {
         if !is_op_allowed(self.state.status, CoreOp::Start) {
             return Err(reject_op(self.state.status, CoreOp::Start));
@@ -1647,10 +1647,8 @@ mod tests {
         let _ = fs::remove_dir_all(&other);
     }
 
-    // --- G2.1 ---
-
     #[test]
-    fn g2_1_illegal_transitions_leave_state_unchanged() {
+    fn illegal_transitions_leave_state_unchanged() {
         let cases = [
             (CoreStatus::Stopped, CoreOp::Reload),
             (CoreStatus::Error, CoreOp::Reload),
@@ -1690,7 +1688,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_1_allowed_ops_table() {
+    fn allowed_ops_table() {
         assert!(is_op_allowed(CoreStatus::Stopped, CoreOp::Start));
         assert!(is_op_allowed(CoreStatus::Error, CoreOp::Start));
         assert!(is_op_allowed(CoreStatus::Running, CoreOp::Stop));
@@ -1702,7 +1700,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_8_stop_during_starting_allowed() {
+    fn stop_during_starting_allowed() {
         let dir = temp_root("stop-starting");
         let paths = paths_in(&dir, PathBuf::from("/unused"));
         let mut core = mock_ctrl(
@@ -1718,7 +1716,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_2_stopped_start_enters_starting() {
+    fn stopped_start_enters_starting() {
         let mut core = mock_ctrl(
             MockSpawner::default(),
             ImmediateHealthProbe,
@@ -1730,7 +1728,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_3_healthcheck_timeout_kills_child_and_errors() {
+    fn healthcheck_timeout_kills_child_and_errors() {
         let dir = temp_root("hc-fail");
         let bin = marker_binary(&dir);
         let paths = paths_in(&dir, bin);
@@ -1826,7 +1824,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_4_stop_is_idempotent() {
+    fn stop_is_idempotent() {
         let dir = temp_root("stop");
         let bin = marker_binary(&dir);
         let paths = paths_in(&dir, bin);
@@ -1965,7 +1963,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_5_missing_binary_no_pid_file() {
+    fn missing_binary_no_pid_file() {
         let dir = temp_root("nobin");
         let paths = paths_in(&dir, dir.join("missing-binary"));
         fs::write(&paths.config, b"{}").unwrap();
@@ -2006,7 +2004,7 @@ mod tests {
     }
 
     #[test]
-    fn g2_6_pid_written_on_start_cleared_on_stop() {
+    fn pid_written_on_start_cleared_on_stop() {
         let dir = temp_root("pid");
         let bin = marker_binary(&dir);
         let paths = paths_in(&dir, bin);
@@ -2138,12 +2136,12 @@ mod tests {
     }
 
     #[test]
-    fn g2_7_real_singbox_spawn_if_present() {
+    fn real_singbox_spawn_if_present() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo = manifest.join("../..");
         let third = repo.join("third_party/sing-box");
         let Ok(binary) = resolve_singbox_binary(&third, None) else {
-            eprintln!("skip G2.7: no sing-box binary under {}", third.display());
+            eprintln!("skip: no sing-box binary under {}", third.display());
             return;
         };
 
@@ -2192,10 +2190,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    // --- G3 ---
-
     #[test]
-    fn g3_1_reload_2xx_keeps_process_running() {
+    fn reload_2xx_keeps_process_running() {
         let dir = temp_root("g3-hot");
         let bin = marker_binary(&dir);
         let paths = paths_in(&dir, bin);
@@ -2225,7 +2221,7 @@ mod tests {
     }
 
     #[test]
-    fn g3_2_reload_5xx_restarts_without_proxy_restore_flag() {
+    fn reload_5xx_restarts_without_proxy_restore_flag() {
         let dir = temp_root("g3-5xx");
         let bin = marker_binary(&dir);
         let paths = paths_in(&dir, bin);
@@ -2255,7 +2251,7 @@ mod tests {
     }
 
     #[test]
-    fn g3_3_reload_timeout_same_restart_fallback() {
+    fn reload_timeout_same_restart_fallback() {
         let dir = temp_root("g3-timeout");
         let bin = marker_binary(&dir);
         let paths = paths_in(&dir, bin);
@@ -2275,7 +2271,7 @@ mod tests {
     }
 
     #[test]
-    fn g3_4_reload_and_restart_health_fail_sets_needs_proxy_restore() {
+    fn reload_and_restart_health_fail_sets_needs_proxy_restore() {
         let dir = temp_root("g3-fail");
         let bin = marker_binary(&dir);
         let paths = paths_in(&dir, bin);
@@ -2332,7 +2328,7 @@ mod tests {
     }
 
     #[test]
-    fn g3_5_stopped_reload_invalid_state() {
+    fn stopped_reload_invalid_state() {
         let mut core = mock_ctrl(
             MockSpawner::default(),
             ImmediateHealthProbe,
@@ -2347,12 +2343,12 @@ mod tests {
     }
 
     #[test]
-    fn g3_6_real_singbox_hot_reload_if_present() {
+    fn real_singbox_hot_reload_if_present() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let repo = manifest.join("../..");
         let third = repo.join("third_party/sing-box");
         let Ok(binary) = resolve_singbox_binary(&third, None) else {
-            eprintln!("skip G3.6: no sing-box binary under {}", third.display());
+            eprintln!("skip: no sing-box binary under {}", third.display());
             return;
         };
 

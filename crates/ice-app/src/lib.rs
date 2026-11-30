@@ -220,21 +220,4 @@ mod tests {
             VpnPermission::Granted
         );
     }
-
-    #[test]
-    fn manifest_has_no_desktop_capture_deps() {
-        let manifest = include_str!("../Cargo.toml");
-        for name in [
-            "tauri",
-            "ice-proxy-sys",
-            "ice-tun",
-            "ice-helper",
-            "ice-elevate",
-        ] {
-            assert!(
-                !manifest.contains(name),
-                "{name} must not appear in ice-app"
-            );
-        }
-    }
 }

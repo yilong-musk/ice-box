@@ -120,7 +120,7 @@ Scope              : Global
 
 #[test]
 fn zh_cn_netsh_outputs_parse_locale_proof() {
-    // zh-CN netsh sample (2026-09-03).
+    // zh-CN netsh sample.
     let show = "\
 以太网
     种类:     专用

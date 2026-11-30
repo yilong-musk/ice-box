@@ -75,7 +75,7 @@ fn tail_lines_from_window(text: &str, from_start: bool, n: usize) -> Vec<String>
 }
 
 /// Read up to `n` trailing lines (capped at [`LOG_TAIL_MAX`]) by scanning
-/// backward. Used by the in-crate acceptance scenarios (G9.8).
+/// backward. Used by the in-crate acceptance scenarios.
 #[cfg(test)]
 pub fn read_log_tail(path: &Path, n: usize) -> Result<Vec<String>, AppError> {
     read_tail(path, n.min(LOG_TAIL_MAX))
@@ -139,7 +139,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn g7_10_caps_at_500_and_handles_501_request() {
+    fn caps_at_500_and_handles_501_request() {
         let dir = std::env::temp_dir().join(format!(
             "ice-box-logtail-{}",
             SystemTime::now()

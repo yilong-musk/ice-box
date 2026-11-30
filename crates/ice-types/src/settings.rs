@@ -81,52 +81,36 @@ pub enum LanguagePreference {
     #[default]
     #[serde(rename = "system")]
     System,
-    /// Simplified Chinese.
     #[serde(rename = "zh")]
     Zh,
-    /// Traditional Chinese.
     #[serde(rename = "zh-TW")]
     ZhTw,
-    /// English.
     #[serde(rename = "en")]
     En,
-    /// Russian.
     #[serde(rename = "ru")]
     Ru,
-    /// Japanese.
     #[serde(rename = "ja")]
     Ja,
-    /// Persian (Farsi).
     #[serde(rename = "fa")]
     Fa,
-    /// Arabic.
     #[serde(rename = "ar")]
     Ar,
-    /// Korean.
     #[serde(rename = "ko")]
     Ko,
-    /// Turkish.
     #[serde(rename = "tr")]
     Tr,
-    /// Vietnamese.
     #[serde(rename = "vi")]
     Vi,
-    /// Indonesian.
     #[serde(rename = "id")]
     Id,
-    /// Spanish.
     #[serde(rename = "es")]
     Es,
-    /// German.
     #[serde(rename = "de")]
     De,
-    /// French.
     #[serde(rename = "fr")]
     Fr,
-    /// Brazilian Portuguese.
     #[serde(rename = "pt-BR")]
     PtBr,
-    /// Ukrainian.
     #[serde(rename = "uk")]
     Uk,
 }
@@ -190,7 +174,7 @@ pub const fn default_auto_set_system_proxy() -> bool {
     false
 }
 
-/// Locked default TUN adapter IPv4 address (CIDR). Verified live in the T0 spike.
+/// Locked default TUN adapter IPv4 address (CIDR), verified live.
 pub const TUN_DEFAULT_IPV4_ADDRESS: &str = "10.0.0.1/30";
 /// Locked default TUN adapter IPv6 address (CIDR, ULA).
 ///
@@ -198,9 +182,9 @@ pub const TUN_DEFAULT_IPV4_ADDRESS: &str = "10.0.0.1/30";
 /// IPv6 routes and silently leaks IPv6. The ULA gateway sits inside the excluded
 /// `fc00::/7`, so the adapter stays reachable.
 pub const TUN_DEFAULT_IPV6_ADDRESS: &str = "fdfe:dcba:9876::1/126";
-/// Locked default MTU (verified live at 9000 in the T0 spike).
+/// Locked default MTU (verified live at 9000).
 pub const TUN_DEFAULT_MTU: u16 = 9000;
-/// Locked default stack (first-release default per the T0 spike).
+/// Locked default stack.
 pub const TUN_DEFAULT_STACK: &str = "gvisor";
 
 /// Locked default for `TunSettings::auto_route` (capture all sub-ranges).
@@ -383,7 +367,7 @@ fn validate_cidr(field: &str, cidr: &str, ipv6: bool) -> Result<(), AppError> {
 
 /// Shared interface-name sanity rules plus per-platform locks.
 ///
-/// macOS (locked by the T0 spike): sing-tun parses the name with
+/// macOS: sing-tun parses the name with
 /// `fmt.Sscanf("utun%d")`, so a bare `utun` is FATAL and only `utun<N>` works.
 pub fn tun_interface_name_valid(name: &str, macos: bool) -> bool {
     if name.is_empty() || name.len() > 64 {

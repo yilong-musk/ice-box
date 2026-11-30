@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Dependency bans for the headless crates (ice-runtime, ice-cli): no Tauri or GUI toolkit.
+
+[graph]
+all-features = true
+
+[bans]
+multiple-versions = "allow"
+deny = [
+    { crate = "tauri", reason = "headless crates must not depend on the desktop shell" },
+    { crate = "tao", reason = "GUI toolkit" },
+    { crate = "wry", reason = "GUI toolkit" },
+    { crate = "objc2", reason = "GUI toolkit" },
+    { crate = "gtk", reason = "GUI toolkit" },
+    { crate = "webkit2gtk", reason = "GUI toolkit" },
+]

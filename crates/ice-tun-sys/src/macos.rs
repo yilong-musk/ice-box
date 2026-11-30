@@ -21,8 +21,8 @@ use crate::journal::{steps, CidrRecord, DnsSnapshot, JournalState, RouteRecord, 
 use crate::routes;
 use crate::routes::netmask_to_prefix;
 
-/// Probe floor for a free utun index (T0 spike: keep `utun0..5` used by
-/// other software untouched; probe a higher index, else fail closed).
+/// Probe floor for a free utun index (keep `utun0..5` used by other
+/// software untouched; probe a higher index, else fail closed).
 const UTUN_PROBE_FLOOR: u32 = 200;
 /// Bounded wait for the kernel to create the adapter after the elevated
 /// core starts (dev `sudo` runner / helper hand-off: sing-box may take a
