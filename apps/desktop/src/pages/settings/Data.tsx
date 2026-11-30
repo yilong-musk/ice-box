@@ -8,11 +8,11 @@ import { SettingsRow, SettingsSection } from "./SettingsLayout";
 export function DataCard({
   busy,
   loaded,
-  setError,
+  onError,
 }: {
   busy: boolean;
   loaded: boolean;
-  setError: (error: string | null) => void;
+  onError: (message: string) => void;
 }) {
   return (
     <SettingsSection title={t("settings.data")}>
@@ -25,7 +25,7 @@ export function DataCard({
           onClick={() =>
             void api
               .revealDataDir()
-              .catch((err) => setError(formatInvokeError(err)))
+              .catch((err) => onError(formatInvokeError(err)))
           }
         >
           {t("settings.openDataDir")}

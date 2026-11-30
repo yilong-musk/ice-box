@@ -18,8 +18,8 @@ export function TunCard({
   busy,
   loaded,
   persistTunEnabled,
-  flashSaved,
-  setError,
+  onSaved,
+  onError,
   onRequestHelperInstall,
   onInstallHelper,
   onUninstallHelper,
@@ -29,8 +29,8 @@ export function TunCard({
   busy: boolean;
   loaded: boolean;
   persistTunEnabled: (enabled: boolean) => Promise<void>;
-  flashSaved: () => void;
-  setError: (error: string | null) => void;
+  onSaved: () => void;
+  onError: (message: string) => void;
   onRequestHelperInstall: () => void;
   onInstallHelper: () => void;
   onUninstallHelper: () => void;
@@ -85,16 +85,15 @@ export function TunCard({
               return;
             }
             if (checked === true && status?.helper_supported === false) {
-              setError(null);
               void (async () => {
                 try {
                   if (status?.tun_elevation_ready !== true) {
                     await api.ensureTunElevation();
                   }
                   await persistTunEnabled(true);
-                  flashSaved();
+                  onSaved();
                 } catch (e) {
-                  setError(formatInvokeError(e));
+                  onError(formatInvokeError(e));
                 }
               })();
               return;
@@ -102,9 +101,9 @@ export function TunCard({
             void (async () => {
               try {
                 await persistTunEnabled(checked === true);
-                flashSaved();
+                onSaved();
               } catch (e) {
-                setError(formatInvokeError(e));
+                onError(formatInvokeError(e));
               }
             })();
           }}
