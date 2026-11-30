@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ConnectionRow } from "../api/contracts";
+import { CONNECTION_SEARCH_FIELDS as GENERATED_SEARCH_FIELDS } from "../api/connectionSearchFields";
 import { durationUnits } from "./units";
 
 export type ConnectionSort = "newest" | "total" | "download" | "upload";
@@ -174,22 +175,9 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(total / 86_400)}${d} ${pad(Math.floor((total % 86_400) / 3600))}${h}`;
 }
 
-/**
- * Row fields a keyword searches. The MCP `list_connections` keyword searches
- * the same ones (`SEARCH_FIELDS` in `src-tauri/src/application/connections.rs`);
- * a Rust test keeps the two lists equal.
- */
-export const CONNECTION_SEARCH_FIELDS = [
-  "host",
-  "destination_ip",
-  "destination_port",
-  "network",
-  "inbound",
-  "source",
-  "process_path",
-  "rule",
-  "chains",
-] as const satisfies readonly (keyof ConnectionRow)[];
+/** Row fields a keyword searches, generated from the MCP `list_connections` search. */
+export const CONNECTION_SEARCH_FIELDS =
+  GENERATED_SEARCH_FIELDS satisfies readonly (keyof ConnectionRow)[];
 
 /** Case-insensitive match over everything a row shows. */
 export function matchesKeyword(row: ConnectionRow, keyword: string): boolean {

@@ -1,0 +1,14 @@
+[package]
+name = "ice-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generates frontend TypeScript constants from the Rust sources of truth"
+publish = false
+
+[dependencies]
+ice-types = { workspace = true }
+ice-runtime = { workspace = true }
+
+[lints]
+workspace = true

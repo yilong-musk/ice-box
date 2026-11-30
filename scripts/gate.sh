@@ -36,6 +36,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == rust ]]; then
   echo "== cargo clippy =="
   cargo clippy --workspace --all-targets -- -D warnings
 
+  echo "== generated TypeScript is current =="
+  cargo run -q -p ice-codegen -- --check
+
   echo "== cargo test (workspace: lib + integration + doc) =="
   # ice-box is the Tauri shell (cdylib, no crate integration tests). Test it
   # with `--lib`; other crates still run lib + integration + doc tests.

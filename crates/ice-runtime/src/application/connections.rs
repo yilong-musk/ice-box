@@ -91,37 +91,34 @@ pub struct ConnectionsPage {
     pub connections: Vec<ConnectionRow>,
 }
 
-/// Row fields a keyword searches. The Connections page searches the same
-/// fields (`CONNECTION_SEARCH_FIELDS` in `src/lib/connections.ts`); a test
-/// keeps the two lists equal, and another that `row_matches` searches
-/// exactly these.
-#[cfg(test)]
-const SEARCH_FIELDS: [&str; 9] = [
-    "host",
-    "destination_ip",
-    "destination_port",
-    "network",
-    "inbound",
-    "source",
-    "process_path",
-    "rule",
-    "chains",
+pub type SearchField = (&'static str, fn(&ConnectionRow) -> &[String]);
+
+/// Row fields a keyword searches, by their serialized name. The Connections
+/// page searches the same fields through the generated
+/// `apps/desktop/src/api/connectionSearchFields.ts`.
+pub const SEARCH_FIELDS: [SearchField; 9] = [
+    ("host", |row| std::slice::from_ref(&row.host)),
+    ("destination_ip", |row| {
+        std::slice::from_ref(&row.destination_ip)
+    }),
+    ("destination_port", |row| {
+        std::slice::from_ref(&row.destination_port)
+    }),
+    ("network", |row| std::slice::from_ref(&row.network)),
+    ("inbound", |row| std::slice::from_ref(&row.inbound)),
+    ("source", |row| std::slice::from_ref(&row.source)),
+    ("process_path", |row| {
+        std::slice::from_ref(&row.process_path)
+    }),
+    ("rule", |row| std::slice::from_ref(&row.rule)),
+    ("chains", |row| &row.chains),
 ];
 
 fn row_matches(row: &ConnectionRow, needle: &str) -> bool {
-    [
-        &row.host,
-        &row.destination_ip,
-        &row.destination_port,
-        &row.network,
-        &row.inbound,
-        &row.source,
-        &row.process_path,
-        &row.rule,
-    ]
-    .into_iter()
-    .chain(row.chains.iter())
-    .any(|field| field.to_lowercase().contains(needle))
+    SEARCH_FIELDS
+        .iter()
+        .flat_map(|(_, values)| values(row))
+        .any(|field| field.to_lowercase().contains(needle))
 }
 
 fn connections_page(
@@ -369,7 +366,7 @@ mod tests {
     fn keyword_searches_exactly_the_listed_fields() {
         let needle = "zz-needle";
         let base = serde_json::to_value(sample_row("id", "", Some(1))).expect("json");
-        for field in SEARCH_FIELDS {
+        for (field, _) in SEARCH_FIELDS {
             let mut value = base.clone();
             value[field] = if field == "chains" {
                 serde_json::json!([needle])
@@ -380,7 +377,7 @@ mod tests {
             assert!(row_matches(&row, needle), "{field} is searched");
         }
         for (field, original) in base.as_object().expect("object") {
-            if SEARCH_FIELDS.contains(&field.as_str()) || !original.is_string() {
+            if SEARCH_FIELDS.iter().any(|(name, _)| name == field) || !original.is_string() {
                 continue;
             }
             let mut value = base.clone();
@@ -388,25 +385,6 @@ mod tests {
             let row: ConnectionRow = serde_json::from_value(value).expect("row");
             assert!(!row_matches(&row, needle), "{field} is not searched");
         }
-    }
-
-    #[test]
-    fn page_search_fields_match_rust() {
-        let ts = include_str!("../../../../apps/desktop/src/lib/connections.ts");
-        let start = ts
-            .find("export const CONNECTION_SEARCH_FIELDS = [")
-            .expect("CONNECTION_SEARCH_FIELDS in src/lib/connections.ts");
-        let rest = &ts[start..];
-        let list = &rest[rest.find('[').expect("[") + 1..rest.find(']').expect("]")];
-        let from_ts: Vec<&str> = list
-            .split(',')
-            .map(|item| item.trim().trim_matches('"'))
-            .filter(|item| !item.is_empty())
-            .collect();
-        assert_eq!(
-            from_ts, SEARCH_FIELDS,
-            "SEARCH_FIELDS and CONNECTION_SEARCH_FIELDS in src/lib/connections.ts must list the same fields"
-        );
     }
 
     #[test]

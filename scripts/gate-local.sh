@@ -23,6 +23,7 @@
 #   rust      crate-scoped clippy (--all-targets) and tests for changed Rust
 #             crates and their transitive non-shell workspace dependents, plus
 #             `ice-tun-sys` integration tests when `ice-tun-sys` is affected,
+#             the `ice-codegen --check` freshness check when it is affected,
 #             and Tauri shell crates (`ice-box`, `ice-box-mobile`) when their
 #             sources changed and GTK/WebKit dev packages are available
 #   frontend  split into oxlint + typecheck (desktop/website/mobile in
@@ -56,7 +57,7 @@ for arg in "$@"; do
   --dry-run) dry_run=1 ;;
   --serial) serial=1 ;;
   -h | --help)
-    sed -n '3,42p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,/^set -euo pipefail$/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -116,6 +117,10 @@ classify() {
 
   # Cross-bucket inputs: files one bucket owns that another bucket's tests read.
   case "$path" in
+  apps/desktop/src/api/errorCodes.ts | apps/desktop/src/api/connectionSearchFields.ts)
+    run_rust=1
+    add_unique rust_paths crates/ice-codegen/src/main.rs
+    ;;
   apps/website/src/main.js)
     run_fe_version_vitest=1
     ;;
@@ -407,12 +412,17 @@ fi
 
 run_tun_integration=0
 run_cli_integration=0
+run_codegen_check=0
 if [[ "$run_rust" == 1 ]]; then
   if [[ "$rust_all" == 1 ]]; then
     run_tun_integration=1
     run_cli_integration=1
+    run_codegen_check=1
   else
     for crate in ${rust_crates[@]+"${rust_crates[@]}"}; do
+      if [[ "$crate" == "ice-codegen" ]]; then
+        run_codegen_check=1
+      fi
       if [[ "$crate" == "ice-tun-sys" ]]; then
         run_tun_integration=1
       fi
@@ -697,6 +707,10 @@ run_rust_bucket() {
   if [[ "$run_cli_integration" == 1 ]]; then
     echo "== cargo test (ice-cli integration) =="
     cargo test -p ice-cli --tests || return $?
+  fi
+  if [[ "$run_codegen_check" == 1 ]]; then
+    echo "== generated TypeScript is current =="
+    cargo run -q -p ice-codegen -- --check || return $?
   fi
 
   # 4. Tauri shell library tests when runnable.
