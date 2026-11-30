@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# cargo-deny policy (CI-2). Advisories, licenses, and crate sources.
+# cargo-deny policy: advisories, licenses, and crate sources.
 
 [graph]
 all-features = false

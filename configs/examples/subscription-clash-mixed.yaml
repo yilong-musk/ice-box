@@ -1,4 +1,4 @@
-# G6.6 — five supported types + unused proxy-groups (must not become outbounds)
+# five supported types + unused proxy-groups (must not become outbounds)
 proxies:
   - name: "ss-alpha"
     type: ss

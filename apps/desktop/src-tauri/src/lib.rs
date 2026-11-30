@@ -18,6 +18,7 @@ mod tray_delay;
 /// events itself, so a click on it leaves the menu open for the running test.
 #[cfg(target_os = "macos")]
 mod tray_delay_view;
+mod tray_labels;
 mod tray_panel;
 #[cfg(target_os = "macos")]
 mod tray_speed;
@@ -395,29 +396,4 @@ pub fn run() {
             });
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn error_codes_ts_matches_rust() {
-        let ts = include_str!("../../src/api/errorCodes.ts");
-        let rust: std::collections::HashSet<&str> = ice_config::ErrorCode::ALL
-            .iter()
-            .map(|code| code.as_str())
-            .collect();
-        let mut from_ts = std::collections::HashSet::new();
-        for line in ts.lines() {
-            let trimmed = line.trim().trim_end_matches(',');
-            if let Some(code) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                if code.contains('.') {
-                    from_ts.insert(code);
-                }
-            }
-        }
-        assert_eq!(
-            rust, from_ts,
-            "ErrorCode::ALL and apps/desktop/src/api/errorCodes.ts ERROR_CODES must be the same set"
-        );
-    }
 }

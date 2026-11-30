@@ -789,7 +789,7 @@ mod tests {
         // The row's menu id, in the same JSON-array form as the node actions,
         // so a tag holding any separator stays one id. The button starts its
         // run from its own view rather than from a menu event, so the id is
-        // no longer decoded at run time — only written.
+        // only written, never decoded at run time.
         assert_eq!(DelayScope::Top.menu_id(), "[\"delay\",\"top\"]");
         assert_eq!(
             DelayScope::Group("group:1 | A&B [2]".to_string()).menu_id(),

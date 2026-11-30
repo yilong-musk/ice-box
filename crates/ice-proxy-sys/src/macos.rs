@@ -695,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn g4_5_apply_failure_returns_apply_failed() {
+    fn apply_failure_returns_apply_failed() {
         let runner = MockRunner::default();
         runner.set(
             &["-listallnetworkservices"],

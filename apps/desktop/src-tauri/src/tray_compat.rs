@@ -72,7 +72,7 @@ unsafe extern "system" fn subclass_proc(
         WM_NCDESTROY => {
             // SAFETY: Win32 `SetWindowSubclass` contract requires removing
             // the subclass before the window finishes destruction.
-            RemoveWindowSubclass(hwnd, Some(subclass_proc), id);
+            unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), id) };
         }
         TRAY_CALLBACK_MSG => {
             // Mask to LOWORD so both legacy and `NOTIFYICON_VERSION_4`
@@ -104,7 +104,9 @@ unsafe extern "system" fn subclass_proc(
         }
         _ => {}
     }
-    DefSubclassProc(hwnd, msg, wparam, lparam)
+    // SAFETY: forwards the unchanged message of the window this subclass is
+    // installed on to the next procedure in its chain.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 fn icon_rect_available(hwnd: HWND, id: u32) -> bool {

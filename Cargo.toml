@@ -23,6 +23,7 @@ members = [
   "crates/ice-elevate",
   "crates/ice-spawn",
   "crates/ice-rule-set",
+  "crates/ice-codegen",
 ]
 
 [workspace.package]

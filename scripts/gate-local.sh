@@ -23,13 +23,14 @@
 #   rust      crate-scoped clippy (--all-targets) and tests for changed Rust
 #             crates and their transitive non-shell workspace dependents, plus
 #             `ice-tun-sys` integration tests when `ice-tun-sys` is affected,
+#             the `ice-codegen --check` freshness check when it is affected,
 #             and Tauri shell crates (`ice-box`, `ice-box-mobile`) when their
 #             sources changed and GTK/WebKit dev packages are available
-#   frontend  split into typecheck (desktop/website/mobile in parallel),
-#             desktop Vitest, fast architecture/version Vitest for cross-app
-#             boundary inputs, website installer-link tests, and website build
+#   frontend  split into oxlint + typecheck (desktop/website/mobile in
+#             parallel), desktop Vitest, fast version Vitest when the website
+#             entry changes, website installer-link tests, and website build
 #             + mobile Live Demo smoke (reusing cached Playwright Chromium)
-#   fixtures  `bash -n` on changed scripts plus all release/updater/signing/
+#   fixtures  `bash -n` and shellcheck on changed scripts plus all release/updater/signing/
 #             Android/gate-local fixture suites in parallel
 #
 # `cargo fmt --check`, the Rust toolchain pin check, and the documentation
@@ -56,7 +57,7 @@ for arg in "$@"; do
   --dry-run) dry_run=1 ;;
   --serial) serial=1 ;;
   -h | --help)
-    sed -n '3,42p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,/^set -euo pipefail$/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -74,7 +75,7 @@ shells=()
 
 run_fe_typecheck=0
 run_fe_vitest=0
-run_fe_arch_vitest=0
+run_fe_version_vitest=0
 run_fe_website_test=0
 run_fe_mobile_demo=0
 
@@ -82,6 +83,7 @@ run_fixtures=0
 # Changed shell scripts, syntax-checked in the fixtures bucket.
 changed_scripts=()
 
+# shellcheck disable=SC2034 # value and existing are read inside the eval.
 add_unique() {
   local array_name="$1"
   local value="$2"
@@ -97,10 +99,8 @@ add_unique() {
 
 is_desktop_test_path() {
   case "$1" in
-  apps/desktop/src/*.test.ts | apps/desktop/src/*.test.tsx | \
-    apps/desktop/src/*/*.test.ts | apps/desktop/src/*/*.test.tsx | \
-    apps/desktop/src/*/*/*.test.ts | apps/desktop/src/*/*/*.test.tsx | \
-    apps/desktop/src/test/*)
+  # A case `*` also matches `/`, so these cover nested directories.
+  apps/desktop/src/*.test.ts | apps/desktop/src/*.test.tsx | apps/desktop/src/test/*)
     return 0
     ;;
   *)
@@ -116,12 +116,12 @@ classify() {
 
   # Cross-bucket inputs: files one bucket owns that another bucket's tests read.
   case "$path" in
-  crates/ice-runtime/src/application/* | crates/ice-runtime/Cargo.toml | \
-    crates/ice-cli/Cargo.toml | crates/ice-app/Cargo.toml | \
-    apps/website/vite.config.ts | apps/website/src/browser-shell.ts | \
-    apps/website/mobile-demo.html | apps/website/src/main.js | \
-    apps/mobile/src/shell.ts)
-    run_fe_arch_vitest=1
+  apps/desktop/src/api/errorCodes.ts | apps/desktop/src/api/connectionSearchFields.ts)
+    run_rust=1
+    add_unique rust_paths crates/ice-codegen/src/main.rs
+    ;;
+  apps/website/src/main.js)
+    run_fe_version_vitest=1
     ;;
   esac
   case "$path" in
@@ -154,7 +154,7 @@ classify() {
     add_unique rust_paths "$path"
     ;;
   configs/* | third_party/* | spikes/* | Cargo.toml | Cargo.lock | \
-    rust-toolchain.toml | deny.toml | .cargo/*)
+    rust-toolchain.toml | deny.toml | deny/* | .cargo/*)
     run_rust=1
     rust_all=1
     ;;
@@ -180,7 +180,7 @@ classify() {
     run_fe_typecheck=1
     run_fe_mobile_demo=1
     ;;
-  package.json | package-lock.json)
+  package.json | package-lock.json | .oxlintrc.json)
     run_fe_typecheck=1
     run_fe_vitest=1
     run_fe_website_test=1
@@ -393,14 +393,14 @@ if [[ "$full" == 1 ]]; then
   shells=(ice-box ice-box-mobile)
   run_fe_typecheck=1
   run_fe_vitest=1
-  run_fe_arch_vitest=0
+  run_fe_version_vitest=0
   run_fe_website_test=1
   run_fe_mobile_demo=1
   run_fixtures=1
 fi
 
-# Full Vitest already includes architecture.test.ts and appVersion.test.ts.
-[[ "$run_fe_vitest" == 1 ]] && run_fe_arch_vitest=0
+# Full Vitest already includes appVersion.test.ts.
+[[ "$run_fe_vitest" == 1 ]] && run_fe_version_vitest=0
 
 resolve_rust_crates
 
@@ -411,12 +411,17 @@ fi
 
 run_tun_integration=0
 run_cli_integration=0
+run_codegen_check=0
 if [[ "$run_rust" == 1 ]]; then
   if [[ "$rust_all" == 1 ]]; then
     run_tun_integration=1
     run_cli_integration=1
+    run_codegen_check=1
   else
     for crate in ${rust_crates[@]+"${rust_crates[@]}"}; do
+      if [[ "$crate" == "ice-codegen" ]]; then
+        run_codegen_check=1
+      fi
       if [[ "$crate" == "ice-tun-sys" ]]; then
         run_tun_integration=1
       fi
@@ -428,7 +433,7 @@ if [[ "$run_rust" == 1 ]]; then
 fi
 
 run_any_frontend=0
-if [[ "$run_fe_typecheck" == 1 || "$run_fe_vitest" == 1 || "$run_fe_arch_vitest" == 1 || \
+if [[ "$run_fe_typecheck" == 1 || "$run_fe_vitest" == 1 || "$run_fe_version_vitest" == 1 || \
   "$run_fe_website_test" == 1 || "$run_fe_mobile_demo" == 1 ]]; then
   run_any_frontend=1
 fi
@@ -452,7 +457,7 @@ if [[ "$run_any_frontend" == 1 ]]; then
   fe_parts=()
   [[ "$run_fe_typecheck" == 1 ]] && fe_parts+=(typecheck)
   [[ "$run_fe_vitest" == 1 ]] && fe_parts+=(vitest)
-  [[ "$run_fe_arch_vitest" == 1 ]] && fe_parts+=(arch-vitest)
+  [[ "$run_fe_version_vitest" == 1 ]] && fe_parts+=(version-vitest)
   [[ "$run_fe_website_test" == 1 ]] && fe_parts+=(website-test)
   [[ "$run_fe_mobile_demo" == 1 ]] && fe_parts+=(mobile-demo)
   scope+=("frontend(${fe_parts[*]})")
@@ -556,6 +561,7 @@ batch_add() {
   (
     _TASK_T0="$SECONDS"
     _TASK_RC_FILE="$rc_file"
+    # shellcheck disable=SC2030 # the child drops the parent's pid list on purpose.
     ACTIVE_PIDS=()
     trap finish_task EXIT
     trap 'exit 130' INT
@@ -569,6 +575,7 @@ batch_add() {
   BATCH_LOGS+=("$log_file")
   BATCH_RCS+=("$rc_file")
   BATCH_STARTS+=("$start_s")
+  # shellcheck disable=SC2031 # the subshell's reset above must not reach here.
   ACTIVE_PIDS+=("$pid")
 }
 
@@ -582,7 +589,7 @@ batch_wait() {
   while [[ "$i" -lt "$count" ]]; do
     wait "${BATCH_PIDS[$i]}" 2>/dev/null || true
     local rc=1
-    local elapsed=$((SECONDS - BATCH_STARTS[$i]))
+    local elapsed=$((SECONDS - BATCH_STARTS[i]))
     if [[ -f "${BATCH_RCS[$i]}" ]]; then
       read -r rc elapsed <"${BATCH_RCS[$i]}" || true
     fi
@@ -702,6 +709,10 @@ run_rust_bucket() {
     echo "== cargo test (ice-cli integration) =="
     cargo test -p ice-cli --tests || return $?
   fi
+  if [[ "$run_codegen_check" == 1 ]]; then
+    echo "== generated TypeScript is current =="
+    cargo run -q -p ice-codegen -- --check || return $?
+  fi
 
   # 4. Tauri shell library tests when runnable.
   if [[ "$has_shells" == 1 ]]; then
@@ -732,6 +743,7 @@ run_mobile_demo_smoke() {
 run_frontend_bucket() {
   if [[ "$run_fe_typecheck" == 1 ]]; then
     batch_reset
+    batch_add "oxlint" run_in_dir "$ROOT" npm run lint
     batch_add "tsc (desktop)" run_in_dir "$ROOT/apps/desktop" npm run typecheck
     batch_add "tsc (website)" run_in_dir "$ROOT/apps/website" npm run typecheck
     batch_add "tsc (mobile)" run_in_dir "$ROOT/apps/mobile" npm run typecheck
@@ -741,8 +753,8 @@ run_frontend_bucket() {
   batch_reset
   if [[ "$run_fe_vitest" == 1 ]]; then
     batch_add "vitest (desktop)" run_in_dir "$ROOT/apps/desktop" npm test
-  elif [[ "$run_fe_arch_vitest" == 1 ]]; then
-    batch_add "vitest (architecture + version)" run_in_dir "$ROOT/apps/desktop" npx vitest run src/api/architecture.test.ts src/lib/appVersion.test.ts
+  elif [[ "$run_fe_version_vitest" == 1 ]]; then
+    batch_add "vitest (version)" run_in_dir "$ROOT/apps/desktop" npx vitest run src/lib/appVersion.test.ts
   fi
   if [[ "$run_fe_website_test" == 1 ]]; then
     batch_add "website installer links" run_in_dir "$ROOT/apps/website" npm test
@@ -758,12 +770,17 @@ run_bash_syntax_checks() {
   for script in ${changed_scripts[@]+"${changed_scripts[@]}"}; do
     bash -n "$script" || return $?
   done
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck ${changed_scripts[@]+"${changed_scripts[@]}"} || return $?
+  else
+    echo "gate-local: shellcheck not installed; CI runs it on every script"
+  fi
 }
 
 run_fixtures_bucket() {
   batch_reset
   if [[ "${#changed_scripts[@]}" -gt 0 ]]; then
-    batch_add "bash -n (changed scripts)" run_bash_syntax_checks
+    batch_add "bash -n + shellcheck (changed scripts)" run_bash_syntax_checks
   fi
 
   local fixture

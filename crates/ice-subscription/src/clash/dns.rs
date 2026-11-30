@@ -2,8 +2,7 @@
 
 //! Clash `dns` → sing-box `dns` block.
 //!
-//! Windows emission differs (`docs/tun.md`, locked
-//! 2026-09-03): UDP upstreams are dialed by the core's own UDP outbound and
+//! Windows emission differs (`docs/tun.md`): UDP upstreams are dialed by the core's own UDP outbound and
 //! captured by its own TUN (always fail); fake-ip answers (198.18.0.0/15)
 //! are outside the Windows auto-route sub-ranges and unreachable; and the
 //! OS-resolver-backed `local` server re-enters the TUN via the adapter DNS,

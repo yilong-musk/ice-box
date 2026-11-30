@@ -7,11 +7,13 @@
 #      (requires cached credential via `sudo -v` or NOPASSWD rule).
 #   2. Helper path (`--helper`): installs the systemd helper via
 #      `scripts/install-helper-linux.sh`, runs enable -> traffic -> disable
-#      through helper IPC (`g9_13`), then uninstalls cleanly.
+#      through helper IPC (`live_tun_via_helper`), then uninstalls cleanly.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# shellcheck source=scripts/cargo-test-lib.sh
+source "$ROOT/scripts/cargo-test-lib.sh"
 
 MODE="sudo"
 if [[ "${1:-}" == "--helper" ]]; then
@@ -39,8 +41,8 @@ EOF
   fi
 
   echo ""
-  echo "== G9.12-linux: TUN enable -> mixed curl -> disable -> adapter removal =="
-  ICE_BOX_TUN_DEV_SUDO=1 cargo test -p ice-box --lib g9_12 -- --ignored --nocapture
+  echo "== TUN enable -> mixed curl -> disable -> adapter removal =="
+  ICE_BOX_TUN_DEV_SUDO=1 cargo_test_selected -p ice-runtime --lib acceptance::live::live_tun_enable_curl_disable -- --ignored --nocapture
 else
   echo "== installing the Linux systemd helper =="
   DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/com.yilong-musk.icebox"
@@ -55,9 +57,9 @@ else
   bash scripts/install-helper-linux.sh "$DATA_DIR"
 
   echo ""
-  echo "== G9.13-linux: TUN enable/disable through the systemd helper IPC =="
+  echo "== TUN enable/disable through the systemd helper IPC =="
   ICE_BOX_TUN_LIVE_DATA_DIR="$DATA_DIR" \
-  cargo test -p ice-box --lib g9_13 -- --ignored --nocapture
+  cargo_test_selected -p ice-runtime --lib acceptance::live::live_tun_via_helper -- --ignored --nocapture
 
   trap - EXIT
   echo ""

@@ -8,8 +8,9 @@ Run commands from the repository root. Development prerequisites are in the
 
 | Command | Coverage |
 |---------|----------|
-| `bash scripts/gate-local.sh` | Scoped to uncommitted changes vs `HEAD` (or the whole branch vs `main` when the working tree is clean; pass `--branch` to force full-branch scope, `--serial` for sequential live output, or `--full` for every check). Formatting, the Rust toolchain pin check, and the documentation version check (`scripts/check-doc-versions.sh`: the sing-box version in both READMEs and `tun.md` against `third_party/sing-box/VERSION`) always run; independent buckets run in parallel. For Rust changes, runs one combined `clippy` and unit tests (`--lib --bins`) for the changed crates and their transitive non-shell workspace dependents (plus `ice-tun-sys` integration tests when `ice-tun-sys` is affected, and changed Tauri shells when GTK/WebKit are available); for frontend changes, splits into parallel desktop/website/mobile typechecks, desktop Vitest, fast architecture/version Vitest for cross-app boundary inputs, website installer-link tests, and website build + mobile Live Demo smoke (skipping `playwright install` when Chromium is already cached); for script changes, runs `bash -n` on changed scripts and all fixture suites in parallel |
-| `bash scripts/gate.sh` | The same toolchain pin and documentation version checks; all-crate clippy with the workspace lint policy (`Cargo.toml` `[workspace.lints]`: every `unsafe` block needs a `// SAFETY:` note, and `unsafe fn` bodies follow 2024 rules); non-desktop Rust library/integration/doc tests plus desktop library tests; frontend checks, fixtures, the website production build and mobile Live Demo smoke, and the desktop production build |
+| `bash scripts/gate-local.sh` | Scoped to uncommitted changes vs `HEAD` (or the whole branch vs `main` when the working tree is clean; pass `--branch` to force full-branch scope, `--serial` for sequential live output, or `--full` for every check). Formatting, the Rust toolchain pin check, and the documentation version check (`scripts/check-doc-versions.sh`: the sing-box version in both READMEs and `tun.md` against `third_party/sing-box/VERSION`) always run; independent buckets run in parallel. For Rust changes, runs one combined `clippy` and unit tests (`--lib --bins`) for the changed crates and their transitive non-shell workspace dependents (plus `ice-tun-sys` integration tests when `ice-tun-sys` is affected, and changed Tauri shells when GTK/WebKit are available); for frontend changes, splits into oxlint (`.oxlintrc.json`) plus parallel desktop/website/mobile typechecks, desktop Vitest, fast version Vitest when the website entry changes, website installer-link tests, and website build + mobile Live Demo smoke (skipping `playwright install` when Chromium is already cached); for script changes, runs `bash -n` and shellcheck (when installed) on changed scripts and all fixture suites in parallel |
+| `bash scripts/gate.sh` | The same toolchain pin and documentation version checks; all-crate clippy with the workspace lint policy (`Cargo.toml` `[workspace.lints]`: every `unsafe` block needs a `// SAFETY:` note, and `unsafe fn` bodies follow 2024 rules); `cargo run -p ice-codegen -- --check` (generated TypeScript is current); non-desktop Rust library/integration/doc tests plus desktop library tests; oxlint, shellcheck on every tracked `*.sh`, frontend checks, fixtures, the website production build and mobile Live Demo smoke, and the desktop production build |
+| `cargo deny check` (CI `Audit` workflow) | Advisories, licenses, and sources (`deny.toml`), plus crate dependency boundaries: `deny/headless.toml` keeps Tauri and GUI toolkits out of `ice-runtime` and `ice-cli`, and `deny/ice-app.toml` keeps Tauri and desktop capture crates out of `ice-app` |
 | `bash scripts/capture-docs.sh` | Not a gate: refreshes the desktop and Android Home captures and recomposes the README hero |
 
 When the working tree has staged, unstaged, or untracked changes, the local gate
@@ -22,20 +23,21 @@ with `origin/main` (or `main`). Each changed path selects fine-grained checks:
 |---------------|--------|
 | `crates/` | Rust `clippy` + `--lib --bins` for the changed crates and their transitive non-shell workspace dependents (plus `ice-tun-sys` integration tests when affected) |
 | `apps/*/src-tauri/`, `apps/mobile/plugins/` | Changed Tauri shell (`ice-box` / `ice-box-mobile`, when GTK/WebKit are available) |
-| `configs/`, `third_party/`, `spikes/`, `Cargo.*`, `rust-toolchain.toml`, `deny.toml`, `.cargo/` | Full workspace Rust (non-shell) + `ice-tun-sys` integration tests |
+| `configs/`, `third_party/`, `spikes/`, `Cargo.*`, `rust-toolchain.toml`, `deny.toml`, `deny/`, `.cargo/` | Full workspace Rust (non-shell) + `ice-tun-sys` integration tests |
 | `apps/desktop/src/**/*.test.{ts,tsx}`, `apps/desktop/src/test/` | Parallel typecheck (`desktop`, `website`, `mobile`) + desktop Vitest (skips website build and mobile demo smoke) |
 | Other `apps/desktop/` files | Parallel typecheck + desktop Vitest + website installer-link tests + website build & mobile demo smoke (for shared app sources) |
 | `apps/website/` | Parallel typecheck + website installer-link tests + website build & mobile demo smoke (skips full desktop Vitest) |
 | `apps/mobile/` (non-Rust) | Parallel typecheck + website build & mobile demo smoke |
-| Root `package*.json` | All frontend checks |
-| `scripts/` | `bash -n` on changed scripts + all script fixture suites in parallel |
+| Root `package*.json`, `.oxlintrc.json` | All frontend checks |
+| `scripts/` | `bash -n` + shellcheck on changed scripts + all script fixture suites in parallel |
 | `*.md`, `docs/`, `.github/`, `.vscode/`, `LICENSE`, `NOTICE`, `.gitignore` | Formatting, toolchain pins, and documentation versions only |
 
 Some files also feed another bucket's checks and select it as well:
 
 | Changed paths | Also runs |
 |---------------|-----------|
-| `crates/ice-runtime/src/application/`, `crates/ice-app/Cargo.toml`, `apps/website/vite.config.ts`, `apps/website/src/browser-shell.ts`, `apps/website/mobile-demo.html`, `apps/website/src/main.js`, `apps/mobile/src/shell.ts` | Fast architecture & version Vitest (`architecture.test.ts`, `appVersion.test.ts`) unless full Vitest is already selected |
+| `apps/desktop/src/api/errorCodes.ts`, `apps/desktop/src/api/connectionSearchFields.ts` | `ice-codegen --check` (these files are generated from `ice_types::ErrorCode` and `ice_runtime::application::SEARCH_FIELDS`; regenerate with `cargo run -p ice-codegen`) |
+| `apps/website/src/main.js` | Fast version Vitest (`appVersion.test.ts`) unless full Vitest is already selected |
 | `CHANGELOG.md`, root `Cargo.toml`, `apps/{desktop,mobile}/package.json`, `apps/{desktop,mobile}/src-tauri/tauri.conf.json` | Script fixtures (release preflight checks the version sources; the changelog section is advisory) |
 
 Renames count both the old and the new path. Any other path, a change to
@@ -108,13 +110,13 @@ host and stop the app first. Core/TUN tests require the bundled binary
 | macOS host probes | `cargo test -p ice-tun-sys --test macos_backend -- --ignored` | Real Mac |
 | Windows host probes | `cargo test -p ice-tun-sys --test windows_backend -- --ignored` | Real Windows host with elevation |
 | Linux host probes | `cargo test -p ice-tun-sys --test linux_backend -- --ignored` | Real Linux host with `iproute2` |
-| macOS TUN (G9.12) | `bash scripts/run-acceptance-macos-tun.sh` | Cache sudo credentials with `sudo -v` first |
-| macOS helper (G9.13) | `bash scripts/run-acceptance-macos-tun.sh --helper` | Authorization for helper install/uninstall |
-| macOS restart recovery (G9.15) | `cargo test -p ice-box --lib g9_15 -- --ignored --nocapture` | Installed helper; unset `ICE_BOX_TUN_DEV_SUDO`; uses the installed app data directory |
-| Windows TUN (G9.14) | `bash scripts/run-acceptance-windows-tun.sh` | Elevated Bash shell and MSVC toolchain |
+| macOS TUN | `bash scripts/run-acceptance-macos-tun.sh` | Cache sudo credentials with `sudo -v` first |
+| macOS helper | `bash scripts/run-acceptance-macos-tun.sh --helper` | Authorization for helper install/uninstall |
+| macOS restart recovery | `cargo test -p ice-runtime --lib live_restart_while_tun_active -- --ignored --nocapture` | Installed helper; unset `ICE_BOX_TUN_DEV_SUDO`; uses the installed app data directory |
+| Windows TUN | `bash scripts/run-acceptance-windows-tun.sh` | Elevated Bash shell and MSVC toolchain |
 | Linux core & system proxy | `bash scripts/run-acceptance-linux.sh` | Linux host (`gsettings` or KDE `kwriteconfig` for system proxy cases) |
-| Linux TUN (G9.12) | `bash scripts/run-acceptance-linux-tun.sh` | Cache sudo credentials with `sudo -v` first |
-| Linux helper (G9.13) | `bash scripts/run-acceptance-linux-tun.sh --helper` | systemd host and Polkit/sudo authorization for helper install/uninstall |
+| Linux TUN | `bash scripts/run-acceptance-linux-tun.sh` | Cache sudo credentials with `sudo -v` first |
+| Linux helper | `bash scripts/run-acceptance-linux-tun.sh --helper` | systemd host and Polkit/sudo authorization for helper install/uninstall |
 | Pinned core config check | `ICE_BOX_SINGBOX_BIN=third_party/sing-box/<target>/sing-box cargo test -p ice-config generated_configs_pass_pinned_core_check -- --ignored` | Bundled binary for the host (`bash scripts/fetch-singbox.sh`; e.g., `darwin-aarch64` or `linux-x86_64`) |
 | System proxy | `cargo test -p ice-proxy-sys --lib -- --ignored --test-threads=1` | Native macOS, Windows, or Linux (GNOME/KDE) host |
 | HTTPS fetch | `cargo test -p ice-subscription --lib https_fetch_succeeds -- --ignored` | Network access |
@@ -122,8 +124,8 @@ host and stop the app first. Core/TUN tests require the bundled binary
 | MCP bridge | manual: enable MCP, start the copied stdio configuration, and call `initialize`, `tools/list`, `get_status`, then `get_settings`; repeat after a service restart | Desktop app running; no proxy/TUN privilege needed |
 | macOS tray delay test | manual: click "Test Delay" on the top page and on a group page, then dismiss the menu mid-run | Real Mac with the app running; the menu must stay open with results streaming into the rows, and a dismissal must cancel the run and clear the results |
 
-The helper script covers G9.13 and uninstalls the helper afterwards; G9.15 needs
-a separately installed helper. Its data directory defaults to the installed
+The helper script covers `live_tun_via_helper` and uninstalls the helper
+afterwards; `live_restart_while_tun_active` needs a separately installed helper. Its data directory defaults to the installed
 app's directory and can be set with `ICE_BOX_TUN_LIVE_DATA_DIR`. The tray row is
 manual: the menu's AppKit tracking has no headless coverage, so run it by hand
 when touching `tray.rs` / `tray_delay*`, and check the close that a start click
@@ -134,8 +136,8 @@ For ordinary live core acceptance, use a serial run with the privileged TUN
 cases excluded:
 
 ```bash
-cargo test -p ice-box --lib acceptance::live:: -- --ignored --nocapture \
-  --test-threads=1 --skip g9_12 --skip g9_13 --skip g9_14 --skip g9_15
+cargo test -p ice-runtime --lib acceptance::live:: -- --ignored --nocapture \
+  --test-threads=1 --skip live_tun_ --skip live_restart_while_tun_active
 ```
 
 This covers core lifecycle, reload, system-proxy restoration/port changes,

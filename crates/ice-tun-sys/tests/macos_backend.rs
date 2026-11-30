@@ -188,7 +188,7 @@ impl FakeHost {
     }
 
     /// `kill -9` residue model: the kernel removes the interface and flushes
-    /// its routes with the fd close (T0 spike, live-confirmed on macOS).
+    /// its routes with the fd close (live-confirmed on macOS).
     fn simulate_kill9(&self) {
         self.remove_utun("utun420");
     }

@@ -233,7 +233,7 @@ export function buildCustomRule(
 ): Record<string, unknown> | null {
   const def = RULE_MATCHER_DEFS.find((d) => d.key === matcherKey);
   if (!def) return null;
-  const next = { ...(baseRule ?? {}) };
+  const next = { ...baseRule };
   if (replacedMatcherKey && replacedMatcherKey !== matcherKey) {
     delete next[replacedMatcherKey];
   }

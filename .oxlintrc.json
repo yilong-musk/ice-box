@@ -1,0 +1,88 @@
+{
+  "$schema": "./apps/desktop/node_modules/oxlint/configuration_schema.json",
+  "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": [
+              "**/api/tauri",
+              "**/api/tauri.ts",
+              "./tauri",
+              "./tauri.ts"
+            ],
+            "message": "Import the transport through @platform/api so shared views stay platform-neutral."
+          }
+        ]
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/test/**"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "apps/desktop/src/api/contracts.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@tauri-apps/**"
+                ],
+                "message": "The API contract is transport-neutral; declare types here instead of importing Tauri."
+              },
+              {
+                "group": [
+                  "**/api/tauri",
+                  "**/api/tauri.ts",
+                  "./tauri",
+                  "./tauri.ts"
+                ],
+                "message": "Import the transport through @platform/api so shared views stay platform-neutral."
+              }
+            ]
+          }
+        ],
+        "typescript/consistent-type-imports": [
+          "error",
+          {
+            "disallowTypeAnnotations": true
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "apps/desktop/src/pages/**",
+        "apps/desktop/src/components/**"
+      ],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "userAgent",
+            "message": "Gate product behavior on status flags, not the user agent."
+          },
+          {
+            "object": "navigator",
+            "property": "platform",
+            "message": "Gate product behavior on status flags, not the platform string."
+          }
+        ]
+      }
+    }
+  ]
+}

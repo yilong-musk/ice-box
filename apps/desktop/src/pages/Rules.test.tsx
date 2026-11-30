@@ -170,7 +170,7 @@ describe("Rules", () => {
     await view.findByText("googleapis.com");
 
     // The outbound is on the description line, truncated on its own, so it
-    // no longer takes width from the match in the title.
+    // does not take width from the match in the title.
     const line = view.getByTestId("rule-description");
     expect(line).toHaveTextContent(ruleTypeLabel("domain_suffix"));
     const outbound = view.getByTestId("rule-outbound");
@@ -194,8 +194,8 @@ describe("Rules", () => {
     expect(within(toolbar).getByRole("searchbox")).toHaveClass("min-w-0");
     expect(within(toolbar).queryByRole("button", { name: t("rules.addCustom") })).toBeNull();
 
-    // The filter chips no longer carry the add button; it sits in the header
-    // beside the page title, compact as an icon with its label as the name.
+    // The add button sits in the header beside the page title, not in the
+    // filter chips, compact as an icon with its label as the name.
     const filters = view.getByTestId("rules-filters");
     const group = within(filters).getByRole("radiogroup", { name: t("rules.filtersAria") });
     expect(group).toHaveClass("contents");
@@ -322,7 +322,8 @@ describe("Rules", () => {
     view.getByRole("radio", { name: t("rules.disabledCount", { count: 1 }) }).click();
     await waitFor(() => {
       const calls = listRules.mock.calls;
-      expect((calls[calls.length - 1]?.[0] as { disabled: string }).disabled).toBe("disabled");
+      const [lastRequest] = calls[calls.length - 1] ?? [];
+      expect((lastRequest as { disabled: string } | undefined)?.disabled).toBe("disabled");
     });
     expect(readRulesSnapshot()).toBe(first);
   });

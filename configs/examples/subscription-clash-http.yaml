@@ -1,4 +1,4 @@
-# G6.5 — Clash http
+# Clash http
 proxies:
   - name: "http-epsilon"
     type: http

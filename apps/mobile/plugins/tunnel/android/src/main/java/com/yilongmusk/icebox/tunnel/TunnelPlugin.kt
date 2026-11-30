@@ -525,7 +525,7 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /**
-     * A torn read used to parse as "stopped" and skip a live reload.
+     * A torn read would parse as "stopped" and skip a live reload.
      * The writer renames a complete file into place. If this read still
      * fails while the file exists, keep the last snapshot that parsed.
      */
