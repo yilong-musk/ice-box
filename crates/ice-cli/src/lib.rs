@@ -43,17 +43,6 @@ mod tests {
     }
 
     #[test]
-    fn manifest_has_no_tauri_or_gui_deps() {
-        let manifest = include_str!("../Cargo.toml");
-        for forbidden in ["tauri", "objc2", "webkit", "gtk"] {
-            assert!(
-                !manifest.contains(forbidden),
-                "{forbidden} must not appear in ice-cli"
-            );
-        }
-    }
-
-    #[test]
     fn exit_codes_classify_bridge_and_application_errors() {
         assert_eq!(
             exit_code_for_bridge_error(&BridgeError::NotRunning("down".into())),

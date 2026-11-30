@@ -322,7 +322,8 @@ describe("Rules", () => {
     view.getByRole("radio", { name: t("rules.disabledCount", { count: 1 }) }).click();
     await waitFor(() => {
       const calls = listRules.mock.calls;
-      expect((calls[calls.length - 1]?.[0] as { disabled: string }).disabled).toBe("disabled");
+      const [lastRequest] = calls[calls.length - 1] ?? [];
+      expect((lastRequest as { disabled: string } | undefined)?.disabled).toBe("disabled");
     });
     expect(readRulesSnapshot()).toBe(first);
   });

@@ -8,8 +8,9 @@ Run commands from the repository root. Development prerequisites are in the
 
 | Command | Coverage |
 |---------|----------|
-| `bash scripts/gate-local.sh` | Scoped to uncommitted changes vs `HEAD` (or the whole branch vs `main` when the working tree is clean; pass `--branch` to force full-branch scope, `--serial` for sequential live output, or `--full` for every check). Formatting, the Rust toolchain pin check, and the documentation version check (`scripts/check-doc-versions.sh`: the sing-box version in both READMEs and `tun.md` against `third_party/sing-box/VERSION`) always run; independent buckets run in parallel. For Rust changes, runs one combined `clippy` and unit tests (`--lib --bins`) for the changed crates and their transitive non-shell workspace dependents (plus `ice-tun-sys` integration tests when `ice-tun-sys` is affected, and changed Tauri shells when GTK/WebKit are available); for frontend changes, splits into parallel desktop/website/mobile typechecks, desktop Vitest, fast architecture/version Vitest for cross-app boundary inputs, website installer-link tests, and website build + mobile Live Demo smoke (skipping `playwright install` when Chromium is already cached); for script changes, runs `bash -n` on changed scripts and all fixture suites in parallel |
-| `bash scripts/gate.sh` | The same toolchain pin and documentation version checks; all-crate clippy with the workspace lint policy (`Cargo.toml` `[workspace.lints]`: every `unsafe` block needs a `// SAFETY:` note, and `unsafe fn` bodies follow 2024 rules); non-desktop Rust library/integration/doc tests plus desktop library tests; frontend checks, fixtures, the website production build and mobile Live Demo smoke, and the desktop production build |
+| `bash scripts/gate-local.sh` | Scoped to uncommitted changes vs `HEAD` (or the whole branch vs `main` when the working tree is clean; pass `--branch` to force full-branch scope, `--serial` for sequential live output, or `--full` for every check). Formatting, the Rust toolchain pin check, and the documentation version check (`scripts/check-doc-versions.sh`: the sing-box version in both READMEs and `tun.md` against `third_party/sing-box/VERSION`) always run; independent buckets run in parallel. For Rust changes, runs one combined `clippy` and unit tests (`--lib --bins`) for the changed crates and their transitive non-shell workspace dependents (plus `ice-tun-sys` integration tests when `ice-tun-sys` is affected, and changed Tauri shells when GTK/WebKit are available); for frontend changes, splits into oxlint (`.oxlintrc.json`) plus parallel desktop/website/mobile typechecks, desktop Vitest, fast version Vitest when the website entry changes, website installer-link tests, and website build + mobile Live Demo smoke (skipping `playwright install` when Chromium is already cached); for script changes, runs `bash -n` on changed scripts and all fixture suites in parallel |
+| `bash scripts/gate.sh` | The same toolchain pin and documentation version checks; all-crate clippy with the workspace lint policy (`Cargo.toml` `[workspace.lints]`: every `unsafe` block needs a `// SAFETY:` note, and `unsafe fn` bodies follow 2024 rules); non-desktop Rust library/integration/doc tests plus desktop library tests; oxlint, frontend checks, fixtures, the website production build and mobile Live Demo smoke, and the desktop production build |
+| `cargo deny check` (CI `Audit` workflow) | Advisories, licenses, and sources (`deny.toml`), plus crate dependency boundaries: `deny/headless.toml` keeps Tauri and GUI toolkits out of `ice-runtime` and `ice-cli`, and `deny/ice-app.toml` keeps Tauri and desktop capture crates out of `ice-app` |
 | `bash scripts/capture-docs.sh` | Not a gate: refreshes the desktop and Android Home captures and recomposes the README hero |
 
 When the working tree has staged, unstaged, or untracked changes, the local gate
@@ -22,12 +23,12 @@ with `origin/main` (or `main`). Each changed path selects fine-grained checks:
 |---------------|--------|
 | `crates/` | Rust `clippy` + `--lib --bins` for the changed crates and their transitive non-shell workspace dependents (plus `ice-tun-sys` integration tests when affected) |
 | `apps/*/src-tauri/`, `apps/mobile/plugins/` | Changed Tauri shell (`ice-box` / `ice-box-mobile`, when GTK/WebKit are available) |
-| `configs/`, `third_party/`, `spikes/`, `Cargo.*`, `rust-toolchain.toml`, `deny.toml`, `.cargo/` | Full workspace Rust (non-shell) + `ice-tun-sys` integration tests |
+| `configs/`, `third_party/`, `spikes/`, `Cargo.*`, `rust-toolchain.toml`, `deny.toml`, `deny/`, `.cargo/` | Full workspace Rust (non-shell) + `ice-tun-sys` integration tests |
 | `apps/desktop/src/**/*.test.{ts,tsx}`, `apps/desktop/src/test/` | Parallel typecheck (`desktop`, `website`, `mobile`) + desktop Vitest (skips website build and mobile demo smoke) |
 | Other `apps/desktop/` files | Parallel typecheck + desktop Vitest + website installer-link tests + website build & mobile demo smoke (for shared app sources) |
 | `apps/website/` | Parallel typecheck + website installer-link tests + website build & mobile demo smoke (skips full desktop Vitest) |
 | `apps/mobile/` (non-Rust) | Parallel typecheck + website build & mobile demo smoke |
-| Root `package*.json` | All frontend checks |
+| Root `package*.json`, `.oxlintrc.json` | All frontend checks |
 | `scripts/` | `bash -n` on changed scripts + all script fixture suites in parallel |
 | `*.md`, `docs/`, `.github/`, `.vscode/`, `LICENSE`, `NOTICE`, `.gitignore` | Formatting, toolchain pins, and documentation versions only |
 
@@ -35,7 +36,7 @@ Some files also feed another bucket's checks and select it as well:
 
 | Changed paths | Also runs |
 |---------------|-----------|
-| `crates/ice-runtime/src/application/`, `crates/ice-app/Cargo.toml`, `apps/website/vite.config.ts`, `apps/website/src/browser-shell.ts`, `apps/website/mobile-demo.html`, `apps/website/src/main.js`, `apps/mobile/src/shell.ts` | Fast architecture & version Vitest (`architecture.test.ts`, `appVersion.test.ts`) unless full Vitest is already selected |
+| `apps/website/src/main.js` | Fast version Vitest (`appVersion.test.ts`) unless full Vitest is already selected |
 | `CHANGELOG.md`, root `Cargo.toml`, `apps/{desktop,mobile}/package.json`, `apps/{desktop,mobile}/src-tauri/tauri.conf.json` | Script fixtures (release preflight checks the version sources; the changelog section is advisory) |
 
 Renames count both the old and the new path. Any other path, a change to

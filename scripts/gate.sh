@@ -47,6 +47,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == rust ]]; then
 fi
 
 if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
+  echo "== oxlint =="
+  npm run lint
+
   echo "== tsc --noEmit =="
   # `npx tsc` resolves the stub npm package `tsc`, not `typescript`.
   (cd apps/desktop && npm run typecheck)

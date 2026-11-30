@@ -25,9 +25,9 @@
 #             `ice-tun-sys` integration tests when `ice-tun-sys` is affected,
 #             and Tauri shell crates (`ice-box`, `ice-box-mobile`) when their
 #             sources changed and GTK/WebKit dev packages are available
-#   frontend  split into typecheck (desktop/website/mobile in parallel),
-#             desktop Vitest, fast architecture/version Vitest for cross-app
-#             boundary inputs, website installer-link tests, and website build
+#   frontend  split into oxlint + typecheck (desktop/website/mobile in
+#             parallel), desktop Vitest, fast version Vitest when the website
+#             entry changes, website installer-link tests, and website build
 #             + mobile Live Demo smoke (reusing cached Playwright Chromium)
 #   fixtures  `bash -n` on changed scripts plus all release/updater/signing/
 #             Android/gate-local fixture suites in parallel
@@ -74,7 +74,7 @@ shells=()
 
 run_fe_typecheck=0
 run_fe_vitest=0
-run_fe_arch_vitest=0
+run_fe_version_vitest=0
 run_fe_website_test=0
 run_fe_mobile_demo=0
 
@@ -116,12 +116,8 @@ classify() {
 
   # Cross-bucket inputs: files one bucket owns that another bucket's tests read.
   case "$path" in
-  crates/ice-runtime/src/application/* | crates/ice-runtime/Cargo.toml | \
-    crates/ice-cli/Cargo.toml | crates/ice-app/Cargo.toml | \
-    apps/website/vite.config.ts | apps/website/src/browser-shell.ts | \
-    apps/website/mobile-demo.html | apps/website/src/main.js | \
-    apps/mobile/src/shell.ts)
-    run_fe_arch_vitest=1
+  apps/website/src/main.js)
+    run_fe_version_vitest=1
     ;;
   esac
   case "$path" in
@@ -154,7 +150,7 @@ classify() {
     add_unique rust_paths "$path"
     ;;
   configs/* | third_party/* | spikes/* | Cargo.toml | Cargo.lock | \
-    rust-toolchain.toml | deny.toml | .cargo/*)
+    rust-toolchain.toml | deny.toml | deny/* | .cargo/*)
     run_rust=1
     rust_all=1
     ;;
@@ -180,7 +176,7 @@ classify() {
     run_fe_typecheck=1
     run_fe_mobile_demo=1
     ;;
-  package.json | package-lock.json)
+  package.json | package-lock.json | .oxlintrc.json)
     run_fe_typecheck=1
     run_fe_vitest=1
     run_fe_website_test=1
@@ -393,14 +389,14 @@ if [[ "$full" == 1 ]]; then
   shells=(ice-box ice-box-mobile)
   run_fe_typecheck=1
   run_fe_vitest=1
-  run_fe_arch_vitest=0
+  run_fe_version_vitest=0
   run_fe_website_test=1
   run_fe_mobile_demo=1
   run_fixtures=1
 fi
 
-# Full Vitest already includes architecture.test.ts and appVersion.test.ts.
-[[ "$run_fe_vitest" == 1 ]] && run_fe_arch_vitest=0
+# Full Vitest already includes appVersion.test.ts.
+[[ "$run_fe_vitest" == 1 ]] && run_fe_version_vitest=0
 
 resolve_rust_crates
 
@@ -428,7 +424,7 @@ if [[ "$run_rust" == 1 ]]; then
 fi
 
 run_any_frontend=0
-if [[ "$run_fe_typecheck" == 1 || "$run_fe_vitest" == 1 || "$run_fe_arch_vitest" == 1 || \
+if [[ "$run_fe_typecheck" == 1 || "$run_fe_vitest" == 1 || "$run_fe_version_vitest" == 1 || \
   "$run_fe_website_test" == 1 || "$run_fe_mobile_demo" == 1 ]]; then
   run_any_frontend=1
 fi
@@ -452,7 +448,7 @@ if [[ "$run_any_frontend" == 1 ]]; then
   fe_parts=()
   [[ "$run_fe_typecheck" == 1 ]] && fe_parts+=(typecheck)
   [[ "$run_fe_vitest" == 1 ]] && fe_parts+=(vitest)
-  [[ "$run_fe_arch_vitest" == 1 ]] && fe_parts+=(arch-vitest)
+  [[ "$run_fe_version_vitest" == 1 ]] && fe_parts+=(version-vitest)
   [[ "$run_fe_website_test" == 1 ]] && fe_parts+=(website-test)
   [[ "$run_fe_mobile_demo" == 1 ]] && fe_parts+=(mobile-demo)
   scope+=("frontend(${fe_parts[*]})")
@@ -732,6 +728,7 @@ run_mobile_demo_smoke() {
 run_frontend_bucket() {
   if [[ "$run_fe_typecheck" == 1 ]]; then
     batch_reset
+    batch_add "oxlint" run_in_dir "$ROOT" npm run lint
     batch_add "tsc (desktop)" run_in_dir "$ROOT/apps/desktop" npm run typecheck
     batch_add "tsc (website)" run_in_dir "$ROOT/apps/website" npm run typecheck
     batch_add "tsc (mobile)" run_in_dir "$ROOT/apps/mobile" npm run typecheck
@@ -741,8 +738,8 @@ run_frontend_bucket() {
   batch_reset
   if [[ "$run_fe_vitest" == 1 ]]; then
     batch_add "vitest (desktop)" run_in_dir "$ROOT/apps/desktop" npm test
-  elif [[ "$run_fe_arch_vitest" == 1 ]]; then
-    batch_add "vitest (architecture + version)" run_in_dir "$ROOT/apps/desktop" npx vitest run src/api/architecture.test.ts src/lib/appVersion.test.ts
+  elif [[ "$run_fe_version_vitest" == 1 ]]; then
+    batch_add "vitest (version)" run_in_dir "$ROOT/apps/desktop" npx vitest run src/lib/appVersion.test.ts
   fi
   if [[ "$run_fe_website_test" == 1 ]]; then
     batch_add "website installer links" run_in_dir "$ROOT/apps/website" npm test

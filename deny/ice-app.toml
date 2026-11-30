@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Dependency bans for ice-app (shared with mobile): no Tauri and no desktop capture crates.
+
+[graph]
+all-features = true
+
+[bans]
+multiple-versions = "allow"
+deny = [
+    { crate = "tauri", reason = "ice-app is shared with mobile" },
+    { crate = "ice-proxy-sys", reason = "desktop capture" },
+    { crate = "ice-tun-sys", reason = "desktop capture" },
+    { crate = "ice-tun-helper-proto", reason = "desktop capture" },
+    { crate = "ice-tun-journal", reason = "desktop capture" },
+    { crate = "ice-tun-pin", reason = "desktop capture" },
+    { crate = "ice-tun-launcher", reason = "desktop capture" },
+    { crate = "ice-helper", reason = "desktop capture" },
+    { crate = "ice-elevate", reason = "desktop capture" },
+]

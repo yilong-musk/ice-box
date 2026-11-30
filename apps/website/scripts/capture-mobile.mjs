@@ -158,7 +158,7 @@ async function verifyHomeData(page, target) {
   await nodeRow.waitFor({ timeout: 15_000 });
 }
 
-async function settle(page) {
+async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 400));
 }
 
@@ -321,7 +321,7 @@ async function capture(browser, baseUrl, target) {
     // Wait for Inter before the shot: the fallback font changes text metrics
     // and can shift the phone layout.
     await waitForAppFonts(page);
-    await settle(page);
+    await settle();
     const home = await page.screenshot({ type: "png" });
 
     return { home };

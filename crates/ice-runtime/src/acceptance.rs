@@ -257,7 +257,7 @@ mod live {
     use crate::log_tail::read_log_tail;
     use crate::orchestrate::{
         orchestrate_apply, orchestrate_enable_system_proxy, orchestrate_set_proxy_mode,
-        orchestrate_start, orchestrate_stop, repo_third_party_singbox,
+        orchestrate_start, orchestrate_stop, repo_third_party_singbox, RuntimeOp,
     };
     use ice_config::{AppPaths, AppSettings, CaptureIntent};
     use ice_core::{resolve_singbox_binary, CoreController, CoreStatus};

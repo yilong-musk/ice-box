@@ -148,13 +148,11 @@ assert_not_contains "shell-only" "$out" "rust("
 assert_not_contains "shell-only" "$out" "frontend("
 reset_worktree
 
-echo "== rust application boundary triggers fast arch-vitest, not full vitest =="
+echo "== rust application change stays in the rust bucket =="
 printf '// edit\n' >>"$REPO/crates/ice-runtime/src/application/common.rs"
 out="$(run_dry)"
 assert_contains "app-boundary" "$out" "rust(ice-cli ice-runtime)"
-assert_contains "app-boundary" "$out" "frontend(arch-vitest)"
-assert_not_contains "app-boundary" "$out" "mobile-demo"
-assert_not_contains "app-boundary" "$out" "frontend(typecheck"
+assert_not_contains "app-boundary" "$out" "frontend("
 reset_worktree
 
 echo "== desktop test-only skips website build + mobile demo =="
@@ -172,10 +170,10 @@ assert_contains "website-only" "$out" "frontend(typecheck website-test mobile-de
 assert_not_contains "website-only" "$out" "vitest"
 reset_worktree
 
-echo "== website main.js adds fast arch-vitest =="
+echo "== website main.js adds fast version-vitest =="
 printf '// edit\n' >>"$REPO/apps/website/src/main.js"
 out="$(run_dry)"
-assert_contains "website-main" "$out" "frontend(typecheck arch-vitest website-test mobile-demo)"
+assert_contains "website-main" "$out" "frontend(typecheck version-vitest website-test mobile-demo)"
 reset_worktree
 
 echo "== working tree vs HEAD ignores earlier branch commits; --branch includes them =="
