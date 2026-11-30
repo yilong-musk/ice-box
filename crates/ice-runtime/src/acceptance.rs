@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Headless acceptance scenarios (G9.1 / G9.6 / G9.7). Live UI/proxy cases are covered by the macOS release gate.
+//! Headless and live acceptance scenarios. Live UI/proxy cases are covered by the macOS release gate.
 
 #[cfg(test)]
 mod tests {
@@ -85,7 +85,7 @@ mod tests {
     }
 
     #[test]
-    fn g9_1_empty_start_runs_direct_only_no_proxy() {
+    fn empty_start_runs_direct_only_no_proxy() {
         let paths = temp_app("empty-start");
         let settings = test_settings();
         let mut core = mock_core_ok();
@@ -119,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn g9_6_crash_recovery_restore_once_no_reapply() {
+    fn crash_recovery_restore_once_no_reapply() {
         let paths = temp_app("crash");
         let record = ProxyBackupFile {
             applied: true,
@@ -152,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn g9_7_clash_mixed_fixture_import_and_config() {
+    fn clash_mixed_fixture_import_and_config() {
         let paths = temp_app("clash");
         let sub = SubscriptionPaths::from_app(&paths);
         let body = repo_fixture("subscription-clash-mixed.yaml");
@@ -174,7 +174,7 @@ mod tests {
         let meta = mgr
             .add(
                 "https://example.com/clash-mixed",
-                Some("G9 clash"),
+                Some("acceptance clash"),
                 false,
                 None,
             )
@@ -189,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn g9_8_graceful_stop_serializes_with_orchestrate_lock() {
+    fn graceful_stop_serializes_with_orchestrate_lock() {
         use crate::capture::CaptureController;
         use crate::shutdown::graceful_stop;
         use crate::AppState;
@@ -367,7 +367,7 @@ mod live {
         );
         mgr.add(
             "https://example.com/singbox-fixture",
-            Some("G9 live"),
+            Some("acceptance live"),
             false,
             None,
         )
@@ -403,7 +403,7 @@ mod live {
 
     #[test]
     #[ignore = "live: real sing-box"]
-    fn g9_2_live_import_start_curl_stop() {
+    fn live_import_start_curl_stop() {
         let paths = temp_app("start-curl");
         seed_singbox_subscription(&paths);
         let settings = settings();
@@ -420,12 +420,12 @@ mod live {
         );
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.2 ok: mixed {MIXED_PORT} responded");
+        println!("ok: mixed {MIXED_PORT} responded");
     }
 
     #[test]
     #[ignore = "live: real sing-box + system proxy"]
-    fn g9_3_live_stop_restores_system_proxy() {
+    fn live_stop_restores_system_proxy() {
         let paths = temp_app("stop-restore");
         seed_singbox_subscription(&paths);
         let settings = settings();
@@ -447,12 +447,12 @@ mod live {
         assert_eq!(after.socks, before.socks);
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.3 ok: system proxy restored after stop");
+        println!("ok: system proxy restored after stop");
     }
 
     #[test]
     #[ignore = "live: real sing-box + reload"]
-    fn g9_4_live_running_apply_after_fixture_update() {
+    fn live_running_apply_after_fixture_update() {
         let paths = temp_app("apply-reload");
         seed_singbox_subscription(&paths);
         let settings = settings();
@@ -483,12 +483,12 @@ mod live {
 
         assert_eq!(core.state().status, CoreStatus::Running);
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.4 ok: apply while running kept core up");
+        println!("ok: apply while running kept core up");
     }
 
     #[test]
     #[ignore = "live: real sing-box + system proxy port change"]
-    fn g9_5_live_port_change_updates_system_proxy() {
+    fn live_port_change_updates_system_proxy() {
         let paths = temp_app("port-change");
         seed_singbox_subscription(&paths);
         let settings = settings();
@@ -537,12 +537,12 @@ mod live {
 
         orchestrate_stop(&paths, &mut core, proxy.as_ref()).expect("stop");
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.5 ok: system proxy moved to {}", MIXED_PORT + 1);
+        println!("ok: system proxy moved to {}", MIXED_PORT + 1);
     }
 
     #[test]
     #[ignore = "live: real sing-box logs"]
-    fn g9_8_live_core_log_tail_nonempty() {
+    fn live_core_log_tail_nonempty() {
         let paths = temp_app("logs");
         seed_singbox_subscription(&paths);
         let settings = settings();
@@ -563,12 +563,12 @@ mod live {
         );
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.8 ok: core log tail {} lines", lines.len());
+        println!("ok: core log tail {} lines", lines.len());
     }
 
     #[test]
     #[ignore = "live: real sing-box + full Clash profile (groups/rules/fake-ip dns)"]
-    fn g9_9_live_clash_full_profile_splits_traffic() {
+    fn live_clash_full_profile_splits_traffic() {
         let paths = temp_app("clash-full");
         let sub = SubscriptionPaths::from_app(&paths);
         let body = repo_fixture("subscription-clash-profile-full.yaml");
@@ -589,7 +589,7 @@ mod live {
         let meta = mgr
             .add(
                 "https://example.com/clash-full",
-                Some("G9 clash full"),
+                Some("acceptance clash full"),
                 false,
                 None,
             )
@@ -632,14 +632,14 @@ mod live {
 
         cleanup(&paths, &mut core, proxy.as_ref());
         println!(
-            "G9.9 ok: Clash 90 nodes / 21 groups / {} rules served via mixed",
+            "ok: Clash 90 nodes / 21 groups / {} rules served via mixed",
             meta.rule_count
         );
     }
 
     #[test]
     #[ignore = "live: real sing-box + Clash API group state"]
-    fn g9_10_live_group_exits_listable_and_switchable() {
+    fn live_group_exits_listable_and_switchable() {
         use ice_config::HostPlatform;
         use ice_core::{proxy_groups, select_group, GroupState, HealthEndpoints};
         use ice_engine::{list_profile_outbounds, load_active_profile, load_index};
@@ -662,7 +662,7 @@ mod live {
         );
         mgr.add(
             "https://example.com/clash-groups",
-            Some("G9 groups"),
+            Some("acceptance groups"),
             false,
             None,
         )
@@ -755,7 +755,7 @@ mod live {
 
         cleanup(&paths, &mut core, proxy.as_ref());
         println!(
-            "G9.10 ok: {} groups live; switched {} -> {}; persisted default applied",
+            "ok: {} groups live; switched {} -> {}; persisted default applied",
             groups.len(),
             selector.tag,
             other
@@ -768,7 +768,7 @@ mod live {
     /// rebuilds + reloads (SIGHUP), baking the new `default_mode`. Verify that path end to end.
     #[test]
     #[ignore = "live: real sing-box + Clash API mode switch"]
-    fn g9_11_live_mode_switch_via_clash_api() {
+    fn live_mode_switch_via_clash_api() {
         use ice_core::{get_mode, HealthEndpoints};
 
         let paths = temp_app("mode-switch");
@@ -832,7 +832,7 @@ mod live {
         }
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.11 ok: Rule -> Global -> Direct -> Rule via rebuild + reload, no restart");
+        println!("ok: Rule -> Global -> Direct -> Rule via rebuild + reload, no restart");
     }
 
     /// Linux TUN live gate (`docs/testing.md`).
@@ -841,7 +841,7 @@ mod live {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "live: real sing-box + sudo (Linux TUN gate)"]
-    fn g9_12_live_tun_enable_curl_disable() {
+    fn live_tun_enable_curl_disable() {
         use crate::capture::{CaptureController, TrafficCapture, TunStatus};
         use ice_config::TunSettings;
         use ice_tun_sys::{JournalState, LinuxHost, ProcessLinuxHost, TunJournal};
@@ -913,9 +913,7 @@ mod live {
         );
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!(
-            "G9.12-linux ok: TUN enable -> mixed curl -> disable -> adapter removed ({interface})"
-        );
+        println!("ok: TUN enable -> mixed curl -> disable -> adapter removed ({interface})");
     }
 
     /// Linux TUN live gate through the production systemd `ice-helper`
@@ -923,7 +921,7 @@ mod live {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "live: real sing-box + installed systemd helper (Linux TUN gate)"]
-    fn g9_13_live_tun_via_helper() {
+    fn live_tun_via_helper() {
         use crate::capture::{CaptureController, TrafficCapture, TunStatus};
         use ice_config::TunSettings;
         use ice_tun_sys::{JournalState, LinuxHost, ProcessLinuxHost, TunJournal};
@@ -936,7 +934,7 @@ mod live {
         });
         assert!(
             !ice_tun_sys::dev_sudo_runner_enabled(),
-            "G9.13 exercises the helper path; run without ICE_BOX_TUN_DEV_SUDO"
+            "this test exercises the helper path; run without ICE_BOX_TUN_DEV_SUDO"
         );
         let paths = AppPaths::new(&data_dir);
         paths.ensure_dirs().expect("ensure dirs");
@@ -999,9 +997,7 @@ mod live {
         );
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!(
-            "G9.13-linux ok: TUN via systemd helper enable -> mixed curl -> disable ({interface})"
-        );
+        println!("ok: TUN via systemd helper enable -> mixed curl -> disable ({interface})");
     }
 
     /// macOS TUN live gate (`docs/testing.md`).
@@ -1012,7 +1008,7 @@ mod live {
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "live: real sing-box + sudo (macOS TUN gate)"]
-    fn g9_12_live_tun_enable_curl_disable() {
+    fn live_tun_enable_curl_disable() {
         use crate::capture::{CaptureController, TrafficCapture, TunStatus};
         use ice_config::TunSettings;
         use ice_tun_sys::{JournalState, MacOsHost, ProcessMacOsHost, TunJournal};
@@ -1087,7 +1083,7 @@ mod live {
         );
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.12 ok: TUN enable -> mixed curl -> disable -> adapter removed ({interface})");
+        println!("ok: TUN enable -> mixed curl -> disable -> adapter removed ({interface})");
     }
 
     /// macOS TUN live gate through the **production privileged helper**
@@ -1102,7 +1098,7 @@ mod live {
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "live: real sing-box + installed privileged helper (macOS TUN gate)"]
-    fn g9_13_live_tun_via_helper() {
+    fn live_tun_via_helper() {
         use crate::capture::{CaptureController, TrafficCapture, TunStatus};
         use ice_config::TunSettings;
         use ice_tun_sys::{JournalState, MacOsHost, ProcessMacOsHost, TunJournal};
@@ -1115,7 +1111,7 @@ mod live {
         });
         assert!(
             !ice_tun_sys::dev_sudo_runner_enabled(),
-            "G9.13 exercises the helper path; run without ICE_BOX_TUN_DEV_SUDO"
+            "this test exercises the helper path; run without ICE_BOX_TUN_DEV_SUDO"
         );
         let paths = AppPaths::new(&data_dir);
         paths.ensure_dirs().expect("ensure dirs");
@@ -1181,7 +1177,7 @@ mod live {
         );
 
         cleanup_keep_dir(&paths, &mut core, proxy.as_ref());
-        println!("G9.13 ok: TUN enable -> mixed curl -> disable via helper IPC ({interface})");
+        println!("ok: TUN enable -> mixed curl -> disable via helper IPC ({interface})");
     }
 
     /// Reproduces the reported app cycle: enable TUN in one app session, let
@@ -1195,7 +1191,7 @@ mod live {
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "live: real sing-box + installed privileged helper (macOS TUN gate)"]
-    fn g9_15_live_restart_while_tun_active() {
+    fn live_restart_while_tun_active() {
         use crate::capture::{CaptureController, TrafficCapture, TunStatus};
         use ice_tun_sys::{JournalState, MacOsHost, ProcessMacOsHost, TunJournal};
 
@@ -1207,7 +1203,7 @@ mod live {
         });
         assert!(
             !ice_tun_sys::dev_sudo_runner_enabled(),
-            "G9.15 exercises the helper path; run without ICE_BOX_TUN_DEV_SUDO"
+            "this test exercises the helper path; run without ICE_BOX_TUN_DEV_SUDO"
         );
         let paths = AppPaths::new(&data_dir);
         paths.ensure_dirs().expect("ensure dirs");
@@ -1323,11 +1319,10 @@ mod live {
 
         cleanup_keep_dir(&paths, &mut core_b, proxy.as_ref());
         let _ = restore_settings();
-        println!("G9.15 ok: TUN survived an app restart; reclaim + auto-start + re-enable + disable stayed healthy");
+        println!("ok: TUN survived an app restart; reclaim + auto-start + re-enable + disable stayed healthy");
     }
 
-    /// Windows TUN live gate (`docs/testing.md`; the
-    /// `windows_tun_ready` live gate (flipped 2026-09-03): the production
+    /// Windows TUN live gate (`docs/testing.md`): the production
     /// Windows backend generates the real Tun config on this host. Requires
     /// an already-elevated context (run the acceptance suite from an
     /// Administrator shell). Run via
@@ -1335,7 +1330,7 @@ mod live {
     #[cfg(target_os = "windows")]
     #[test]
     #[ignore = "live: real sing-box + elevated context (Windows TUN gate)"]
-    fn g9_14_live_tun_enable_curl_disable() {
+    fn live_tun_enable_curl_disable() {
         use crate::capture::{CaptureController, TrafficCapture, TunStatus};
         use ice_config::TunSettings;
         use ice_tun_sys::{JournalState, ProcessWindowsHost, TunJournal, WindowsHost};
@@ -1401,6 +1396,6 @@ mod live {
         );
 
         cleanup(&paths, &mut core, proxy.as_ref());
-        println!("G9.14 ok: TUN enable -> mixed curl -> disable -> adapter removed ({interface})");
+        println!("ok: TUN enable -> mixed curl -> disable -> adapter removed ({interface})");
     }
 }

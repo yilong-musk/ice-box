@@ -1,4 +1,4 @@
-# G6.1 — Clash ss → sing-box shadowsocks
+# Clash ss → sing-box shadowsocks
 proxies:
   - name: "ss-alpha"
     type: ss

@@ -110,13 +110,13 @@ host and stop the app first. Core/TUN tests require the bundled binary
 | macOS host probes | `cargo test -p ice-tun-sys --test macos_backend -- --ignored` | Real Mac |
 | Windows host probes | `cargo test -p ice-tun-sys --test windows_backend -- --ignored` | Real Windows host with elevation |
 | Linux host probes | `cargo test -p ice-tun-sys --test linux_backend -- --ignored` | Real Linux host with `iproute2` |
-| macOS TUN (G9.12) | `bash scripts/run-acceptance-macos-tun.sh` | Cache sudo credentials with `sudo -v` first |
-| macOS helper (G9.13) | `bash scripts/run-acceptance-macos-tun.sh --helper` | Authorization for helper install/uninstall |
-| macOS restart recovery (G9.15) | `cargo test -p ice-box --lib g9_15 -- --ignored --nocapture` | Installed helper; unset `ICE_BOX_TUN_DEV_SUDO`; uses the installed app data directory |
-| Windows TUN (G9.14) | `bash scripts/run-acceptance-windows-tun.sh` | Elevated Bash shell and MSVC toolchain |
+| macOS TUN | `bash scripts/run-acceptance-macos-tun.sh` | Cache sudo credentials with `sudo -v` first |
+| macOS helper | `bash scripts/run-acceptance-macos-tun.sh --helper` | Authorization for helper install/uninstall |
+| macOS restart recovery | `cargo test -p ice-runtime --lib live_restart_while_tun_active -- --ignored --nocapture` | Installed helper; unset `ICE_BOX_TUN_DEV_SUDO`; uses the installed app data directory |
+| Windows TUN | `bash scripts/run-acceptance-windows-tun.sh` | Elevated Bash shell and MSVC toolchain |
 | Linux core & system proxy | `bash scripts/run-acceptance-linux.sh` | Linux host (`gsettings` or KDE `kwriteconfig` for system proxy cases) |
-| Linux TUN (G9.12) | `bash scripts/run-acceptance-linux-tun.sh` | Cache sudo credentials with `sudo -v` first |
-| Linux helper (G9.13) | `bash scripts/run-acceptance-linux-tun.sh --helper` | systemd host and Polkit/sudo authorization for helper install/uninstall |
+| Linux TUN | `bash scripts/run-acceptance-linux-tun.sh` | Cache sudo credentials with `sudo -v` first |
+| Linux helper | `bash scripts/run-acceptance-linux-tun.sh --helper` | systemd host and Polkit/sudo authorization for helper install/uninstall |
 | Pinned core config check | `ICE_BOX_SINGBOX_BIN=third_party/sing-box/<target>/sing-box cargo test -p ice-config generated_configs_pass_pinned_core_check -- --ignored` | Bundled binary for the host (`bash scripts/fetch-singbox.sh`; e.g., `darwin-aarch64` or `linux-x86_64`) |
 | System proxy | `cargo test -p ice-proxy-sys --lib -- --ignored --test-threads=1` | Native macOS, Windows, or Linux (GNOME/KDE) host |
 | HTTPS fetch | `cargo test -p ice-subscription --lib https_fetch_succeeds -- --ignored` | Network access |
@@ -124,8 +124,8 @@ host and stop the app first. Core/TUN tests require the bundled binary
 | MCP bridge | manual: enable MCP, start the copied stdio configuration, and call `initialize`, `tools/list`, `get_status`, then `get_settings`; repeat after a service restart | Desktop app running; no proxy/TUN privilege needed |
 | macOS tray delay test | manual: click "Test Delay" on the top page and on a group page, then dismiss the menu mid-run | Real Mac with the app running; the menu must stay open with results streaming into the rows, and a dismissal must cancel the run and clear the results |
 
-The helper script covers G9.13 and uninstalls the helper afterwards; G9.15 needs
-a separately installed helper. Its data directory defaults to the installed
+The helper script covers `live_tun_via_helper` and uninstalls the helper
+afterwards; `live_restart_while_tun_active` needs a separately installed helper. Its data directory defaults to the installed
 app's directory and can be set with `ICE_BOX_TUN_LIVE_DATA_DIR`. The tray row is
 manual: the menu's AppKit tracking has no headless coverage, so run it by hand
 when touching `tray.rs` / `tray_delay*`, and check the close that a start click
@@ -136,8 +136,8 @@ For ordinary live core acceptance, use a serial run with the privileged TUN
 cases excluded:
 
 ```bash
-cargo test -p ice-box --lib acceptance::live:: -- --ignored --nocapture \
-  --test-threads=1 --skip g9_12 --skip g9_13 --skip g9_14 --skip g9_15
+cargo test -p ice-runtime --lib acceptance::live:: -- --ignored --nocapture \
+  --test-threads=1 --skip live_tun_ --skip live_restart_while_tun_active
 ```
 
 This covers core lifecycle, reload, system-proxy restoration/port changes,

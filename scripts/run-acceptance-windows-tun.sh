@@ -2,15 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Windows TUN live acceptance (`docs/testing.md`).
 #
-# `windows_tun_ready` is green (flipped 2026-09-03 after the V1–V11 host
-# spike); this script is the live gate that exercises the native-path
-# enable -> traffic -> disable roundtrip on a real Windows host:
+# Exercises the native-path enable -> traffic -> disable roundtrip on a real
+# Windows host:
 #
 #   1. Preflights elevation: the wintun driver is embedded in the bundled
 #      sing-box binary, and adapter creation needs an Administrator context.
 #      Run this script from an elevated shell (or `Start-Process -Verb RunAs`
 #      a PowerShell window first) — no UAC prompt is issued by the test itself.
-#   2. Runs G9.14 (the production backend, no opt-in env vars).
+#   2. Runs the TUN live test against the production backend (no opt-in env vars).
 #
 # The ordinary gates (scripts/gate-local.sh / gate.sh) stay non-privileged
 # and never mutate host routes or proxy settings; this script is the
@@ -40,8 +39,8 @@ EOF
 fi
 
 echo ""
-echo "== G9.14: TUN enable -> mixed curl -> disable -> adapter removal =="
-cargo test -p ice-box --lib g9_14 -- --ignored --nocapture
+echo "== TUN enable -> mixed curl -> disable -> adapter removal =="
+cargo test -p ice-runtime --lib acceptance::live::live_tun_enable_curl_disable -- --ignored --nocapture
 
 echo ""
 echo "Windows TUN acceptance: OK (production backend)"

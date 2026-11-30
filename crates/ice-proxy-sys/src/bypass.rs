@@ -33,7 +33,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn g4_1_bypass_list_contains_required_hosts() {
+    fn bypass_list_contains_required_hosts() {
         assert!(BYPASS_COMMON.contains(&"localhost"));
         assert!(BYPASS_COMMON.contains(&"127.0.0.1"));
         assert!(BYPASS_COMMON.contains(&"::1"));

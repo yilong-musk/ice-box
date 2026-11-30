@@ -113,7 +113,7 @@ impl FetchClient {
 
 pub trait HttpFetcher: Send {
     /// True when this fetcher ignores OS / env proxies and connects directly
-    /// (G5.12). [`DefaultFetcher`] reports false while it routes through a
+    /// [`DefaultFetcher`] reports false while it routes through a
     /// configured proxy.
     fn bypasses_system_proxy(&self) -> bool;
 

@@ -26,7 +26,7 @@ pub(crate) const MAX_FETCH_CONCURRENCY: usize = 8;
 
 mod manager;
 #[cfg(test)]
-mod tests_g5;
+mod tests;
 
 pub use clash::{
     normalize_dns_on, parse_clash_profile, parse_clash_with_stats, ClashParseResult,

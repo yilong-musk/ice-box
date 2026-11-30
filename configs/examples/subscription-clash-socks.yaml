@@ -1,4 +1,4 @@
-# G6.4 — Clash socks5
+# Clash socks5
 proxies:
   - name: "socks-delta"
     type: socks5

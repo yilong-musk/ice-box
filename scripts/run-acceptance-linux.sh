@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Run Linux acceptance: automated gate + headless G9 + live (--ignored) tests.
+# Run Linux acceptance: automated gate + headless acceptance + live (--ignored) tests.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "========== G9.10 workspace gate =========="
+echo "========== workspace gate =========="
 bash scripts/gate.sh
 
 echo ""
-echo "========== G9.1 / G9.6 / G9.7 (headless) =========="
-cargo test -p ice-box --lib 'g9_' -- --nocapture
+echo "========== headless acceptance =========="
+cargo test -p ice-runtime --lib acceptance::tests:: -- --nocapture
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   echo "Skip live Linux tests (not Linux)"
@@ -25,16 +25,16 @@ fi
 
 if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
   echo ""
-  echo "========== G4.3 then G4.4 (Linux desktop proxy roundtrip) =========="
-  cargo test -p ice-proxy-sys g4_3 -- --ignored --nocapture
-  cargo test -p ice-proxy-sys g4_4 -- --ignored --nocapture
+  echo "========== Linux desktop proxy roundtrip =========="
+  cargo test -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture
+  cargo test -p ice-proxy-sys restore_preserves_prior_user_proxy -- --ignored --nocapture
 else
-  echo "Skip G4.3/G4.4 live desktop proxy tests (no graphical/D-Bus session)"
+  echo "Skip live desktop proxy tests (no graphical/D-Bus session)"
 fi
 
 echo ""
-echo "========== G9 live (sing-box + mixed) =========="
-cargo test -p ice-box --lib 'live::' -- --ignored --nocapture
+echo "========== live acceptance (sing-box + mixed) =========="
+cargo test -p ice-runtime --lib acceptance::live:: -- --ignored --nocapture
 
 echo ""
 echo "========== Manual only (not automated) =========="

@@ -90,7 +90,7 @@ impl HttpFetcher for ConcurrencyFetcher {
 }
 
 #[test]
-fn g5_1_fixture_singbox_outbounds() {
+fn fixture_singbox_outbounds() {
     let raw =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-outbounds.json")).unwrap();
     assert_eq!(detect_format(&raw), SubscriptionFormat::SingBox);
@@ -99,7 +99,7 @@ fn g5_1_fixture_singbox_outbounds() {
 }
 
 #[test]
-fn g5_1b_endpoints_only_singbox_config() {
+fn endpoints_only_singbox_config() {
     let raw = r#"{
             "endpoints": [
                 {"type":"socks","tag":"ep1","server":"1.2.3.4","server_port":1080}
@@ -112,7 +112,7 @@ fn g5_1b_endpoints_only_singbox_config() {
 }
 
 #[test]
-fn g5_2_empty_nodes_no_success_write() {
+fn empty_nodes_no_success_write() {
     let raw =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-empty-nodes.json")).unwrap();
     let err = parse_singbox(&raw).expect_err("empty");
@@ -141,7 +141,7 @@ fn g5_2_empty_nodes_no_success_write() {
 }
 
 #[test]
-fn g5_3_full_config_strips_non_nodes() {
+fn full_config_strips_non_nodes() {
     let raw =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-full-config.json")).unwrap();
     let nodes = parse_singbox(&raw).unwrap();
@@ -200,7 +200,7 @@ fn singbox_parse_keeps_fallback_and_loadbalance_as_groups() {
 }
 
 #[test]
-fn g5_4_body_over_8mib() {
+fn body_over_8mib() {
     let paths = temp_subs("big");
     let fetcher = MockFetcher {
         bypasses_proxy: true,
@@ -217,7 +217,7 @@ fn g5_4_body_over_8mib() {
 }
 
 #[test]
-fn g5_5_mock_timeout() {
+fn mock_timeout() {
     let paths = temp_subs("timeout");
     let fetcher = MockFetcher {
         bypasses_proxy: true,
@@ -233,7 +233,7 @@ fn g5_5_mock_timeout() {
 }
 
 #[test]
-fn g5_6_update_failure_keeps_old_bytes() {
+fn update_failure_keeps_old_bytes() {
     let paths = temp_subs("upd");
     let body =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-outbounds.json")).unwrap();
@@ -768,7 +768,7 @@ fn fetch_auto_only_fetches_flagged_subscriptions() {
 }
 
 #[test]
-fn g5_7_single_active_subscription_wins() {
+fn single_active_subscription_wins() {
     // Two subscriptions with the same tag: only the active one is loaded; no merge / tag
     // disambiguation needed under the single-active model.
     let paths = temp_subs("merge");
@@ -816,7 +816,7 @@ fn g5_7_single_active_subscription_wins() {
 }
 
 #[test]
-fn g5_8_selected_via_resolve_and_build() {
+fn selected_via_resolve_and_build() {
     let outbounds = vec![
         NormalizedOutbound {
             tag: "one".into(),
@@ -854,7 +854,7 @@ fn g5_8_selected_via_resolve_and_build() {
 }
 
 #[test]
-fn g5_15_update_not_modified_keeps_cached_bytes() {
+fn update_not_modified_keeps_cached_bytes() {
     let paths = temp_subs("304");
     let body =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-outbounds.json")).unwrap();
@@ -893,7 +893,7 @@ fn g5_15_update_not_modified_keeps_cached_bytes() {
 }
 
 #[test]
-fn g5_15_304_clears_stale_last_error() {
+fn clears_stale_last_error() {
     let paths = temp_subs("304-clear");
     let body =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-outbounds.json")).unwrap();
@@ -943,7 +943,7 @@ fn g5_15_304_clears_stale_last_error() {
 }
 
 #[test]
-fn g5_11_disk_layout_order() {
+fn disk_layout_order() {
     let paths = temp_subs("layout");
     let body =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-outbounds.json")).unwrap();
@@ -975,7 +975,7 @@ fn g5_11_disk_layout_order() {
 }
 
 #[test]
-fn g5_12_fetcher_bypasses_system_proxy() {
+fn fetcher_bypasses_system_proxy() {
     assert!(DirectFetcher.bypasses_system_proxy());
     assert!(DefaultFetcher::new(None).unwrap().bypasses_system_proxy());
     assert!(!DefaultFetcher::new(Some("http://127.0.0.1:17890".into()))
@@ -993,7 +993,7 @@ fn g5_12_fetcher_bypasses_system_proxy() {
 }
 
 #[test]
-fn g5_12b_update_fetch_works_when_the_fetcher_uses_a_proxy() {
+fn update_fetch_works_when_the_fetcher_uses_a_proxy() {
     let paths = temp_subs("proxy-update");
     let fetcher = MockFetcher {
         bypasses_proxy: false,
@@ -1019,7 +1019,7 @@ fn g5_12b_update_fetch_works_when_the_fetcher_uses_a_proxy() {
 }
 
 #[test]
-fn g5_13_base64_wrapped_json() {
+fn base64_wrapped_json() {
     let inner =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-outbounds.json")).unwrap();
     let encoded = base64::engine::general_purpose::STANDARD.encode(inner.as_bytes());
@@ -1040,7 +1040,7 @@ fn assert_node_shape(node: &ice_config::NormalizedOutbound, expected_type: &str)
 }
 
 #[test]
-fn g6_1_clash_ss() {
+fn clash_ss() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-clash-ss.yaml")).unwrap();
     let result = parse_clash_with_stats(&raw, HostPlatform::MacOs).unwrap();
     assert_eq!(result.profile.nodes.len(), 1);
@@ -1049,7 +1049,7 @@ fn g6_1_clash_ss() {
 }
 
 #[test]
-fn g6_2_clash_vmess() {
+fn clash_vmess() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-clash-vmess.yaml")).unwrap();
     let result = parse_clash_with_stats(&raw, HostPlatform::MacOs).unwrap();
     assert_eq!(result.profile.nodes.len(), 1);
@@ -1058,7 +1058,7 @@ fn g6_2_clash_vmess() {
 }
 
 #[test]
-fn g6_3_clash_trojan() {
+fn clash_trojan() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-clash-trojan.yaml")).unwrap();
     let result = parse_clash_with_stats(&raw, HostPlatform::MacOs).unwrap();
     assert_eq!(result.profile.nodes.len(), 1);
@@ -1067,7 +1067,7 @@ fn g6_3_clash_trojan() {
 }
 
 #[test]
-fn g6_4_clash_socks() {
+fn clash_socks() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-clash-socks.yaml")).unwrap();
     let result = parse_clash_with_stats(&raw, HostPlatform::MacOs).unwrap();
     assert_eq!(result.profile.nodes.len(), 1);
@@ -1075,7 +1075,7 @@ fn g6_4_clash_socks() {
 }
 
 #[test]
-fn g6_5_clash_http() {
+fn clash_http() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-clash-http.yaml")).unwrap();
     let result = parse_clash_with_stats(&raw, HostPlatform::MacOs).unwrap();
     assert_eq!(result.profile.nodes.len(), 1);
@@ -1083,7 +1083,7 @@ fn g6_5_clash_http() {
 }
 
 #[test]
-fn g6_6_mixed_ignores_proxy_groups() {
+fn mixed_ignores_proxy_groups() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-clash-mixed.yaml")).unwrap();
     let result = parse_clash_with_stats(&raw, HostPlatform::MacOs).unwrap();
     assert_eq!(result.profile.nodes.len(), 5);
@@ -1107,7 +1107,7 @@ fn g6_6_mixed_ignores_proxy_groups() {
 }
 
 #[test]
-fn g6_7_unknown_only_empty() {
+fn unknown_only_empty() {
     let raw =
         fs::read_to_string(fixtures_dir().join("subscription-clash-unknown-only.yaml")).unwrap();
     let err = parse_clash_with_stats(&raw, HostPlatform::MacOs).expect_err("empty");
@@ -1116,7 +1116,7 @@ fn g6_7_unknown_only_empty() {
 }
 
 #[test]
-fn g6_8_known_plus_unknown_skip_count() {
+fn known_plus_unknown_skip_count() {
     let raw =
         fs::read_to_string(fixtures_dir().join("subscription-clash-mixed-unknown.yaml")).unwrap();
     let result = parse_clash_with_stats(&raw, HostPlatform::MacOs).unwrap();
@@ -1125,7 +1125,7 @@ fn g6_8_known_plus_unknown_skip_count() {
 }
 
 #[test]
-fn g6_8b_clash_truncates_too_many_proxies() {
+fn clash_truncates_too_many_proxies() {
     let mut raw = String::from("proxies:\n");
     for i in 0..=MAX_CLASH_PROXIES {
         raw.push_str(&format!(
@@ -1221,7 +1221,7 @@ fn singbox_profile_downloads_https_rule_sets_and_drops_hosts_dns() {
 }
 
 #[test]
-fn g6_9_detect_proxies_as_clash() {
+fn detect_proxies_as_clash() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-clash-mixed.yaml")).unwrap();
     assert_eq!(detect_format(&raw), SubscriptionFormat::Clash);
     assert!(CLASH_SUPPORTED_TYPES.contains(&"ss"));
@@ -1230,7 +1230,7 @@ fn g6_9_detect_proxies_as_clash() {
 }
 
 #[test]
-fn g6_10_checklist_matches_supported_const() {
+fn checklist_matches_supported_const() {
     for ty in ["ss", "vmess", "trojan", "socks", "http"] {
         assert!(
             CLASH_SUPPORTED_TYPES
@@ -1242,7 +1242,7 @@ fn g6_10_checklist_matches_supported_const() {
 }
 
 #[test]
-fn g5_14_rejects_internal_subscription_url() {
+fn rejects_internal_subscription_url() {
     let paths = temp_subs("ssrf");
     let fetcher = MockFetcher {
         bypasses_proxy: true,
@@ -1266,7 +1266,7 @@ fn g5_14_rejects_internal_subscription_url() {
 }
 
 #[test]
-fn g6_11_singbox_still_works() {
+fn singbox_still_works() {
     let raw =
         fs::read_to_string(fixtures_dir().join("subscription-singbox-outbounds.json")).unwrap();
     assert_eq!(detect_format(&raw), SubscriptionFormat::SingBox);
@@ -1274,7 +1274,7 @@ fn g6_11_singbox_still_works() {
 }
 
 #[test]
-fn g5_16_uri_list_import_and_manager() {
+fn uri_list_import_and_manager() {
     let raw = fs::read_to_string(fixtures_dir().join("subscription-uri-list.txt")).unwrap();
 
     // Detection: raw body and base64-wrapped body both resolve to UriList.
@@ -1422,13 +1422,13 @@ fn g5_16_uri_list_import_and_manager() {
 }
 
 #[test]
-fn g5_17_uri_list_rejects_empty() {
+fn uri_list_rejects_empty() {
     let err = parse_uri_list_profile("vmess://\ntrojan://\nss://").expect_err("no nodes");
     assert!(matches!(err, SubscriptionError::EmptyNodes));
 }
 
 #[test]
-fn g5_18_uri_list_line_limit() {
+fn uri_list_line_limit() {
     let mut raw = String::new();
     for _ in 0..=MAX_URI_LINES {
         raw.push_str("vless://u@h:443?encryption=none#n\n");

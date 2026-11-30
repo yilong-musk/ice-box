@@ -234,11 +234,11 @@ mod live_tests {
     use super::*;
     use crate::linux::LinuxSystemProxy;
 
-    /// G4.3-linux — real desktop session: backup -> apply -> read back -> restore.
-    /// Run: `cargo test -p ice-proxy-sys g4_3 -- --ignored --nocapture`
+    /// Real desktop session: backup -> apply -> read back -> restore.
+    /// Run: `cargo test -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture`
     #[test]
     #[ignore = "proxy_sys: mutates real Linux desktop proxy settings (GNOME/KDE)"]
-    fn g4_3_backup_apply_restore_roundtrip() {
+    fn backup_apply_restore_roundtrip() {
         let proxy = LinuxSystemProxy::new();
         assert!(
             proxy.is_available(),
@@ -268,13 +268,13 @@ mod live_tests {
         assert_eq!(after.https, before.https);
         assert_eq!(after.socks, before.socks);
         assert_eq!(after.extra, before.extra);
-        println!("G4.3-linux ok: backend={:?}", proxy.backend());
+        println!("ok: backend={:?}", proxy.backend());
     }
 
-    /// G4.4-linux — prior user proxy is restored rather than merely disabled.
+    /// Prior user proxy is restored rather than merely disabled.
     #[test]
     #[ignore = "proxy_sys: mutates real Linux desktop proxy settings (GNOME/KDE)"]
-    fn g4_4_restore_preserves_prior_user_proxy() {
+    fn restore_preserves_prior_user_proxy() {
         let proxy = LinuxSystemProxy::new();
         assert!(proxy.is_available(), "desktop proxy backend unavailable");
         let original = proxy.backup().expect("original");
@@ -302,7 +302,7 @@ mod live_tests {
         assert_eq!(after.http.as_deref(), Some("10.0.0.99:3128"));
 
         proxy.restore(&original).expect("restore original");
-        println!("G4.4-linux ok: user proxy restored then original restored");
+        println!("ok: user proxy restored then original restored");
     }
 }
 
@@ -311,11 +311,11 @@ mod live_tests {
     use super::*;
     use crate::windows::WindowsSystemProxy;
 
-    /// G4.3-windows — real machine: backup → apply → read back → restore.
-    /// Run: `cargo test -p ice-proxy-sys g4_3 -- --ignored --nocapture` (Windows)
+    /// Real machine: backup → apply → read back → restore.
+    /// Run: `cargo test -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture` (Windows)
     #[test]
     #[ignore = "proxy_sys: mutates real WinInet Internet Settings"]
-    fn g4_3_backup_apply_restore_roundtrip() {
+    fn backup_apply_restore_roundtrip() {
         let proxy = WindowsSystemProxy::new();
         let before = proxy.backup().expect("backup");
 
@@ -385,15 +385,15 @@ mod live_tests {
         assert_eq!(after.enabled, before.enabled);
         assert_eq!(after.http, before.http);
         println!(
-            "G4.3-windows ok: restored enable={} server={:?}",
+            "ok: restored enable={} server={:?}",
             after.enabled, after.http
         );
     }
 
-    /// G4.4-windows — user already had a proxy; restore must bring it back (not merely disable).
+    /// User already had a proxy; restore must bring it back (not merely disable).
     #[test]
     #[ignore = "proxy_sys: mutates real WinInet Internet Settings"]
-    fn g4_4_restore_preserves_prior_user_proxy() {
+    fn restore_preserves_prior_user_proxy() {
         let proxy = WindowsSystemProxy::new();
         let original = proxy.backup().expect("original");
 
@@ -438,7 +438,7 @@ mod live_tests {
 
         // Put machine back to truly original state.
         proxy.restore(&original).expect("restore original");
-        println!("G4.4-windows ok: user proxy restored then original restored");
+        println!("ok: user proxy restored then original restored");
     }
 }
 
@@ -447,11 +447,11 @@ mod live_tests {
     use super::*;
     use crate::macos::MacosSystemProxy;
 
-    /// G4.3 — real machine: backup → apply → read back → restore.
-    /// Run: `cargo test -p ice-proxy-sys g4_3 -- --ignored --nocapture`
+    /// Real machine: backup → apply → read back → restore.
+    /// Run: `cargo test -p ice-proxy-sys backup_apply_restore_roundtrip -- --ignored --nocapture`
     #[test]
     #[ignore = "proxy_sys: mutates real macOS network settings"]
-    fn g4_3_backup_apply_restore_roundtrip() {
+    fn backup_apply_restore_roundtrip() {
         let proxy = MacosSystemProxy::new();
         let before = proxy.backup().expect("backup");
 
@@ -492,16 +492,13 @@ mod live_tests {
         assert_eq!(after.http, before.http);
         assert_eq!(after.https, before.https);
         assert_eq!(after.socks, before.socks);
-        println!(
-            "G4.3 ok: restored http={:?} https={:?}",
-            after.http, after.https
-        );
+        println!("ok: restored http={:?} https={:?}", after.http, after.https);
     }
 
-    /// G4.4 — user already had a proxy; restore must bring it back (not merely disable).
+    /// User already had a proxy; restore must bring it back (not merely disable).
     #[test]
     #[ignore = "proxy_sys: mutates real macOS network settings"]
-    fn g4_4_restore_preserves_prior_user_proxy() {
+    fn restore_preserves_prior_user_proxy() {
         let proxy = MacosSystemProxy::new();
         let original = proxy.backup().expect("original");
 
@@ -546,6 +543,6 @@ mod live_tests {
 
         // Put machine back to truly original state.
         proxy.restore(&original).expect("restore original");
-        println!("G4.4 ok: user proxy restored then original restored");
+        println!("ok: user proxy restored then original restored");
     }
 }

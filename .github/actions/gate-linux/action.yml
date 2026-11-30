@@ -97,6 +97,6 @@ runs:
         sudo apt-get autoclean
         sudo chown -R "$(id -u):$(id -g)" "${{ steps.apt-cache-dir.outputs.dir }}"
 
-    - name: Workspace gate (G9.10)
+    - name: Workspace gate
       shell: bash
       run: bash scripts/gate.sh

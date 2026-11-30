@@ -1121,7 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_1_start_without_subscription_runs_direct_only() {
+    fn start_without_subscription_runs_direct_only() {
         let paths = temp_app("empty");
         let settings = test_settings();
         let mut core = mock_core_ok();
@@ -1154,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_2_enable_system_proxy_after_start() {
+    fn enable_system_proxy_after_start() {
         let paths = temp_app("start-ok");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1179,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_3_healthcheck_fail_no_applied() {
+    fn healthcheck_fail_no_applied() {
         let paths = temp_app("hc-fail");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1199,7 +1199,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_4_enable_system_proxy_fail_keeps_core() {
+    fn enable_system_proxy_fail_keeps_core() {
         let paths = temp_app("apply-fail");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1274,7 +1274,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_5_stop_kills_then_restores_idempotent() {
+    fn stop_kills_then_restores_idempotent() {
         let paths = temp_app("stop");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1331,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_5b_stop_restore_failure_still_stops_core() {
+    fn stop_restore_failure_still_stops_core() {
         let paths = temp_app("stop-restore-fail");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1353,7 +1353,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_6_apply_while_stopped_only_writes_config() {
+    fn apply_while_stopped_only_writes_config() {
         let paths = temp_app("apply-stopped");
         seed_one_node(&paths);
         let settings = AppSettings::default();
@@ -1378,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_7_apply_running_same_inbound_reloads_no_proxy() {
+    fn apply_running_same_inbound_reloads_no_proxy() {
         let paths = temp_app("apply-reload");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1414,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_8_apply_running_port_change_restore_apply() {
+    fn apply_running_port_change_restore_apply() {
         let paths = temp_app("apply-port");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1456,7 +1456,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_10_disable_system_proxy_keeps_core_running() {
+    fn disable_system_proxy_keeps_core_running() {
         let paths = temp_app("disable-proxy");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1483,7 +1483,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_11_enable_system_proxy_while_running() {
+    fn enable_system_proxy_while_running() {
         let paths = temp_app("enable-proxy");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1504,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_11b_enable_restores_then_reapplies_when_disk_still_marked() {
+    fn enable_restores_then_reapplies_when_disk_still_marked() {
         let paths = temp_app("enable-reapply");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1529,7 +1529,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_9_subscription_mutations_trigger_apply_path() {
+    fn subscription_mutations_trigger_apply_path() {
         // Exercise generate_config after seed — add/update/set_active/remove call Apply in commands;
         // here we assert generate_config succeeds after each store mutation.
         let paths = temp_app("sub-apply");
@@ -1606,7 +1606,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_12_proxy_apply_failed_after_reload_returns_core_reloaded_code() {
+    fn proxy_apply_failed_after_reload_returns_core_reloaded_code() {
         let paths = temp_app("proxy-reload-fail");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1645,7 +1645,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_13_port_change_aborts_when_pre_restore_fails() {
+    fn port_change_aborts_when_pre_restore_fails() {
         let paths = temp_app("restore-before-apply");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1689,7 +1689,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_14_reload_failure_restores_config_from_bak() {
+    fn reload_failure_restores_config_from_bak() {
         let paths = temp_app("config-bak-rollback");
         seed_one_node(&paths);
         let settings = test_settings();
@@ -1949,7 +1949,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_15_set_mode_running_patches_and_does_not_reload() {
+    fn set_mode_running_patches_and_does_not_reload() {
         // Exercises the forward-compatible PATCH capability gate in isolation: this mock
         // applies the PATCH (a real 1.14.4 core never does — its runtime mode-list is
         // `[<default_mode>]` — so in production this branch is never taken and every mode
@@ -2010,7 +2010,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_16_set_mode_running_patch_failure_falls_back_to_reload() {
+    fn set_mode_running_patch_failure_falls_back_to_reload() {
         let paths = temp_app("mode-patch-fail");
         seed_one_node(&paths);
         let reloader = MockReloader::default();
@@ -2049,7 +2049,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_16b_set_mode_running_silently_ignored_patch_falls_back_to_reload() {
+    fn set_mode_running_silently_ignored_patch_falls_back_to_reload() {
         let paths = temp_app("mode-patch-ignored");
         seed_one_node(&paths);
         let reloader = MockReloader::default();
@@ -2089,7 +2089,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_16c_failed_probe_is_remembered_and_skips_future_patches() {
+    fn failed_probe_is_remembered_and_skips_future_patches() {
         let paths = temp_app("mode-probe-once");
         seed_one_node(&paths);
         let reloader = MockReloader::default();
@@ -2153,7 +2153,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_17_set_mode_running_old_style_config_reloads_once() {
+    fn set_mode_running_old_style_config_reloads_once() {
         let paths = temp_app("mode-old-config");
         seed_one_node(&paths);
         let reloader = MockReloader::default();
@@ -2207,7 +2207,7 @@ mod tests {
     }
 
     #[test]
-    fn g7_18_set_mode_stopped_persists_without_patch_or_reload() {
+    fn set_mode_stopped_persists_without_patch_or_reload() {
         let paths = temp_app("mode-stopped");
         seed_one_node(&paths);
         let reloader = MockReloader::default();

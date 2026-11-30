@@ -48,8 +48,8 @@ EOF
   fi
 
   echo ""
-  echo "== G9.12: TUN enable -> mixed curl -> disable -> adapter removal =="
-  ICE_BOX_TUN_DEV_SUDO=1 cargo test -p ice-box --lib g9_12 -- --ignored --nocapture
+  echo "== TUN enable -> mixed curl -> disable -> adapter removal =="
+  ICE_BOX_TUN_DEV_SUDO=1 cargo test -p ice-runtime --lib acceptance::live::live_tun_enable_curl_disable -- --ignored --nocapture
 else
   echo "== installing the privileged helper (T5) =="
   DATA_DIR="$HOME/Library/Application Support/com.yilong-musk.icebox"
@@ -64,9 +64,9 @@ else
   bash scripts/install-helper-macos.sh "$DATA_DIR"
 
   echo ""
-  echo "== G9.13: TUN enable/disable through the helper IPC =="
+  echo "== TUN enable/disable through the helper IPC =="
   ICE_BOX_TUN_LIVE_DATA_DIR="$DATA_DIR" \
-  cargo test -p ice-box --lib g9_13 -- --ignored --nocapture
+  cargo test -p ice-runtime --lib acceptance::live::live_tun_via_helper -- --ignored --nocapture
 
   trap - EXIT
   echo ""

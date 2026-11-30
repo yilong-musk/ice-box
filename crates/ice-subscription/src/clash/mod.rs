@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn g6_1_clash_ss() {
+    fn clash_ss() {
         let raw =
             std::fs::read_to_string(fixtures_dir().join("subscription-clash-ss.yaml")).unwrap();
         let profile = parse_clash_profile(&raw, HostPlatform::MacOs).unwrap();
@@ -163,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn g6_6_clash_with_proxy_groups() {
+    fn clash_with_proxy_groups() {
         let raw =
             std::fs::read_to_string(fixtures_dir().join("subscription-clash-mixed.yaml")).unwrap();
         let profile = parse_clash_profile(&raw, HostPlatform::MacOs).unwrap();

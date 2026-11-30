@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Workspace gate (plan G9.10): fmt, clippy, tests, frontend typecheck.
+# Workspace gate: fmt, clippy, tests, frontend typecheck.
 #
 # GATE_SCOPE picks which half runs:
 #   all      (default) both halves — local runs and the Linux CI gate
@@ -145,4 +145,4 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
   # scripts/capture-docs.sh; the gate does not write tracked files.
 fi
 
-echo "G9.10 gate ($SCOPE): OK"
+echo "gate ($SCOPE): OK"

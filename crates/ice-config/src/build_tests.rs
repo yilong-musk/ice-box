@@ -168,7 +168,7 @@ fn direct_only_config_validates_template() {
 }
 
 #[test]
-fn g5_8_selected_tag_missing_falls_back_to_first() {
+fn selected_tag_missing_falls_back_to_first() {
     let cfg = build_runtime_json(&build_input_from_nodes(
         LocalTemplate::default(),
         vec![socks("a"), socks("b")],
@@ -228,7 +228,7 @@ fn group_selection_overrides_selector_default_in_built_config() {
 }
 
 #[test]
-fn g5_9_port_validation() {
+fn port_validation() {
     let t = LocalTemplate {
         mixed_port: 80,
         ..LocalTemplate::default()
@@ -294,7 +294,7 @@ fn g5_9_port_validation() {
 }
 
 #[test]
-fn g5_10_empty_outbounds() {
+fn empty_outbounds() {
     let err = build_runtime_config(&BuildInput {
         template: LocalTemplate::default(),
         profile: Arc::new(NormalizedProfile::from_nodes_only(vec![])),

@@ -1,4 +1,4 @@
-# G6.2 — Clash vmess
+# Clash vmess
 proxies:
   - name: "vmess-beta"
     type: vmess

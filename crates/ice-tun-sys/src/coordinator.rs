@@ -990,8 +990,8 @@ fn pid_is_alive(_pid: u32) -> bool {
     false
 }
 
-/// Elevated runner for the Windows TUN path (`windows_tun_ready` green since
-/// 2026-09-03; the app process is not elevated, so the core runs elevated).
+/// Elevated runner for the Windows TUN path: the app process is not elevated,
+/// so the core runs elevated.
 ///
 /// The Windows TUN path requires an Administrator context: the wintun driver
 /// is embedded in the bundled sing-box binary, and `WintunCreateAdapter`

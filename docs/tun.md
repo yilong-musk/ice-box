@@ -260,7 +260,7 @@ documented in [testing.md](testing.md#live-tests).
 ## Validation and source
 
 Long-running stability, Wi-Fi changes, and macOS MTU 9000 over real VPN/QUIC
-paths remain unverified. Windows G9.14 Cargo acceptance on an MSVC host and
+paths remain unverified. Windows TUN Cargo acceptance on an MSVC host and
 live Linux desktop acceptance across GNOME/KDE + systemd hosts remain manual
 validation items. Manual commands and prerequisites live in
 [testing.md](testing.md#live-tests).

@@ -1,4 +1,4 @@
-# G6.3 — Clash trojan
+# Clash trojan
 proxies:
   - name: "trojan-gamma"
     type: trojan
