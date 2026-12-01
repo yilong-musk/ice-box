@@ -5,6 +5,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT/scripts/verify-android-apk.sh"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/ice-box-android-apk-XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
 
 expect_ok() {
   local name="$1"
@@ -49,6 +51,61 @@ expect_fail \
   "no-signer" \
   "Verified using v2 scheme (APK Signature Scheme v2): true" \
   "no signer certificate"
+
+# Signer pin: apps/mobile/android-signing.sha256 is the committed digest.
+PIN="$TMP/pin.sha256"
+printf '# fixture\n%s\n' "db218ce9458a3208f63c19f1a873e8a26e37f9894a006b9b497b683d020b0b76" >"$PIN"
+printf '%s\n' "$(printf '0%.0s' {1..64})" >"$TMP/wrong-pin.sha256"
+printf '# only a comment\n' >"$TMP/empty-pin.sha256"
+
+signed_certs() {
+  printf '%s\n' "Signer #1 certificate DN: CN=ice-box, OU=ice-box, O=ice-box, L=Unknown, ST=Unknown, C=US"
+  printf '%s\n' "Signer #1 certificate SHA-256 digest: $1"
+}
+
+expect_pin_ok() {
+  local name="$1"
+  local digest="$2"
+  if ! signed_certs "$digest" | "$SCRIPT" --release-certs-text --pin-file "$PIN" >/dev/null; then
+    echo "verify-android-apk pin $name: expected success" >&2
+    exit 1
+  fi
+}
+
+expect_pin_fail() {
+  local name="$1"
+  local digest="$2"
+  local pin_file="$3"
+  local needle="$4"
+  local err
+  if err="$(signed_certs "$digest" | "$SCRIPT" --release-certs-text --pin-file "$pin_file" 2>&1)"; then
+    echo "verify-android-apk pin $name: expected failure" >&2
+    exit 1
+  fi
+  if ! grep -q "$needle" <<<"$err"; then
+    echo "verify-android-apk pin $name: missing '$needle' in:" >&2
+    printf '%s\n' "$err" >&2
+    exit 1
+  fi
+}
+
+expect_pin_ok "match" "db218ce9458a3208f63c19f1a873e8a26e37f9894a006b9b497b683d020b0b76"
+expect_pin_ok "uppercase" "DB218CE9458A3208F63C19F1A873E8A26E37F9894A006B9B497B683D020B0B76"
+expect_pin_fail "mismatch" \
+  "eaa45bb282282b367610e6e4740c0c654edb591bd225f35c3b694692cf0e4efb" \
+  "$PIN" "does not match"
+expect_pin_fail "wrong-pin-file" \
+  "db218ce9458a3208f63c19f1a873e8a26e37f9894a006b9b497b683d020b0b76" \
+  "$TMP/wrong-pin.sha256" "does not match"
+expect_pin_fail "missing-pin-file" \
+  "db218ce9458a3208f63c19f1a873e8a26e37f9894a006b9b497b683d020b0b76" \
+  "$TMP/missing.sha256" "pin not found"
+expect_pin_fail "empty-pin-file" \
+  "db218ce9458a3208f63c19f1a873e8a26e37f9894a006b9b497b683d020b0b76" \
+  "$TMP/empty-pin.sha256" "no 64-character SHA-256"
+expect_pin_fail "no-digest" \
+  "" \
+  "$PIN" "no certificate SHA-256 digest"
 
 expect_listing_ok() {
   local name="$1"

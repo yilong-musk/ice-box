@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Print the short GitHub Release body for a tag like v0.1.1 (or plain 0.1.1).
 #
-# Formal release bodies stay terse: a fixed summary line plus a link to the
-# version's section in CHANGELOG.md when that section exists. The changelog is
-# human-facing documentation, so a missing or empty section only drops the link
-# instead of failing the release.
+# The body is the version's `### Highlights` bullets plus a link to the full
+# section in CHANGELOG.md. When that subsection is missing or empty, the fixed
+# summary line stands in, so a sparse changelog never blocks publishing.
 # Usage: scripts/release-notes.sh v0.1.1
 set -euo pipefail
 
@@ -21,6 +20,14 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
+# Keep interior blank lines, drop the leading and trailing ones.
+trim_blank() {
+  awk '
+    { line[++count] = $0; if (NF) { last = count; if (!first) first = count } }
+    END { for (i = first; i <= last; i++) print line[i] }
+  '
+}
+
 VERSION_RE="${VERSION//./\\.}"
 HEADING=""
 if [[ -f "$CHANGELOG" ]]; then
@@ -28,16 +35,22 @@ if [[ -f "$CHANGELOG" ]]; then
 fi
 
 SECTION_BODY=""
+HIGHLIGHTS=""
 if [[ -n "$HEADING" ]]; then
-  SECTION_BODY="$(awk -v section="## [$VERSION]" '
-    index($0, section) == 1 { in_section = 1; next }
+  SECTION_BODY="$(awk -v heading="$HEADING" '
+    $0 == heading { in_section = 1; next }
     in_section && /^## / { exit }
     in_section { print }
   ' "$CHANGELOG")"
+  HIGHLIGHTS="$(trim_blank <<<"$SECTION_BODY" | awk '
+    /^### Highlights[[:space:]]*$/ { in_highlights = 1; next }
+    in_highlights && /^### / { exit }
+    in_highlights { print }
+  ' | trim_blank)"
 fi
 
 if [[ -z "$HEADING" || -z "${SECTION_BODY//[[:space:]]/}" ]]; then
-  # No link to build: the release body degrades to the summary line alone.
+  # Nothing to link to: the body degrades to the summary line alone.
   echo "note: no CHANGELOG.md section for $VERSION; the release body carries the summary line only" >&2
   echo "Fixes and improvements"
   exit 0
@@ -51,10 +64,12 @@ ANCHOR="$(printf '%s - %s' "$VERSION" "$DATE" \
   | tr '[:upper:]' '[:lower:]' \
   | sed -e 's/[^a-z0-9 -]//g' -e 's/ /-/g')"
 
+if [[ -z "${HIGHLIGHTS//[[:space:]]/}" ]]; then
+  echo "note: the CHANGELOG.md section for $VERSION has no '### Highlights'; the body carries the summary line only" >&2
+  HIGHLIGHTS="- Fixes and improvements"
+fi
+
 # Pin the link to the release tag, not main: the body is immutable once the
 # release is published and must keep pointing at the changelog that shipped.
-cat <<EOF
-Fixes and improvements
-
-Full changelog: [CHANGELOG.md › $VERSION]($REPO_URL/blob/v$VERSION/CHANGELOG.md#$ANCHOR)
-EOF
+printf '%s\n\nFull changelog: [CHANGELOG.md › %s](%s/blob/v%s/CHANGELOG.md#%s)\n' \
+  "$HIGHLIGHTS" "$VERSION" "$REPO_URL" "$VERSION" "$ANCHOR"

@@ -131,6 +131,9 @@ jobs:
       - name: Build release APK
         env:
           ICE_BOX_SKIP_LIBBOX: "1"
+          # This run signs with the throwaway key created above, so the
+          # committed release signer pin does not apply.
+          ICE_BOX_SKIP_SIGNER_PIN: "1"
           GRADLE_OPTS: "-Dorg.gradle.daemon=false"
         run: bash scripts/build-android-apk.sh release arm64
 

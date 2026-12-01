@@ -10,6 +10,7 @@
 #   ICE_BOX_ANDROID_KEY_PASSWORD
 #
 # ICE_BOX_SKIP_LIBBOX=1 reuses apps/mobile/.../libs/libbox.aar when it exists.
+# ICE_BOX_SKIP_SIGNER_PIN=1 skips the signer digest check for a throwaway key.
 # arm64 is the published ABI. amd64 is the emulator.
 set -euo pipefail
 
@@ -87,6 +88,11 @@ fi
 verify_args=()
 if [[ "$MODE" == release ]]; then
   verify_args+=(--release)
+  # The CI dry run signs with a throwaway key and sets ICE_BOX_SKIP_SIGNER_PIN=1;
+  # the release pipeline keeps the committed pin.
+  if [[ "${ICE_BOX_SKIP_SIGNER_PIN:-0}" == 1 ]]; then
+    verify_args+=(--no-pin)
+  fi
 fi
 bash "$ROOT/scripts/verify-android-apk.sh" "${verify_args[@]}" "$apk"
 echo "build-android-apk: $apk"

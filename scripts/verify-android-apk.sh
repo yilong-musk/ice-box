@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Check an ice-box APK signature.
-# Usage: scripts/verify-android-apk.sh [--release] [--version <ver>] <apk>
+# Usage: scripts/verify-android-apk.sh [--release] [--version <ver>]
+#        [--pin-file <path> | --no-pin] <apk>
 #
 # Without --release, the APK must verify (the CI debug APK is signed with
 # the Android debug key). With --release, the signer must not be that debug
-# key, the native libraries must be arm64-v8a only and deflated (not stored
-# for mmap), and resources.arsc must carry only the app-supported locales
-# kept by androidResources.localeFilters in app/build.gradle.kts.
+# key, must match the committed signer digest, the native libraries must be
+# arm64-v8a only and deflated (not stored for mmap), and resources.arsc must
+# carry only the app-supported locales kept by androidResources.localeFilters
+# in app/build.gradle.kts.
 #
 # --version checks the APK manifest versionName and versionCode against the
 # release version (the versionCode comes from scripts/android-version-code.sh).
@@ -18,6 +20,10 @@
 # of `aapt2 dump badging` output, and --release-badging-text <ver> checks the
 # version in that output. scripts/test-verify-android-apk.sh uses these
 # so the checks stay covered without an SDK.
+#
+# --pin-file <path> overrides the committed signer digest
+# (apps/mobile/android-signing.sha256); --no-pin skips the digest comparison
+# for a throwaway signing key (the CI release dry run does this).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,6 +45,42 @@ check_release_certs() {
   if [[ "$certs" != *"certificate DN:"* ]]; then
     echo "release APK has no signer certificate" >&2
     printf '%s\n' "$certs" >&2
+    return 1
+  fi
+}
+
+# Android installs an update only when its signer certificate matches the
+# installed APK's. The expected digest is committed in
+# apps/mobile/android-signing.sha256, and the preflight checks the keystore
+# against the same file, so this is the end-to-end half of that pin.
+check_release_signer_pin() {
+  local certs="$1"
+  local pin_file="$2"
+  if [[ -z "$pin_file" || ! -f "$pin_file" ]]; then
+    echo "Android signer pin not found: ${pin_file:-<empty>}" >&2
+    return 1
+  fi
+  local expected
+  expected="$(grep -Eo '^[0-9a-fA-F]{64}$' "$pin_file" | head -n 1 | tr 'A-F' 'a-f' || true)"
+  if [[ -z "$expected" ]]; then
+    echo "$pin_file has no 64-character SHA-256 line" >&2
+    return 1
+  fi
+  local actual
+  actual="$(printf '%s\n' "$certs" |
+    sed -n 's/.*certificate SHA-256 digest:[[:space:]]*//p' |
+    head -n 1 |
+    tr -d ' :' |
+    tr 'A-F' 'a-f')"
+  if [[ -z "$actual" ]]; then
+    echo "apksigner output has no certificate SHA-256 digest" >&2
+    return 1
+  fi
+  if [[ "$actual" != "$expected" ]]; then
+    echo "APK signer certificate does not match $pin_file" >&2
+    echo "  expected: $expected" >&2
+    echo "  actual:   $actual" >&2
+    echo "Installed clients cannot install this APK over the previous one." >&2
     return 1
   fi
 }
@@ -124,7 +166,24 @@ check_release_version() {
 }
 
 if [[ "${1:-}" == "--release-certs-text" ]]; then
-  check_release_certs "$(cat)"
+  # The pin file is optional here so the signer lines stay testable without
+  # a committed digest; the real APK path below always checks one.
+  shift
+  PIN=""
+  while (($# > 0)); do
+    case "$1" in
+    --pin-file)
+      PIN="${2:-}"
+      shift 2
+      ;;
+    *) shift ;;
+    esac
+  done
+  certs="$(cat)"
+  check_release_certs "$certs" || exit 1
+  if [[ -n "$PIN" ]]; then
+    check_release_signer_pin "$certs" "$PIN" || exit 1
+  fi
   exit 0
 fi
 
@@ -145,6 +204,8 @@ fi
 
 RELEASE=0
 EXPECT_VERSION=""
+PIN_FILE="$SCRIPT_DIR/../apps/mobile/android-signing.sha256"
+NO_PIN=0
 while (($# > 0)); do
   case "$1" in
   --release)
@@ -159,6 +220,18 @@ while (($# > 0)); do
     fi
     shift 2
     ;;
+  --pin-file)
+    PIN_FILE="${2:-}"
+    if [[ -z "$PIN_FILE" ]]; then
+      echo "--pin-file needs a path" >&2
+      exit 2
+    fi
+    shift 2
+    ;;
+  --no-pin)
+    NO_PIN=1
+    shift
+    ;;
   --*)
     echo "unknown option: $1" >&2
     exit 2
@@ -170,7 +243,7 @@ while (($# > 0)); do
 done
 APK="${1:-}"
 if [[ -z "$APK" || ! -f "$APK" ]]; then
-  echo "usage: $0 [--release] [--version <ver>] <apk>" >&2
+  echo "usage: $0 [--release] [--version <ver>] [--pin-file <path> | --no-pin] <apk>" >&2
   exit 1
 fi
 
@@ -216,6 +289,9 @@ if [[ "$RELEASE" == 1 ]]; then
     exit 1
   fi
   check_release_certs "$certs"
+  if [[ "$NO_PIN" == 0 ]]; then
+    check_release_signer_pin "$certs" "$PIN_FILE"
+  fi
   check_release_listing "$(unzip -v "$APK")"
 fi
 
