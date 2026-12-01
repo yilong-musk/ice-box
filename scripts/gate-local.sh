@@ -128,7 +128,7 @@ classify() {
   # Release preflight fixtures read the real repo version sources and changelog.
   CHANGELOG.md | Cargo.toml | apps/desktop/package.json | apps/desktop/package-lock.json | \
     apps/mobile/package.json | apps/desktop/src-tauri/tauri.conf.json | \
-    apps/mobile/src-tauri/tauri.conf.json)
+    apps/mobile/src-tauri/tauri.conf.json | apps/mobile/android-signing.sha256)
     run_fixtures=1
     ;;
   esac

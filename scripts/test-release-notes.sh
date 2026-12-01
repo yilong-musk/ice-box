@@ -31,11 +31,38 @@ expect_summary_only() {
   fi
   [[ "$out" == "Fixes and improvements" ]] ||
     fail "$name: expected the summary line only, got: $out"
-  grep -q "no CHANGELOG.md section" "$TMP/stderr" ||
+  grep -q "^note: " "$TMP/stderr" ||
     fail "$name: missing the note on stderr: $(cat "$TMP/stderr")"
 }
 
-echo "== section present =="
+echo "== highlights present =="
+cat >"$CHANGELOG" <<'EOF'
+# Changelog
+
+## [0.2.8] - 2026-11-05
+
+### Highlights
+
+- the first headline
+  continues on a second line
+- the second headline
+
+### Fixed
+
+- a fix
+EOF
+if ! out="$(GITHUB_REPOSITORY=fixture/repo bash "$SCRIPT" v0.2.8 2>"$TMP/stderr")"; then
+  fail "highlights-present: expected success: $(cat "$TMP/stderr")"
+fi
+[[ "$out" == '- the first headline
+  continues on a second line
+- the second headline
+
+Full changelog: [CHANGELOG.md › 0.2.8](https://github.com/fixture/repo/blob/v0.2.8/CHANGELOG.md#028---2026-11-05)' ]] ||
+  fail "highlights-present: unexpected body: $out"
+[[ ! -s "$TMP/stderr" ]] || fail "highlights-present: unexpected stderr: $(cat "$TMP/stderr")"
+
+echo "== section without highlights =="
 cat >"$CHANGELOG" <<'EOF'
 # Changelog
 
@@ -46,12 +73,32 @@ cat >"$CHANGELOG" <<'EOF'
 - a fix
 EOF
 if ! out="$(GITHUB_REPOSITORY=fixture/repo bash "$SCRIPT" v0.2.8 2>"$TMP/stderr")"; then
-  fail "section-present: expected success: $(cat "$TMP/stderr")"
+  fail "no-highlights: expected success: $(cat "$TMP/stderr")"
 fi
-grep -Fq "Fixes and improvements" <<<"$out" || fail "section-present: summary missing"
+grep -Fq "Fixes and improvements" <<<"$out" || fail "no-highlights: summary missing"
 grep -Fq "https://github.com/fixture/repo/blob/v0.2.8/CHANGELOG.md#028---2026-11-05" <<<"$out" ||
-  fail "section-present: changelog link missing or malformed: $out"
-[[ ! -s "$TMP/stderr" ]] || fail "section-present: unexpected stderr: $(cat "$TMP/stderr")"
+  fail "no-highlights: changelog link missing or malformed: $out"
+grep -q "has no '### Highlights'" "$TMP/stderr" ||
+  fail "no-highlights: missing the note on stderr: $(cat "$TMP/stderr")"
+
+echo "== empty highlights =="
+cat >"$CHANGELOG" <<'EOF'
+# Changelog
+
+## [0.2.8] - 2026-11-05
+
+### Highlights
+
+### Fixed
+
+- a fix
+EOF
+if ! out="$(GITHUB_REPOSITORY=fixture/repo bash "$SCRIPT" v0.2.8 2>"$TMP/stderr")"; then
+  fail "empty-highlights: expected success: $(cat "$TMP/stderr")"
+fi
+grep -Fq "Fixes and improvements" <<<"$out" || fail "empty-highlights: summary missing"
+grep -q "has no '### Highlights'" "$TMP/stderr" ||
+  fail "empty-highlights: missing the note on stderr: $(cat "$TMP/stderr")"
 
 echo "== no usable section =="
 expect_summary_only "version-missing" v0.3.0

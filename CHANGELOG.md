@@ -4,3 +4,53 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+### Highlights
+
+- Setting changes now confirm with the same floating capsule the other pages
+  use, instead of a banner that pushed the page around on every autosave.
+- Release pages list what changed in the version, with a link to the full
+  changelog.
+
+### Added
+
+- oxlint with architecture boundary rules (no direct `api/tauri` imports in
+  shared views, a transport-neutral `contracts.ts`, no user-agent gating in
+  views), per-crate `cargo-deny` bans (`deny/headless.toml` keeps Tauri and GUI
+  toolkits out of `ice-runtime`/`ice-cli`, `deny/ice-app.toml` keeps Tauri and
+  desktop capture crates out of `ice-app`), and shellcheck. All three run in
+  the gates and the Audit workflow.
+- `ice-codegen` generates `apps/desktop/src/api/errorCodes.ts` and
+  `connectionSearchFields.ts` from the Rust sources, and both gates fail when
+  the generated files are stale.
+- `scripts/cargo-test-lib.sh` fails when a test filter selects no test.
+
+### Changed
+
+- Settings saves and actions (launch at login, TUN switch, helper install, open
+  data directory) confirm through the floating capsule toast the other pages
+  already use, instead of a banner above the cards that reflowed the page on
+  every autosave. A failed settings load keeps its inline alert, because the
+  page stays read-only until a reload succeeds.
+- Tray menu translations moved to `tray_labels.rs`; an empty label or a
+  malformed delay-progress template now fails the build instead of shipping
+  blank text.
+- `ErrorCode` is declared once through a macro, and duplicate codes fail to
+  compile.
+
+### Fixed
+
+- The platform acceptance scripts ran test filters that matched no test, so
+  the headless and live proxy/TUN steps passed without running anything. They
+  now target the `ice-runtime` tests that hold those scenarios.
+- The `ice-runtime` library tests did not compile on macOS and Windows
+  (missing `RuntimeOp` import).
+- `gate-local.sh --help` printed a hard-coded line range instead of the
+  script's header.
+
+### Removed
+
+- The tests that grepped source files for dependency, import, and user-agent
+  rules; the static checks above cover them.
+- Plan labels (`G9.12`, `CI-2`, `T0 spike`, …) from test names, comments, and
+  fixtures; `ice-subscription`'s `tests_g5.rs` is now `tests.rs`.

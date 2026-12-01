@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SHA-256 of the Android release signer certificate (DER), lowercase hex.
+#
+# Android refuses an update signed by a different certificate
+# (INSTALL_FAILED_UPDATE_INCOMPATIBLE); the user must uninstall first. The
+# desktop updater has the same guarantee through plugins.updater.pubkey, so
+# this file is the Android equivalent: the preflight checks the secret keystore
+# against it, and the published APK is checked against it again.
+#
+# Regenerate only when the keystore is regenerated, which abandons installed
+# Android clients:
+#   keytool -exportcert -alias ice-box -keystore <release.jks> -file cert.der
+#   sha256sum cert.der
+db218ce9458a3208f63c19f1a873e8a26e37f9894a006b9b497b683d020b0b76

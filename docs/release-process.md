@@ -160,14 +160,17 @@ already has a section, is an error. Pass `--no-changelog` to skip the roll
 entirely.
 
 The GitHub Release body is deliberately short: `scripts/release-notes.sh` prints
-the fixed summary line `Fixes and improvements` plus a link to this section in
-`CHANGELOG.md`. The full per-release notes stay in the changelog and are never
-pasted into the release body. When the version has no non-empty section, the
-link is dropped and the body carries the summary line alone. Verify locally
-before tagging:
+the version's `### Highlights` bullets plus a link to its section in
+`CHANGELOG.md`. Highlights are 2-5 user-visible lines; the full per-release
+notes stay in the changelog and are never pasted into the release body. When the
+version has no section, no `### Highlights` subsection, or an empty one, the
+body falls back to the fixed summary line `Fixes and improvements` (and drops
+the link when there is no section), so a sparse changelog never blocks a
+release. The same text becomes the in-app updater's `notes` in `latest.json`.
+Verify locally before tagging:
 
 ```bash
-bash scripts/release-notes.sh v0.1.2   # fixed summary + changelog link, when present
+bash scripts/release-notes.sh v0.1.2   # highlights + changelog link, when present
 ```
 
 ### 3. Gate and merge to `main`
@@ -319,7 +322,7 @@ overwrite them.
 ```bash
 gh run list --workflow release.yml --limit 1   # conclusion: success
 gh release view v0.1.2 --json assets           # dmg, exe, deb, AppImage, apk, tar.gz, sigs, SHA256SUMS, latest.json
-gh release view v0.1.2 --json body             # "Fixes and improvements" + CHANGELOG.md link
+gh release view v0.1.2 --json body             # Highlights bullets + CHANGELOG.md link
 bash scripts/verify-release-assets.sh v0.1.2   # asset downloads, SHA-256 checksums, latest.json
 ```
 
@@ -329,13 +332,14 @@ downloads every asset (with retries), verifies its SHA-256 against
 `latest.json`. Releases published before `SHA256SUMS` was added do not have that
 asset and will fail the check.
 
-The release body is the fixed summary plus a changelog link from
-`scripts/release-notes.sh` when the version has a non-empty section; the link is
-pinned to the tag, not `main`, so it keeps pointing at the notes that shipped.
-Without a section the body is the summary alone, so a cleared or partial
-changelog never blocks publishing. The repository URL comes from
-`GITHUB_REPOSITORY`, so a fork's release body points at the fork. The full
-notes, when present, stay one click away in `CHANGELOG.md`.
+The release body is the version's `### Highlights` bullets plus a changelog link
+from `scripts/release-notes.sh`; the link is pinned to the tag, not `main`, so
+it keeps pointing at the notes that shipped. Without a section the body is the
+fixed summary line alone, and without non-empty Highlights that line replaces
+the bullets, so a cleared or partial changelog never blocks publishing. The
+repository URL comes from `GITHUB_REPOSITORY`, so a fork's release body points
+at the fork. The full notes, when present, stay one click away in
+`CHANGELOG.md`. The same text is the updater's `notes` in `latest.json`.
 
 `latest.json` must list `darwin-aarch64`, `windows-x86_64`, `linux-x86_64`, and
 `linux-aarch64` with non-empty signatures. Fixture coverage:
@@ -497,6 +501,15 @@ bash scripts/generate-android-keystore.sh "$HOME/.local/share/ice-box/ice-box-re
 The script refuses to write the file inside the repository. It uses a JKS
 keystore so the store password and the key password stay independent.
 `keytool` warns that JKS is a proprietary format; that warning is expected.
+Record the signer certificate's SHA-256 in `apps/mobile/android-signing.sha256`
+(the file is the pin; see below):
+
+```bash
+keytool -exportcert -alias ice-box -keystore "$HOME/.local/share/ice-box/ice-box-release.jks" \
+  -file /tmp/cert.der
+sha256sum /tmp/cert.der   # commit the hex digest
+```
+
 Set the GitHub Actions secrets it prints:
 
 | Secret | Value |
@@ -507,8 +520,14 @@ Set the GitHub Actions secrets it prints:
 | `ANDROID_KEY_PASSWORD` | key password |
 
 `release.yml` fails the preflight when any of those secrets is empty, before it
-spends a build. A local signed build uses the file path instead of the base64
-secret:
+spends a build. The preflight also runs
+`scripts/verify-android-keystore.sh`, which compares the keystore's signer
+certificate with `apps/mobile/android-signing.sha256`. That pin is what keeps
+upgrades working: Android refuses an APK signed by a different key
+(`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), and it is the Android counterpart of
+`plugins.updater.pubkey` for desktop. The published APK is checked against the
+same file again by `scripts/verify-android-apk.sh --release`. A local signed
+build uses the file path instead of the base64 secret:
 
 ```bash
 export ICE_BOX_ANDROID_KEYSTORE="$HOME/.local/share/ice-box/ice-box-release.jks"
@@ -519,10 +538,13 @@ bash scripts/build-android-apk.sh release arm64
 ```
 
 `scripts/verify-android-apk.sh --release --version <ver>` rejects an APK signed
-with the Android debug key, an APK that contains any ABI other than
+with the Android debug key or with a certificate other than the one in
+`apps/mobile/android-signing.sha256`, an APK that contains any ABI other than
 `arm64-v8a`, and an APK whose manifest `versionName` or `versionCode` does not
-match the tag. The `x86_64` APK is a local emulator artifact (`debug amd64`) and
-is not published.
+match the tag. The `ci-release` dry run in `android-release.yml` signs with a
+throwaway key and sets `ICE_BOX_SKIP_SIGNER_PIN=1`; it never touches a release.
+The `x86_64` APK is a local emulator artifact (`debug amd64`) and is not
+published.
 
 ## Future milestones
 

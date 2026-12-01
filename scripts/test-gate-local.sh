@@ -93,6 +93,7 @@ for rel in (
     "apps/website/src/downloads.ts",
     "apps/website/src/main.js",
     "apps/mobile/src/App.tsx",
+    "apps/mobile/android-signing.sha256",
     "scripts/dev.sh",
 ):
     target = dst / rel
@@ -161,6 +162,13 @@ printf '// edit\n' >>"$REPO/apps/desktop/src/api/errorCodes.ts"
 out="$(run_dry)"
 assert_contains "generated-ts" "$out" "rust(ice-codegen)"
 assert_contains "generated-ts" "$out" "frontend(typecheck vitest"
+reset_worktree
+
+echo "== android signer pin edit runs the release fixtures =="
+mkdir -p "$REPO/apps/mobile"
+printf '# edit\n' >>"$REPO/apps/mobile/android-signing.sha256"
+out="$(run_dry)"
+assert_contains "android-signer-pin" "$out" "fixtures"
 reset_worktree
 
 echo "== desktop test-only skips website build + mobile demo =="
