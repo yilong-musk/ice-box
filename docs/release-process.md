@@ -6,9 +6,9 @@ the process changes.
 In short:
 
 ```bash
-bash scripts/release.sh 0.2.8                              # steps 1-3: bump, gate, captures, PR
+bash scripts/release.sh 0.4.2                              # steps 1-3: bump, gate, captures, PR
 # merge the PR, wait for CI on main
-gh workflow run release.yml -f tag=v0.2.8 -f mode=release  # steps 4-5: tag, build, publish
+gh workflow run release.yml -f tag=v0.4.2 -f mode=release  # steps 4-5: tag, build, publish
 ```
 
 ## Overview
@@ -95,6 +95,16 @@ cd apps/desktop && npm run tauri signer generate -- -w ~/.tauri/ice-box.key
 | Public key | `apps/desktop/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` (committed) |
 | Private key | GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY` |
 | Key password | GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
+
+The generated `.key` file is already base64-encoded text. Store the file content
+as-is; base64-encoding it again makes the preflight reject it as "not a
+minisign key":
+
+```bash
+gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/ice-box.key
+```
+
+Leave `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` unset when the key has no password.
 
 Losing the private key means already-installed clients cannot verify a new key;
 rotating it abandons those clients (they must reinstall by hand). Back the key
@@ -190,15 +200,15 @@ files to `docs/images/`. Those intermediates are ignored by git; commit only the
 composed `docs/images/hero*.webp` screenshots.
 
 Open a PR from a `release/vX.Y.Z` branch and merge into `main` (`release.sh`
-opens it for you). `main` has
-branch protection: all CI checks (`gate (linux)`, `gate + build (macOS dmg)`,
-`gate + build (Windows nsis)`, `build (Linux x64)`, `build (Linux arm64)`) must
-pass and one approving review is required.
-GitHub does not allow approving your own PR, so a maintainer working alone
-merges with `gh pr merge --merge --admin` (the repository allows administrator
-bypass).
+opens it for you). `main`'s ruleset requires every CI check listed under
+[Branch protection](#repository-settings-one-time) to pass, and the repository
+disallows merge commits (`required_linear_history`), so merge with squash or
+rebase. A maintainer working alone merges with
+`gh pr merge --squash --admin` (the repository allows administrator bypass).
 `gh pr merge --auto` only queues the merge; auto-merge must be enabled in the
-repository settings, and the queued merge still waits for the review.
+repository settings. A queued merge still waits for whatever the ruleset
+requires; `required_approving_review_count` is currently `0`, so the checks are
+the only gate.
 
 The release workflow does not repeat the gate. Its preflight runs
 `scripts/verify-ci-status.sh`, which requires the newest run of each required
@@ -363,6 +373,7 @@ exposing download links that 404.
 | The tagged workflow itself is broken | A tag-triggered run uses the workflow from the tag, so a fix on `main` does not change a rerun. If the draft already passed asset verification, publish that verified draft by hand (resolve it with GraphQL or `gh release view`, then `PATCH` it with `draft=false`), run `scripts/verify-release-assets.sh`, and fix the pipeline before the next patch. Do not move the tag. |
 | A published release is broken | Cut a higher patch with the fix. Deleting the bad release only makes `/releases/latest` point at the previous version for clients that have not updated yet; Tauri never downgrades, so clients already on the bad version stay there until a higher version exists. |
 | A published release was deleted | Do not reuse its version. Deleting a release removes it from the release list but does not make the version legal to publish again; cut a higher patch and rely on tag protection to prevent moving the old tag. |
+| The whole repository was deleted and recreated | Recreate the release environment, tag/branch rulesets, and every secret first (the preflight fails on the first empty secret). Installed clients keep polling the same `releases/latest/download/latest.json` URL, so the first release published in the new repository resumes updates as long as the updater `pubkey` and the Android signer pin are unchanged. Copy those two values from the old tree rather than regenerating them: a new minisign key or keystore forces every installed client to reinstall by hand. The old release list and tags cannot be restored, so version-number checks only see releases published after the recreation. |
 | A pre-release is broken | Publish another pre-release (`rc.2`, ...). Desktop clients are unaffected (pre-releases are not in `/releases/latest`). Android testers must uninstall the broken build first, because all builds of the same `X.Y.Z` share one `versionCode`. |
 
 Do not edit or replace assets on a published release: `latest.json` embeds the
@@ -396,9 +407,14 @@ GitHub:
   organization"). Leave `creation` out of the ruleset, or keep pushing tags by
   hand. A signed-tag requirement rules out the manual `release` mode, because
   the workflow's tags are unsigned.
-- **Branch protection**: keep the required checks (`gate (linux)`,
-  `gate + build (macOS dmg)`, `gate + build (Windows nsis)`,
-  `build (Linux x64)`, `build (Linux arm64)`) on `main`.
+- **Branch protection**: keep the required checks on `main`. The `main`
+  ruleset currently requires ten contexts:
+  `gate (linux)`, `gate + build (macOS dmg)`, `gate + build (Windows nsis)`,
+  `build (Linux x64)`, `build (Linux arm64)`, `build (Android debug apk)`,
+  `cargo deny`, `dependency boundaries (ice-runtime)`,
+  `dependency boundaries (ice-cli)`, and `dependency boundaries (ice-app)`.
+  `scripts/verify-ci-status.sh` reads them from the ruleset, so this list is
+  documentation, not configuration.
 - **Secrets**: set `TAURI_SIGNING_PRIVATE_KEY`,
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and
