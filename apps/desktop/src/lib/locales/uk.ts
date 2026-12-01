@@ -397,6 +397,7 @@ export const uk: Record<MessageKey, string> = {
     "Робить запит до Cloudflare через проксі для визначення IP й регіону виходу та напряму — для вашого регіону на карті виходу. Вимкніть, щоб деактивувати обидва запити.",
   "settings.data": "Дані",
   "settings.openDataDir": "Відкрити каталог даних",
+  "settings.githubAria": "Відкрити проєкт на GitHub",
   "settings.helperStatusUnconfirmed":
     "Стан помічника не підтверджено; параметри TUN не змінено. Спробуйте пізніше",
   "settings.tunNotSaved":

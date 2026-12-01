@@ -18,5 +18,6 @@ permissions = [
   "allow-open-network-settings",
   "allow-open-vpn-settings",
   "allow-open-https-url",
+  "allow-open-project-page",
   "allow-install-apk",
 ]

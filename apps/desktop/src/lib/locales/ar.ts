@@ -388,6 +388,7 @@ export const ar: Record<MessageKey, string> = {
     "يستعلم من Cloudflare عبر البروكسي لمعرفة IP المخرج والمنطقة، ومباشرةً لمعرفة منطقتك الأصلية على خريطة المخرج. أوقف الخيار لتعطيلهما معًا.",
   "settings.data": "البيانات",
   "settings.openDataDir": "فتح مجلد البيانات",
+  "settings.githubAria": "افتح المشروع على GitHub",
   "settings.helperStatusUnconfirmed":
     "حالة الأداة المساعدة غير مؤكدة؛ لم تتغير إعدادات TUN. حاول مجددًا لاحقًا",
   "settings.tunNotSaved": "لم تُحفظ إعدادات TUN: صحّح الأخطاء أعلاه وأعد المحاولة",

@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Settings ends with a GitHub icon that opens the project page in the system
+  browser, on desktop and Android.
 - oxlint with architecture boundary rules (no direct `api/tauri` imports in
   shared views, a transport-neutral `contracts.ts`, no user-agent gating in
   views), per-crate `cargo-deny` bans (`deny/headless.toml` keeps Tauri and GUI

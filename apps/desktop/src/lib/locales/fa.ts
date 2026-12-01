@@ -393,6 +393,7 @@ export const fa: Record<MessageKey, string> = {
     "برای یافتن IP و منطقه خروجی از طریق پروکسی، و برای منطقه شما روی نقشه به‌صورت مستقیم از Cloudflare استعلام می‌گیرد. با خاموش کردن، هر دو متوقف می‌شوند",
   "settings.data": "داده",
   "settings.openDataDir": "باز کردن پوشه داده",
+  "settings.githubAria": "باز کردن پروژه در GitHub",
   "settings.helperStatusUnconfirmed":
     "وضعیت سرویس کمکی تایید نشد؛ تنظیمات TUN تغییر نکرد. بعداً دوباره تلاش کنید",
   "settings.tunNotSaved":

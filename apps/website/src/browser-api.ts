@@ -790,6 +790,9 @@ export const api = {
   },
   async getRuntimeConfig(): Promise<string> { return JSON.stringify({ route: { final: LOS_ANGELES_NODE } }, null, 2); },
   async revealDataDir(): Promise<void> {},
+  async openProjectPage(): Promise<void> {
+    window.open("https://github.com/yilong-musk/ice-box", "_blank", "noopener");
+  },
   async copyProxyCommand(): Promise<void> { await delay(); },
   async openProxyTerminal(): Promise<void> { await delay(); },
   async setProxyMode(mode: ProxyMode): Promise<void> { settings.proxy_mode = mode; await delay(120); },

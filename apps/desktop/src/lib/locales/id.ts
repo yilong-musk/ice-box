@@ -394,6 +394,7 @@ export const id: Record<MessageKey, string> = {
     "Menghubungi Cloudflare melalui proksi untuk IP keluar dan wilayah, serta secara langsung untuk wilayah asal Anda di peta titik keluar. Matikan untuk menonaktifkan keduanya.",
   "settings.data": "Data",
   "settings.openDataDir": "Buka Direktori Data",
+  "settings.githubAria": "Buka proyek di GitHub",
   "settings.helperStatusUnconfirmed":
     "Status helper belum terkonfirmasi; setelan TUN tidak diubah. Coba lagi nanti",
   "settings.tunNotSaved": "Setelan TUN tidak disimpan: perbaiki galat di atas lalu coba lagi",

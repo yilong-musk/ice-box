@@ -1005,6 +1005,12 @@ pub fn open_vpn_settings(tunnel: State<'_, Tunnel<Wry>>) -> Result<(), AppError>
     tunnel.open_vpn_settings().map_err(map_tunnel)
 }
 
+/// Open the project repository in the system browser.
+#[tauri::command]
+pub fn open_project_page(tunnel: State<'_, Tunnel<Wry>>) -> Result<(), AppError> {
+    tunnel.open_project_page().map_err(map_tunnel)
+}
+
 #[tauri::command]
 pub fn remove_custom_rule(
     app: AppHandle,

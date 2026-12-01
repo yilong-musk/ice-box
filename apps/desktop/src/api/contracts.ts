@@ -551,6 +551,8 @@ export interface DesktopShellApi {
   listenWindowShown(handler: () => void): Promise<() => void>;
   listenTrayUpdateClick(handler: () => void): Promise<() => void>;
   revealDataDir(): Promise<void>;
+  /** Settings footer: open the project's GitHub page in the system browser. */
+  openProjectPage(): Promise<void>;
   copyProxyCommand(): Promise<void>;
   openProxyTerminal(): Promise<void>;
   restoreLaunchProxy(): Promise<void>;

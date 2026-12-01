@@ -395,6 +395,7 @@ export const ru: Record<MessageKey, string> = {
     "Запрашивает Cloudflare через прокси для определения выходного IP и региона, и напрямую для вашего региона на карте. Отключение останавливает обе проверки",
   "settings.data": "Данные",
   "settings.openDataDir": "Открыть каталог данных",
+  "settings.githubAria": "Открыть проект на GitHub",
   "settings.helperStatusUnconfirmed":
     "Состояние вспомогательной службы не подтверждено; настройки TUN не изменены. Повторите позже",
   "settings.tunNotSaved":

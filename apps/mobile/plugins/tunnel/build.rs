@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "open_network_settings",
     "open_vpn_settings",
     "open_https_url",
+    "open_project_page",
     "install_apk",
 ];
 

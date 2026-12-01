@@ -72,6 +72,7 @@ pub fn run() {
             commands::request_battery_exemption,
             commands::open_network_settings,
             commands::open_vpn_settings,
+            commands::open_project_page,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

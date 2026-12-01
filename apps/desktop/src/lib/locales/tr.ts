@@ -388,6 +388,7 @@ export const tr: Record<MessageKey, string> = {
     "Çıkış IP'si ve bölgesi için proxy üzerinden, çıkış haritasındaki kendi bölgeniz için ise doğrudan Cloudflare'i sorgular. İkisini de devre dışı bırakmak için kapatın.",
   "settings.data": "Veri",
   "settings.openDataDir": "Veri Dizinini Aç",
+  "settings.githubAria": "Projeyi GitHub'da aç",
   "settings.helperStatusUnconfirmed":
     "Yardımcı durumu doğrulanamadı; TUN ayarları değiştirilmedi. Daha sonra yeniden deneyin",
   "settings.tunNotSaved": "TUN ayarı kaydedilmedi: yukarıdaki hataları düzeltip yeniden deneyin",

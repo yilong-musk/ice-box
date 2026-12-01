@@ -394,6 +394,7 @@ export const ja: Record<MessageKey, string> = {
     "プロキシ経由で Cloudflare に出口 IP と地域を問い合わせ、出口マップ用に現在地も直接確認します。オフにすると両方無効になります",
   "settings.data": "データ",
   "settings.openDataDir": "データフォルダを開く",
+  "settings.githubAria": "GitHub でプロジェクトを開く",
   "settings.helperStatusUnconfirmed":
     "ヘルパーの状態を確認できなかったため、TUN 設定は変更されていません。後でもう一度お試しください",
   "settings.tunNotSaved":
