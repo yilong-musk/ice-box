@@ -15,7 +15,8 @@ import {
   isLoopbackListenHost,
   parsePortInput,
 } from "../lib/listenValidation";
-import { ErrorAlert, OkAlert } from "../components/StatusAlert";
+import { ErrorAlert } from "../components/StatusAlert";
+import { CapsuleToast, useCapsuleToast } from "../components/CapsuleToast";
 import { TunInstallDialog, useTunInstallDialog } from "../components/TunInstallDialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
@@ -23,7 +24,6 @@ import { isPhoneShell } from "@platform/shell";
 import { readLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
 import { useThemePreference } from "../lib/theme";
 import { useRuntimeStore } from "../lib/runtimeStore";
-import { useTransient } from "../lib/transient";
 import { AndroidSystemCard } from "./settings/Android";
 import { PhoneLogsCard } from "./settings/PhoneLogs";
 import { AppearanceCard } from "./settings/Appearance";
@@ -152,8 +152,14 @@ export function Settings({
   const [form, setForm] = useState<AppSettings>(defaults);
   const [loaded, setLoaded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, showSaved] = useTransient(false);
+  /** Settings that failed to load stay inline: the page is read-only until a
+   * reload succeeds, so a capsule that times out would hide the reason. */
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const {
+    toast,
+    show: showToast,
+    dismiss: dismissToast,
+  } = useCapsuleToast();
   const [busy, setBusy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<StatusResponse | null>(null);
@@ -313,9 +319,9 @@ export function Settings({
     }
   }
 
-  /// Briefly show the "saved" confirmation; re-armed on each save.
+  /// Briefly show the "saved" capsule; re-armed on each save.
   function flashSaved() {
-    showSaved(true, 2000);
+    showToast(t("common.saved"), "success");
   }
 
   function hasLocalDraft(): boolean {
@@ -396,6 +402,7 @@ export function Settings({
           persistedFormRef.current = settings;
           setLaunchAtLogin(settings.launch_at_login === true);
           setStatus(s);
+          setLoadError(null);
           loadedRef.current = true;
           setLoaded(true);
           // settings.json is the authoritative language preference; re-apply
@@ -409,7 +416,7 @@ export function Settings({
         }
       } catch (e) {
         if (!cancelled) {
-          setError(formatInvokeError(e));
+          setLoadError(formatInvokeError(e));
         }
       }
     })();
@@ -439,7 +446,6 @@ export function Settings({
     afterReady?: () => void | Promise<void>,
   ) {
     setBusy(true);
-    setError(null);
     try {
       await action();
       let s = await api.getStatus();
@@ -454,13 +460,13 @@ export function Settings({
       setStatus(s);
       void runtime?.refreshStatus();
       if (s.helper_installed !== expectedInstalled) {
-        setError(t("settings.helperStatusUnconfirmed"));
+        showToast(t("settings.helperStatusUnconfirmed"));
         return;
       }
       await afterReady?.();
       flashSaved();
     } catch (e) {
-      setError(formatInvokeError(e));
+      showToast(formatInvokeError(e));
     } finally {
       setBusy(false);
     }
@@ -520,7 +526,7 @@ export function Settings({
       flashSaved();
     } catch (err) {
       setLaunchAtLogin(previous);
-      setError(formatInvokeError(err));
+      showToast(formatInvokeError(err));
     }
   }
 
@@ -555,12 +561,11 @@ export function Settings({
       if (patch === null) {
         return;
       }
-      setError(null);
       await api.saveSettings(patch);
       persistedFormRef.current = candidate;
       flashSaved();
     } catch (err) {
-      setError(formatInvokeError(err));
+      showToast(formatInvokeError(err));
     } finally {
       saveInFlightRef.current = false;
       const next = pendingSaveRef.current;
@@ -687,8 +692,8 @@ export function Settings({
           busy={busy}
           loaded={loaded}
           persistTunEnabled={persistTunEnabled}
-          flashSaved={flashSaved}
-          setError={setError}
+          onSaved={flashSaved}
+          onError={showToast}
           onRequestHelperInstall={() => tunInstall.setOpen(true)}
           onInstallHelper={() =>
             void runHelperAction(() => api.installHelper(), true)
@@ -751,26 +756,25 @@ export function Settings({
           <PhoneLogsCard />
         </>
       ) : (
-        <DataCard busy={busy} loaded={loaded} setError={setError} />
+        <DataCard busy={busy} loaded={loaded} onError={showToast} />
       )}
     </div>
   );
 
   return (
     <div
-      className={cn(
-        "settings-panel flex min-h-0 flex-1 flex-col gap-3",
-        phone && "no-scrollbar overflow-y-auto overscroll-contain",
-      )}
+      className="settings-panel relative flex min-h-0 flex-1 flex-col gap-3"
       data-testid="settings-panel"
     >
-      {error && <ErrorAlert className="shrink-0">{error}</ErrorAlert>}
-      {saved && <OkAlert className="shrink-0">{t("common.saved")}</OkAlert>}
+      {loadError && <ErrorAlert className="shrink-0">{loadError}</ErrorAlert>}
 
       {/* data-loaded lets browser smoke tests wait for the settings and
-          status reads instead of guessing with a timeout. */}
+          status reads instead of guessing with a timeout. The phone scrolls
+          an inner surface so the capsule stays anchored to the panel. */}
       {phone ? (
-        settingsStack
+        <div className="settings-scroll no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {settingsStack}
+        </div>
       ) : (
         <ScrollArea
           type="scroll"
@@ -789,6 +793,8 @@ export function Settings({
           busy={busy}
         />
       )}
+
+      <CapsuleToast toast={toast} onDismiss={dismissToast} />
     </div>
   );
 }

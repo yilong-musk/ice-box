@@ -315,7 +315,7 @@
 .phone-shell .home-panel,
 .phone-shell .apps-panel,
 .phone-shell .rules-panel,
-.phone-shell .settings-panel,
+.phone-shell .settings-scroll,
 .phone-shell .subs-panel-scroll {
   margin-top: -0.75rem;
   padding-top: calc(var(--phone-content-top) + 0.75rem);

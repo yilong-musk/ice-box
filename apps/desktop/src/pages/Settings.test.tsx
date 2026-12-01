@@ -198,6 +198,49 @@ describe("Settings", () => {
     );
   });
 
+  it("confirms a successful save with the capsule toast", async () => {
+    const { container } = render(<Settings />);
+    const view = within(container);
+    await waitFor(() => {
+      expect(view.getByLabelText(t("settings.allowLan"))).toBeInTheDocument();
+    });
+
+    fireEvent.click(view.getByLabelText(t("settings.allowLan")));
+
+    await waitFor(
+      () => {
+        expect(saveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ allow_lan: true }),
+        );
+        expect(view.getByTestId("capsule-toast")).toHaveTextContent(
+          t("common.saved"),
+        );
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  it("reports a failed save with the error capsule", async () => {
+    saveSettings.mockRejectedValue("disk full");
+    const { container } = render(<Settings />);
+    const view = within(container);
+    await waitFor(() => {
+      expect(view.getByLabelText(t("settings.allowLan"))).toBeInTheDocument();
+    });
+
+    fireEvent.click(view.getByLabelText(t("settings.allowLan")));
+
+    await waitFor(
+      () => {
+        expect(saveSettings).toHaveBeenCalled();
+        expect(view.getByTestId("error-toast")).toHaveTextContent("disk full");
+        expect(view.getByTestId("capsule-toast")).toHaveTextContent("disk full");
+      },
+      { timeout: 2000 },
+    );
+    expect(container.textContent).not.toContain(t("common.saved"));
+  });
+
   it("blocks invalid listen address from being saved", async () => {
     const { container } = render(<Settings />);
     const view = within(container);
