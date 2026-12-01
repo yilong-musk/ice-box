@@ -19,6 +19,7 @@ Prepare, start, stop, and inspect the platform VPN tunnel.
 - `allow-open-network-settings`
 - `allow-open-vpn-settings`
 - `allow-open-https-url`
+- `allow-open-project-page`
 - `allow-install-apk`
 
 ## Permission Table
@@ -208,6 +209,32 @@ Enables the open_network_settings command without any pre-configured scope.
 <td>
 
 Denies the open_network_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`tunnel:allow-open-project-page`
+
+</td>
+<td>
+
+Enables the open_project_page command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`tunnel:deny-open-project-page`
+
+</td>
+<td>
+
+Denies the open_project_page command without any pre-configured scope.
 
 </td>
 </tr>

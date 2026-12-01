@@ -388,6 +388,7 @@ export const vi: Record<MessageKey, string> = {
     "Truy vấn Cloudflare qua proxy để lấy IP và khu vực đầu ra, và truy vấn trực tiếp để xác định khu vực của bạn trên bản đồ đầu ra. Tắt để vô hiệu hóa cả hai.",
   "settings.data": "Dữ liệu",
   "settings.openDataDir": "Mở thư mục dữ liệu",
+  "settings.githubAria": "Mở dự án trên GitHub",
   "settings.helperStatusUnconfirmed":
     "Chưa xác nhận được trạng thái trình trợ giúp; cài đặt TUN không thay đổi. Hãy thử lại sau",
   "settings.tunNotSaved": "Chưa lưu cài đặt TUN: hãy sửa các lỗi bên trên rồi thử lại",

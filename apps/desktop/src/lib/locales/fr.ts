@@ -395,6 +395,7 @@ export const fr: Record<MessageKey, string> = {
     "Interroge Cloudflare via le proxy pour l'IP et la région de sortie, et directement pour votre région sur la carte. Désactiver coupe les deux sondes.",
   "settings.data": "Données",
   "settings.openDataDir": "Ouvrir le dossier de données",
+  "settings.githubAria": "Ouvrir le projet sur GitHub",
   "settings.helperStatusUnconfirmed":
     "État de l'assistant non confirmé ; réglages TUN inchangés. Réessayez plus tard",
   "settings.tunNotSaved":

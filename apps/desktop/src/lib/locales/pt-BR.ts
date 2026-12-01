@@ -397,6 +397,7 @@ export const ptBr: Record<MessageKey, string> = {
     "Consulta a Cloudflare pelo proxy para obter o IP e a região de saída, e diretamente para sua região de origem no mapa de saída. Desative para desligar ambos.",
   "settings.data": "Dados",
   "settings.openDataDir": "Abrir diretório de dados",
+  "settings.githubAria": "Abrir o projeto no GitHub",
   "settings.helperStatusUnconfirmed":
     "Status do auxiliar não confirmado; ajustes do TUN inalterados. Tente novamente mais tarde",
   "settings.tunNotSaved":

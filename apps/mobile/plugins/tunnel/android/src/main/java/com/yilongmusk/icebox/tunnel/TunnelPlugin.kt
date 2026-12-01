@@ -74,6 +74,7 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
         const val CONNECTED_STATUS_MAX_AGE_MS = 15_000L
         const val OTHER_LIVE_STATUS_MAX_AGE_MS = 60_000L
         const val MAX_EXPORT_BYTES = 16 * 1024 * 1024
+        const val PROJECT_URL = "https://github.com/yilong-musk/ice-box"
     }
 
     private data class AppEntry(
@@ -288,6 +289,11 @@ class TunnelPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         open(invoke, Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+
+    @Command
+    fun open_project_page(invoke: Invoke) {
+        open(invoke, Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_URL)))
     }
 
     @Command

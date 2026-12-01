@@ -386,6 +386,7 @@ export const en = {
     "Queries Cloudflare through the proxy for the exit IP and region, and directly for your origin region on the landing map. Turn off to disable both.",
   "settings.data": "Data",
   "settings.openDataDir": "Open Data Directory",
+  "settings.githubAria": "Open the project on GitHub",
   "settings.helperStatusUnconfirmed":
     "Helper status unconfirmed; TUN settings unchanged. Try again later",
   "settings.tunNotSaved": "TUN setting not saved: fix the errors above and retry",

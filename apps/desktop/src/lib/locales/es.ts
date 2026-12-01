@@ -394,6 +394,7 @@ export const es: Record<MessageKey, string> = {
     "Consulta Cloudflare a través del proxy para obtener la IP y región de salida, y de forma directa para tu región de origen en el mapa de salida. Desactívalo para suspender ambas consultas.",
   "settings.data": "Datos",
   "settings.openDataDir": "Abrir directorio de datos",
+  "settings.githubAria": "Abrir el proyecto en GitHub",
   "settings.helperStatusUnconfirmed":
     "Estado del servicio auxiliar sin confirmar; los ajustes de TUN no cambiaron. Inténtalo más tarde",
   "settings.tunNotSaved": "Ajuste de TUN no guardado: corrige los errores anteriores y reintenta",

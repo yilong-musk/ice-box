@@ -395,6 +395,7 @@ export const de: Record<MessageKey, string> = {
     "Fragt Cloudflare über den Proxy nach Ausgangs-IP und Region sowie direkt nach deiner Region für die Ausgangskarte. Ausschalten deaktiviert beides.",
   "settings.data": "Daten",
   "settings.openDataDir": "Datenverzeichnis öffnen",
+  "settings.githubAria": "Projekt auf GitHub öffnen",
   "settings.helperStatusUnconfirmed":
     "Status des Hilfsdienstes unbestätigt; TUN-Einstellungen unverändert. Später erneut versuchen",
   "settings.tunNotSaved":

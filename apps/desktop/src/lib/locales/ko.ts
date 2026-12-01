@@ -388,6 +388,7 @@ export const ko: Record<MessageKey, string> = {
     "프록시를 통해 Cloudflare에 출구 IP와 지역을 조회하고, 출구 지도용으로 현재 지역을 직접 조회합니다. 끄면 두 조회가 모두 비활성화됩니다.",
   "settings.data": "데이터",
   "settings.openDataDir": "데이터 디렉터리 열기",
+  "settings.githubAria": "GitHub에서 프로젝트 열기",
   "settings.helperStatusUnconfirmed":
     "도우미 상태를 확인하지 못해 TUN 설정이 변경되지 않았습니다. 나중에 다시 시도하세요",
   "settings.tunNotSaved": "TUN 설정이 저장되지 않았습니다: 위의 오류를 수정한 뒤 다시 시도하세요",

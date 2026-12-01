@@ -321,6 +321,7 @@ pub fn run() {
             commands::set_mcp_enabled,
             commands::restart_mcp,
             commands::reveal_data_dir,
+            commands::open_project_page,
             commands::copy_proxy_command,
             commands::open_proxy_terminal,
             commands::get_settings,

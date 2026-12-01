@@ -259,6 +259,11 @@ impl<R: Runtime> Tunnel<R> {
         }
     }
 
+    /// Open the project repository in the system browser.
+    pub fn open_project_page(&self) -> Result<(), TunnelError> {
+        self.unit_command("open_project_page")
+    }
+
     /// Write `content` to the system clipboard. Do not log `content`.
     pub fn copy_text(&self, content: &str) -> Result<(), TunnelError> {
         #[cfg(target_os = "android")]

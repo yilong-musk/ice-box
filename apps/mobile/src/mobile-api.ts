@@ -167,6 +167,7 @@ export const api = {
   listenWindowShown: unlisten,
   listenTrayUpdateClick: unlisten,
   revealDataDir: noop,
+  openProjectPage: () => invoke<void>("open_project_page"),
   copyProxyCommand: noop,
   openProxyTerminal: noop,
   restoreLaunchProxy: noop,

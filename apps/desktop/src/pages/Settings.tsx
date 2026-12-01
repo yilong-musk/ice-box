@@ -33,6 +33,7 @@ import { PortsCard } from "./settings/Ports";
 import { StartupCard } from "./settings/Startup";
 import { TunCard } from "./settings/Tun";
 import { formatUpdateError, UpdateCard } from "./settings/Update";
+import { SettingsFooter } from "./settings/Footer";
 
 const defaults: AppSettings = {
   mixed_listen: "127.0.0.1",
@@ -758,6 +759,14 @@ export function Settings({
       ) : (
         <DataCard busy={busy} loaded={loaded} onError={showToast} />
       )}
+
+      <SettingsFooter
+        onOpenProject={() =>
+          void api
+            .openProjectPage()
+            .catch((err) => showToast(formatInvokeError(err)))
+        }
+      />
     </div>
   );
 

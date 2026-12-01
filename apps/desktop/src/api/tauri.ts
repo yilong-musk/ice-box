@@ -66,6 +66,8 @@ export const api = {
   closeAllConnections: () => invoke<void>("close_all_connections"),
   getRuntimeConfig: () => invoke<string>("get_runtime_config"),
   revealDataDir: () => invoke<void>("reveal_data_dir"),
+  /** Settings footer: open the project repository in the system browser. */
+  openProjectPage: () => invoke<void>("open_project_page"),
   /** Copy the session-only Mixed command (Rust owns the text and clipboard). */
   copyProxyCommand: () => invoke<void>("copy_proxy_command"),
   /** Open the default terminal with session-only Mixed proxy env vars. */

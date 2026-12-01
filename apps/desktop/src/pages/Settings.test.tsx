@@ -18,6 +18,7 @@ import {
 } from "../lib/i18n";
 import { Settings } from "./Settings";
 import { RuntimeStoreProvider } from "../lib/runtimeStore";
+import { APP_VERSION } from "../lib/appVersion";
 
 const phoneShell = vi.hoisted(() => ({ value: false }));
 
@@ -36,6 +37,7 @@ const start = vi.fn();
 const checkAppUpdate = vi.fn();
 const installAppUpdate = vi.fn();
 const openAppDownload = vi.fn();
+const openProjectPage = vi.fn();
 const requestBatteryExemption = vi.fn();
 const openNetworkSettings = vi.fn();
 const openVpnSettings = vi.fn();
@@ -75,6 +77,7 @@ vi.mock("../api/client", () => ({
     ensureTunElevation: (...args: unknown[]) => ensureTunElevation(...args),
     start: (...args: unknown[]) => start(...args),
     revealDataDir: vi.fn(),
+    openProjectPage: (...args: unknown[]) => openProjectPage(...args),
   },
   formatInvokeError: (err: unknown) => String(err),
   formatUiMessage: (msg: unknown) => {
@@ -163,6 +166,7 @@ describe("Settings", () => {
       should_prompt: false,
     });
     installAppUpdate.mockResolvedValue(undefined);
+    openProjectPage.mockResolvedValue(undefined);
   });
 
   it("auto-saves only valid settings and blocks invalid ones", async () => {
@@ -991,6 +995,44 @@ describe("Settings", () => {
     const { container } = render(<Settings />);
     expect(within(container).getByTestId("settings-panel")).toBeInTheDocument();
     expect(within(container).getByTestId("settings-stack")).toBeInTheDocument();
+  });
+
+  it("ends the page with the GitHub link", async () => {
+    const { container } = render(<Settings />);
+    const view = within(container);
+    await waitFor(() => {
+      expect(view.getByText(t("settings.openDataDir"))).toBeInTheDocument();
+    });
+
+    const footer = view.getByTestId("settings-footer");
+    const stack = view.getByTestId("settings-stack");
+    expect(stack.lastElementChild).toBe(footer);
+    expect(footer).not.toHaveTextContent(APP_VERSION);
+
+    fireEvent.click(
+      within(footer as HTMLElement).getByRole("button", {
+        name: t("settings.githubAria"),
+      }),
+    );
+    expect(openProjectPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failed GitHub link through the capsule", async () => {
+    openProjectPage.mockRejectedValueOnce("no browser");
+    const { container } = render(<Settings />);
+    const view = within(container);
+    await waitFor(() => {
+      expect(view.getByTestId("settings-footer")).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      within(view.getByTestId("settings-footer")).getByRole("button", {
+        name: t("settings.githubAria"),
+      }),
+    );
+    await waitFor(() =>
+      expect(view.getByTestId("capsule-toast")).toHaveTextContent("no browser"),
+    );
   });
 
   it("auto-saves the TUN switch", async () => {

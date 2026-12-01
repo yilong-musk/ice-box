@@ -385,6 +385,7 @@ export const zhTw: Record<MessageKey, string> = {
     "透過代理向 Cloudflare 探測落地 IP 與地區，並直連探測所在地以顯示落地地圖；關閉後會同時停用兩項探測",
   "settings.data": "資料",
   "settings.openDataDir": "開啟資料目錄",
+  "settings.githubAria": "在 GitHub 上開啟專案",
   "settings.helperStatusUnconfirmed":
     "輔助元件狀態未確認，未變更 TUN 設定；請稍後重試",
   "settings.tunNotSaved": "TUN 設定未儲存：請先修正上方表單的錯誤後重試",
