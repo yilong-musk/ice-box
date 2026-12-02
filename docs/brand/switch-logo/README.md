@@ -136,8 +136,8 @@ the tray icon into a square slot.
 
 The macOS app icon is not the plain logo: macOS 26 and later require the art to
 fill Apple's icon grid, or the system shrinks it and sets it on a grey plate.
-`tools/mac-app-icon.swift` redraws the 48 px logo on that grid (1024 px canvas,
-opaque 824 px rounded square inset 100 px, radius 185.4) into
+`tools/mac-app-icon.swift` redraws the 48 px logo on a white plate in that grid
+(1024 px canvas, opaque 824 px rounded square inset 100 px, radius 185.4) into
 `apps/desktop/src-tauri/app-icon.png`, which is the source `tauri icon` turns
 into `icons/`:
 

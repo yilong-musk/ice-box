@@ -14,9 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   canvas, so Finder showed the plate while the app was closed; a runtime
   `setApplicationIconImage` override drew the bare artwork in the Dock while it
   ran, which made the icon change when the app quit. `app-icon.png` is now drawn
-  on Apple's grid (`docs/brand/switch-logo/tools/mac-app-icon.swift`) before
-  `tauri icon` generates the set, and the override is gone so the running and
-  closed icons come from the same system pipeline.
+  on a white plate in Apple's grid
+  (`docs/brand/switch-logo/tools/mac-app-icon.swift`) before `tauri icon`
+  generates the set, and the override is gone so the running and closed icons
+  come from the same system pipeline.
 
 - Windows system-proxy mode no longer emits the TUN DNS shape. The public
   DNS-over-TLS pair the TUN path must use was also applied to a system-proxy

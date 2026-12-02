@@ -81,9 +81,9 @@ let shape = NSBezierPath(
     roundedRect: NSRect(x: inset, y: inset, width: plate, height: plate),
     xRadius: cornerRadius, yRadius: cornerRadius
 )
-let top = NSColor(srgbRed: 0.13, green: 0.16, blue: 0.32, alpha: 1)
-let bottom = NSColor(srgbRed: 0.09, green: 0.11, blue: 0.24, alpha: 1)
-NSGradient(starting: top, ending: bottom)?.draw(in: shape, angle: -90)
+let plateColor = NSColor.white
+plateColor.setFill()
+shape.fill()
 
 let drawW = logo.size.width * CGFloat(factor)
 let drawH = logo.size.height * CGFloat(factor)
