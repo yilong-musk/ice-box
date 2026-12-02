@@ -186,14 +186,21 @@ by the manual acceptance script in [testing.md](testing.md#live-tests).
   behaviour without sing-box 1.14's WFP port-53 block (which would also block
   LAN resolvers on excluded routes).
 - Use TCP DNS (DoT/DoH), anchored by an IP-addressed server, with `ipv4_only`.
-  The minimal block, and a profile that needed a built-in IP anchor, use the
-  same probed pair as macOS and Linux. Each server sets `tls.server_name` to
-  the certificate name. Local DNS loops through the adapter; UDP DNS can be
-  captured by its own TUN; fake-ip addresses are unroutable. Reject UDP 443
-  with ICMP so browsers fall back to TCP instead of waiting on QUIC: a silent
-  black hole (`outbound: block` / `method: drop`) leaves Chrome and Edge parked
-  on HTTP/3 until the QUIC timer expires, and some subresources never fall
-  back, while ICMP fails the h3 probe immediately.
+  This is the **TUN** shape only. The minimal block, and a profile that needed a
+  built-in IP anchor, use the same probed pair as macOS and Linux. Each server
+  sets `tls.server_name` to the certificate name. Local DNS loops through the
+  adapter; UDP DNS can be captured by its own TUN; fake-ip addresses are
+  unroutable. Reject UDP 443 with ICMP so browsers fall back to TCP instead of
+  waiting on QUIC: a silent black hole (`outbound: block` / `method: drop`)
+  leaves Chrome and Edge parked on HTTP/3 until the QUIC timer expires, and some
+  subresources never fall back, while ICMP fails the h3 probe immediately.
+- System-proxy mode keeps the OS resolver (`local` DNS server). There is no TUN
+  peer to loop through and no captured UDP, so pinning the public DoT pair there
+  only breaks DNS: a network that filters port 853 leaves every node server name
+  unresolved while the app still starts cleanly. The config builder repairs a
+  cached profile that an older build persisted in the TUN shape (no `local`,
+  every upstream on 853) by restoring the `local` server, `final`, and the
+  `domain_resolver` / rule references that pointed at the DoT anchor.
 - IPv6 stays disabled for Windows TUN even when Settings → IPv6 is on: the
   pinned core's IPv6 DNS path is broken (#4178) and the hijack rule is
   IPv4-only. The IPv6 switches still apply to system-proxy mode; macOS, Linux,

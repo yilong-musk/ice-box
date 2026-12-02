@@ -57,8 +57,12 @@ pub fn parse_dns_on(doc: &Value, windows: bool) -> (Option<Value>, Vec<UiMessage
         return (None, warnings);
     }
 
-    // Windows: UDP upstreams are captured by the core's own TUN; rewrite them
-    // to DoT on the same host so every server is TCP-capable.
+    // Windows TUN: UDP upstreams are captured by the core's own TUN; rewrite
+    // them to DoT on the same host so every server is TCP-capable.
+    //
+    // The shape is persisted with the parsed profile, so it is emitted for
+    // every Windows parse. The config builder repairs it for a system-proxy
+    // build, which has no TUN peer and must keep the OS resolver reachable.
     if windows {
         for server in &mut servers {
             if server.get("type").and_then(|v| v.as_str()) == Some("udp") {
@@ -70,8 +74,8 @@ pub fn parse_dns_on(doc: &Value, windows: bool) -> (Option<Value>, Vec<UiMessage
         }
     }
 
-    // Windows needs an IP-hosted TCP anchor: a domain-hosted server would need
-    // a `domain_resolver` for itself, and a chain ending in itself is a
+    // Windows TUN needs an IP-hosted TCP anchor: a domain-hosted server would
+    // need a `domain_resolver` for itself, and a chain ending in itself is a
     // circular dependency that aborts the DNS service (`FATAL ... circular
     // server dependency`). Use the last IP-hosted server, else a builtin DoT
     // anchor; `final` and every `domain_resolver` point at it.

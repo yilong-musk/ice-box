@@ -5,6 +5,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows system-proxy mode no longer emits the TUN DNS shape. The public
+  DNS-over-TLS pair the TUN path must use was also applied to a system-proxy
+  build, which has no TUN peer: any network that filters port 853 then failed
+  every node server name lookup while the app itself started cleanly. A
+  system-proxy build keeps the OS resolver (`local`), and the config builder
+  repairs cached profiles that an older build persisted in the TUN shape (no
+  `local`, every upstream on 853) by restoring the `local` server, `final`, and
+  the references that pointed at the DoT anchor. The DoT probe now runs only for
+  a Windows TUN build.
+
 ## [0.4.3] - 2026-12-02
 
 ### Fixed

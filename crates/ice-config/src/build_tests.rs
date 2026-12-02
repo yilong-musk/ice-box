@@ -754,14 +754,110 @@ fn dns_block_present() {
     assert_eq!(cfg["dns"]["final"], "local");
     assert_eq!(cfg["dns"]["servers"][0]["type"], "local");
 
+    // Windows system proxy has no TUN peer: it keeps the OS resolver. Pinning
+    // public DoT resolvers here strands node server names on port 853 on any
+    // network that filters DoT.
     let mut windows_input =
         build_input_from_nodes(LocalTemplate::default(), vec![socks("a")], None);
     windows_input.platform = HostPlatform::Windows;
     let win = build_runtime_json(&windows_input).unwrap();
-    assert_eq!(win["dns"]["final"], "dns-remote-0");
-    assert_eq!(win["dns"]["servers"][0]["type"], "tls");
+    assert_eq!(win["dns"]["final"], "local");
+    assert_eq!(win["dns"]["servers"][0]["type"], "local");
     assert_eq!(win["dns"]["strategy"], "prefer_ipv4");
-    assert_eq!(win["route"]["default_domain_resolver"], "dns-remote-0");
+    assert_eq!(win["route"]["default_domain_resolver"], "local");
+}
+
+#[test]
+fn windows_tun_uses_the_dot_block_and_system_proxy_does_not() {
+    let build = |intent: CaptureIntent| {
+        let template = if intent == CaptureIntent::Tun {
+            tun_template()
+        } else {
+            LocalTemplate::default()
+        };
+        let mut input = build_input_from_nodes(template, vec![socks("a")], None);
+        input.platform = HostPlatform::Windows;
+        input.capture_intent = intent;
+        build_runtime_json(&input).expect("windows build")
+    };
+
+    let tun = build(CaptureIntent::Tun);
+    assert_eq!(tun["dns"]["final"], "dns-remote-0");
+    assert!(
+        tun["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["type"] == "tls" && s["server_port"] == 853),
+        "a Windows TUN build dials DoT only: {tun:#?}"
+    );
+    assert_eq!(tun["route"]["default_domain_resolver"], "dns-remote-0");
+
+    let proxy = build(CaptureIntent::Diagnostic);
+    assert_eq!(proxy["dns"]["final"], "local");
+    assert_eq!(proxy["dns"]["servers"][0]["type"], "local");
+    assert_eq!(proxy["route"]["default_domain_resolver"], "local");
+}
+
+#[test]
+fn windows_system_proxy_recovers_a_cached_dot_only_dns_block() {
+    // A profile parsed by an older build kept the TUN shape: no `local`, every
+    // upstream on 853, and rules the parser pointed at the DoT anchor.
+    let mut profile = NormalizedProfile::from_nodes_only(vec![socks("a")]);
+    profile.dns = Some(json!({
+        "servers": [
+            { "type": "tls", "tag": "dns-remote-0", "server": "1.1.1.1", "server_port": 853,
+              "tls": { "enabled": true, "server_name": "cloudflare-dns.com" } },
+            { "type": "https", "tag": "dns-remote-1", "server": "dns.google", "server_port": 443,
+              "domain_resolver": "dns-remote-0" },
+        ],
+        "rules": [
+            { "domain_suffix": ["lan"], "server": "dns-remote-0" },
+        ],
+        "final": "dns-remote-0",
+    }));
+
+    let mut input = BuildInput {
+        template: LocalTemplate::default(),
+        profile: Arc::new(profile),
+        selected_tag: None,
+        geoip_rule_set_dir: None,
+        rule_set_cache_dir: None,
+        group_selections: GroupSelections::new(),
+        rule_overrides: RuleOverrides::default(),
+        capture_intent: CaptureIntent::Diagnostic,
+        tun_exclude_package: None,
+        shared_root: None,
+        platform: HostPlatform::Windows,
+    };
+    let cfg = build_runtime_json(&input).unwrap();
+    assert_eq!(cfg["dns"]["final"], "local");
+    let servers = cfg["dns"]["servers"].as_array().unwrap();
+    assert_eq!(servers[0]["type"], "local", "the OS resolver is restored");
+    assert_eq!(
+        servers.iter().find(|s| s["tag"] == "dns-remote-1").unwrap()["domain_resolver"],
+        "local",
+        "a domain-hosted server bootstraps through the OS resolver again"
+    );
+    assert_eq!(
+        cfg["dns"]["rules"][0]["server"], "local",
+        "the auto-generated suffix rule follows `final`"
+    );
+    assert_eq!(cfg["route"]["default_domain_resolver"], "local");
+
+    // The same profile under a TUN capture keeps the DoT shape untouched.
+    input.capture_intent = CaptureIntent::Tun;
+    input.template = tun_template();
+    let tun = build_runtime_json(&input).unwrap();
+    assert_eq!(tun["dns"]["final"], "dns-remote-0");
+    assert!(
+        tun["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["type"] != "local"),
+        "a Windows TUN build must not emit `local`"
+    );
 }
 
 #[test]

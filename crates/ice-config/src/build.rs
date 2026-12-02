@@ -140,7 +140,7 @@ fn build_direct_only_config_with(
         "final": "direct",
         "auto_detect_interface": true,
         "rules": rules,
-        "default_domain_resolver": minimal_default_domain_resolver(platform),
+        "default_domain_resolver": minimal_default_domain_resolver(platform, capture_intent),
     });
 
     let inbounds = capture_inbounds(template, platform, capture_intent, tun_exclude_package)?;
@@ -150,7 +150,7 @@ fn build_direct_only_config_with(
     });
     apply_shared_root(&mut log, &mut experimental, platform, shared_root);
 
-    let mut dns = minimal_dns_block_for(platform, dot);
+    let mut dns = minimal_dns_block_for(platform, capture_intent, dot);
     apply_dns_strategy(&mut dns, &mut route, template, capture_intent, platform);
 
     let config = json!({
@@ -222,30 +222,47 @@ pub fn validate_template(template: &LocalTemplate) -> Result<(), ConfigError> {
 
 /// Minimal DNS block locked for v1 (sing-box 1.13+ local resolver).
 ///
-/// Windows (`docs/tun.md`): the OS-resolver-backed `local` server must not
+/// Windows TUN (`docs/tun.md`): the OS-resolver-backed `local` server must not
 /// be used — its queries dial the TUN peer and re-enter the engine — and UDP
 /// upstreams are captured by the core's own TUN. The minimal block instead
 /// ships two DoT resolvers. The builder applies the user's IPv6 switches
 /// afterwards; Windows TUN forces `ipv4_only` (the pinned core's IPv6 path is
 /// broken, #4178).
+///
+/// Windows without TUN (system proxy) keeps the `local` server: there is no
+/// TUN peer to loop through, and pinning public DoT resolvers there strands the
+/// node server names on port 853 whenever the network filters it.
 pub fn minimal_dns_block(platform: HostPlatform) -> Value {
-    minimal_dns_block_for(platform, SelectedDot::fallback())
+    minimal_dns_block_for(platform, CaptureIntent::Diagnostic, SelectedDot::fallback())
 }
 
-fn minimal_dns_block_for(platform: HostPlatform, dot: SelectedDot) -> Value {
-    if platform.is_windows() {
+fn minimal_dns_block_for(platform: HostPlatform, intent: CaptureIntent, dot: SelectedDot) -> Value {
+    if windows_tun_dns(platform, intent) {
         windows_minimal_dns_block(dot)
     } else {
-        json!({
-            "servers": [
-                {
-                    "type": "local",
-                    "tag": "local"
-                }
-            ],
-            "final": "local"
-        })
+        local_dns_block()
     }
+}
+
+/// Whether this build must emit the Windows DoT DNS shape.
+///
+/// Only a Windows TUN capture needs it: `local` loops through the adapter and
+/// UDP upstreams are captured by the core's own TUN. The system-proxy path has
+/// neither problem, so it keeps the OS resolver.
+pub fn windows_tun_dns(platform: HostPlatform, intent: CaptureIntent) -> bool {
+    platform.is_windows() && intent == CaptureIntent::Tun
+}
+
+fn local_dns_block() -> Value {
+    json!({
+        "servers": [
+            {
+                "type": "local",
+                "tag": "local"
+            }
+        ],
+        "final": "local"
+    })
 }
 
 /// The DNS strategy for this build.
@@ -550,12 +567,59 @@ pub(crate) fn dns_block_is_usable(dns: &Value) -> bool {
 }
 
 /// The route `default_domain_resolver` matching [`minimal_dns_block`]: `local`
-/// everywhere, the DoT `final` tag on Windows.
-fn minimal_default_domain_resolver(platform: HostPlatform) -> String {
-    if platform.is_windows() {
+/// everywhere except a Windows TUN capture, which has no `local` server.
+fn minimal_default_domain_resolver(platform: HostPlatform, intent: CaptureIntent) -> String {
+    if windows_tun_dns(platform, intent) {
         "dns-remote-0".to_string()
     } else {
         "local".to_string()
+    }
+}
+
+/// Make sure a non-TUN Windows build can fall back to the OS resolver.
+///
+/// A cached profile parsed by an older build carries the Windows TUN DoT shape:
+/// no `local` server, every upstream on port 853, and rules that the parser
+/// pointed at the DoT anchor. Without a TUN peer those public resolvers are the
+/// only path, so a network that filters 853 leaves every node server name
+/// unresolved. Prepending `local` and moving `final` back to it restores the OS
+/// path; the block's own servers still answer for rules that name them.
+fn ensure_local_dns_resolver(dns: &mut Value) {
+    if dns_has_local_server(dns) {
+        return;
+    }
+    let previous_final = dns_final_tag(dns);
+    let Some(servers) = dns.get_mut("servers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // A domain-hosted server needs a bootstrap resolver. The TUN parse pointed
+    // it at the DoT anchor, which is exactly the 853-only path being repaired.
+    for server in servers.iter_mut() {
+        if server.get("domain_resolver").and_then(Value::as_str) == previous_final.as_deref() {
+            if let Some(obj) = server.as_object_mut() {
+                obj.insert("domain_resolver".into(), json!("local"));
+            }
+        }
+    }
+    servers.insert(0, json!({ "type": "local", "tag": "local" }));
+    if let Some(obj) = dns.as_object_mut() {
+        obj.insert("final".into(), json!("local"));
+    }
+    // Rules the TUN parse pointed at the DoT `final` are auto-generated
+    // (fake-ip-filter suffixes); move them to the resolver that now owns
+    // `final`. A rule naming any other server is left alone.
+    if let Some(previous_final) = previous_final {
+        if previous_final != "local" {
+            if let Some(rules) = dns.get_mut("rules").and_then(Value::as_array_mut) {
+                for rule in rules.iter_mut() {
+                    if rule.get("server").and_then(Value::as_str) == Some(previous_final.as_str()) {
+                        if let Some(obj) = rule.as_object_mut() {
+                            obj.insert("server".into(), json!("local"));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -779,7 +843,7 @@ pub fn build_runtime_config_with_dot(
         .profile
         .dns
         .clone()
-        .unwrap_or_else(|| minimal_dns_block_for(input.platform, dot));
+        .unwrap_or_else(|| minimal_dns_block_for(input.platform, input.capture_intent, dot));
 
     // Legacy profiles parsed before the `dns.listen` removal may still carry the
     // internal listen key; strip it defensively so cached profiles keep building.
@@ -788,7 +852,15 @@ pub fn build_runtime_config_with_dot(
     }
     ice_config_guard::retain_allowed_dns_servers(&mut dns);
     if !dns_block_is_usable(&dns) {
-        dns = minimal_dns_block_for(input.platform, dot);
+        dns = minimal_dns_block_for(input.platform, input.capture_intent, dot);
+    }
+    // A profile parsed by an older build carries the Windows TUN DoT shape
+    // (every upstream dialed on 853, no `local`). Cached profiles persist that
+    // shape, so a system-proxy build must recover: without a TUN peer the OS
+    // resolver is reachable, and a public DoT-only block strands every node
+    // server name whenever the network filters port 853.
+    if input.platform.is_windows() && !windows_tun_dns(input.platform, input.capture_intent) {
+        ensure_local_dns_resolver(&mut dns);
     }
     // A Windows profile with only domain DNS gets one built-in IP anchor at
     // parse time. Point that anchor at the probed resolvers and drop the marker.
@@ -830,10 +902,11 @@ pub fn build_runtime_config_with_dot(
     }
 
     // sing-box 1.12+: a domain in `address` must resolve through a domain
-    // resolver. macOS uses `local`, which backs the OS resolver; Windows uses
-    // the route default instead, since `local` re-enters the TUN and a
-    // proxy-detoured resolver would loop on its own server name.
-    if input.platform.is_windows() {
+    // resolver. macOS uses `local`, which backs the OS resolver; a Windows TUN
+    // capture uses the route default instead, since `local` re-enters the TUN
+    // and a proxy-detoured resolver would loop on its own server name. A
+    // Windows system-proxy build has no TUN peer, so it stays on `local`.
+    if windows_tun_dns(input.platform, capture_intent) {
         if let Some(resolver) = windows_default_domain_resolver(&dns) {
             route
                 .as_object_mut()

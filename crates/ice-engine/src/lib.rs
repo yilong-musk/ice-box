@@ -372,13 +372,15 @@ proxies:
         );
         // No `final` in the fixture: the first outbound, the panel selector, is kept.
         assert_eq!(value["route"]["final"], "main");
-        // The fixture's legacy DNS servers are dropped. Windows uses the minimal block.
-        assert_eq!(value["dns"]["final"], "dns-remote-0");
+        // The fixture's legacy DNS servers are dropped. This is a system-proxy
+        // build, so Windows keeps the OS resolver instead of the DoT shape.
+        assert_eq!(value["dns"]["final"], "local");
+        assert_eq!(value["route"]["default_domain_resolver"], "local");
         let _ = std::fs::remove_dir_all(&rule_set_dir);
     }
 
     #[test]
-    fn uri_list_windows_pipeline_uses_the_minimal_dns_block() {
+    fn uri_list_windows_system_proxy_pipeline_uses_the_os_resolver() {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let raw = std::fs::read_to_string(
             manifest
@@ -395,11 +397,13 @@ proxies:
         )
         .expect("pipeline");
         let value: serde_json::Value = serde_json::from_str(&json).expect("json");
-        // No subscription DNS: the Windows minimal block is DoT, not `local`.
-        assert_eq!(value["dns"]["final"], "dns-remote-0");
-        assert_eq!(value["route"]["default_domain_resolver"], "dns-remote-0");
+        // No subscription DNS, and no TUN peer: the OS resolver answers instead
+        // of a public DoT pair that a filtered network may strand.
+        assert_eq!(value["dns"]["final"], "local");
+        assert_eq!(value["route"]["default_domain_resolver"], "local");
         let servers = value["dns"]["servers"].as_array().expect("dns servers");
-        assert!(servers.iter().all(|s| s["type"] == "tls"));
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["type"], "local");
         assert!(servers.iter().all(|s| s.get("detour").is_none()));
     }
 
