@@ -17,7 +17,8 @@ the 48 px set (and the 32 px set under `32/`) to
 `apps/desktop/src/assets/switch-logo/`, writes
 `apps/desktop/src-tauri/icons/tray.png` and `tray-square.png`, and refits the
 Android adaptive foregrounds. The other app icons are generated with
-`tauri icon` from a 1024 px nearest-neighbour upscale of `assets/logo.png`.
+`tauri icon` from the macOS grid source `src-tauri/app-icon.png`
+(see [Regenerating](#regenerating)).
 
 ## Core states
 
@@ -132,6 +133,22 @@ pixel. The mark is 44×27, so a 22 pt height would be about 36 pt wide and
 would scale 27 source rows onto 44 device pixels. `icons/tray-square.png` is
 the same crop at 2×, letterboxed onto 88×88 for Windows and Linux, which draw
 the tray icon into a square slot.
+
+The macOS app icon is not the plain logo: macOS 26 and later require the art to
+fill Apple's icon grid, or the system shrinks it and sets it on a grey plate.
+`tools/mac-app-icon.swift` redraws the 48 px logo on that grid (1024 px canvas,
+opaque 824 px rounded square inset 100 px, radius 185.4) into
+`apps/desktop/src-tauri/app-icon.png`, which is the source `tauri icon` turns
+into `icons/`:
+
+```bash
+swift docs/brand/switch-logo/tools/mac-app-icon.swift
+(cd apps/desktop && npx tauri icon src-tauri/app-icon.png)
+```
+
+Rerun both after a logo change. `tauri icon` also writes Android, iOS, and
+Windows Store assets this repo does not keep; delete them, then run
+`export.mjs` again to restore the Android adaptive foregrounds.
 
 To look at an effect on its own, use pixelfx's tools from the checkout, for
 example `node tools/render.mjs brand/switch-logo --opts '{"state":"running"}'

@@ -72,30 +72,6 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
-/// Draw the bundled artwork in the Dock with no system plate behind it.
-#[cfg(target_os = "macos")]
-fn apply_plain_dock_icon() {
-    use objc2::{AllocAnyThread, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSImage};
-    use objc2_foundation::NSData;
-
-    const ICON: &[u8] = include_bytes!("../icons/icon.icns");
-
-    let Some(mtm) = MainThreadMarker::new() else {
-        tracing::warn!("dock icon: skipped, not on the main thread");
-        return;
-    };
-    let data = NSData::with_bytes(ICON);
-    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
-        tracing::warn!("dock icon: skipped, the bundled icns did not decode");
-        return;
-    };
-    let app = NSApplication::sharedApplication(mtm);
-    // SAFETY: always passes `Some`, never `None` (the setter might not allow
-    // `None`), and `mtm` proves the main-thread affinity AppKit requires.
-    unsafe { app.setApplicationIconImage(Some(&image)) };
-}
-
 /// Give the window the system's rounded corners (Apple-style on every desktop).
 pub(crate) fn round_window_corners<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     #[cfg(windows)]
@@ -370,10 +346,6 @@ pub fn run() {
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
-        #[cfg(target_os = "macos")]
-        if matches!(event, RunEvent::Ready) {
-            apply_plain_dock_icon();
-        }
         if let RunEvent::ExitRequested { api, .. } = event {
             tray_panel::hide_panel(app_handle);
             if crate::app_update::update_installing() {
