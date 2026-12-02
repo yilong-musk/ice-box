@@ -62,6 +62,29 @@ path and compares the version it points to.
 it. The bump script writes it; `tauri.conf.json` is the tracked authority for
 the Android version code.
 
+### Windows install identity (frozen)
+
+The NSIS template remembers the install directory under
+`HKCU\Software\<manufacturer>\<productName>`, where `manufacturer` is
+`bundle.publisher` and otherwise the second segment of `identifier`. Changing
+either makes the next installer look under a fresh key, miss the previous
+directory, and install **beside** it: releases stop replacing each other and
+two versions share one `Uninstall\ice-box` key. v0.4.2 did exactly that by
+adding `"publisher": "ice-box"` (0.4.1 fell back to `yilong-musk`).
+
+So `bundle.publisher`, `productName`, and `identifier` are frozen.
+`scripts/check-nsis-install-identity.sh` runs in both gates and fails when they
+move. If a rename is ever unavoidable, ship it with a hook that migrates the
+old key first (see `apps/desktop/src-tauri/nsis/installer-hooks.nsh`, which
+adopts the pre-0.4.2 `Software\yilong-musk\ice-box` and
+`Software\supreulu\ice-box` directories).
+
+`installer-hooks.nsh` must define `NSIS_HOOK_PREINSTALL`,
+`NSIS_HOOK_POSTINSTALL`, and `NSIS_HOOK_PREUNINSTALL`. The older
+`customInstall` / `customUnInstall` names are never expanded by tauri-bundler,
+which is why the TUN task and Run-value cleanup silently did not run until
+0.4.3; the same check rejects them.
+
 `Cargo.lock` is refreshed automatically by `cargo check`.
 `scripts/release-preflight.sh` checks every tracked source above before the
 release builds start. A local `tauri.properties` is only reported (and ignored)
@@ -273,7 +296,7 @@ checks out the commit the preflight validated:
 | `preflight` | ubuntu-latest | tag is on `main`, the required CI checks passed on the commit, the `release` environment's deployment rules allow this run's ref (`scripts/verify-release-environment.sh`), every version source matches, changelog section exists, signing secrets are present, the updater key matches the committed pubkey, the Android keystore/alias/passwords validate, and the version is newer than every published release and existing tag |
 | `tag` | ubuntu-latest | the one gate the build and publish jobs wait on (skipped in `preflight` mode); in manual `release` mode it also creates and pushes the annotated tag on the validated commit |
 | `build-macos` | macos-latest | starts right after the preflight (and tag); `tauri build --config src-tauri/tauri.updater.conf.json` (signing secrets); asserts the binary is arm64, the DMG is `ice-box_<ver>_aarch64.dmg`, and the bundle signature; uploads DMG + `*.app.tar.gz` + `.sig` |
-| `build-windows` | windows-latest | in parallel with macOS; NSIS (`npm run build:win -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.windows.conf.json`); asserts the `ice-box_<ver>_x64-setup.exe` name and payload; uploads EXE + `.exe.sig` |
+| `build-windows` | windows-latest | in parallel with macOS; NSIS (`npm run build:win -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.windows.conf.json`); asserts the `ice-box_<ver>_x64-setup.exe` name and payload, then installs it with `/S /UPDATE` over a fake pre-0.4.2 layout (`scripts/verify-nsis-in-place-update.sh`) so an update that would install beside the previous version fails the build; uploads EXE + `.exe.sig` |
 | `build-linux` | ubuntu-22.04 (x64), ubuntu-22.04-arm (arm64) | in parallel; `.deb` + `.AppImage` (`APPIMAGE_EXTRACT_AND_RUN=1 npm run build:linux -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.linux.conf.json`, with `~/.cache/tauri` cached and transient downloads retried); verifies both `.deb` and extracted `.AppImage` payload paths (`usr/bin/ice-box`, `usr/lib/ice-box/sing-box`, `usr/lib/ice-box/ice-helper`, plus `AppRun`), glibc ceiling (`<= 2.35`), and canonical artifact names via `scripts/verify-linux-bundles.sh`; uploads `.deb` + `.AppImage` + `.AppImage.sig` |
 | `build-android` | ubuntu-latest | in parallel; signed `arm64-v8a` APK (`scripts/build-android-apk.sh release arm64`) → `scripts/verify-android-apk.sh --release --version <ver>` → upload `ice-box_<ver>_android_arm64.apk` |
 | `publish` | ubuntu-latest | `needs` all four build jobs; detects the release state before downloading artifacts (a published rerun is verification-only); builds the short release body; cryptographically verifies the updater signatures with minisign against the committed pubkey and release version (`--strict --version`); writes `SHA256SUMS`; creates a **draft** release, uploads, compares the draft asset list, then publishes (pre-release when the tag has a suffix) and runs `scripts/verify-release-assets.sh` |

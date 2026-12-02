@@ -91,6 +91,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
   echo "== NSIS language fixtures =="
   bash "$ROOT/scripts/test-check-nsis-languages.sh"
 
+  echo "== NSIS install identity fixtures =="
+  bash "$ROOT/scripts/test-check-nsis-install-identity.sh"
+
   echo "== changelog release fixtures =="
   bash "$ROOT/scripts/test-changelog-release.sh"
 

@@ -97,7 +97,7 @@ expect_fail "mixed-identifiers" "$TMP/mixed" "mixes LANG_* identifiers"
 
 echo "== installer hooks are skipped =="
 write_repo "$TMP/hooks" '"English"' LANG_ENGLISH
-printf '!macro customInstall\n!macroend\n' \
+printf '!macro NSIS_HOOK_PREINSTALL\n!macroend\n' \
   >"$TMP/hooks/apps/desktop/src-tauri/nsis/installer-hooks.nsh"
 expect_ok "hooks-skipped" "$TMP/hooks"
 

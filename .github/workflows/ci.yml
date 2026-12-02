@@ -333,6 +333,13 @@ jobs:
             }
           done
 
+      - name: Verify the installer replaces an existing install in place
+        run: |
+          shopt -s nullglob
+          exe=(target/release/bundle/nsis/*.exe)
+          test "${#exe[@]}" -ge 1
+          bash scripts/verify-nsis-in-place-update.sh "${exe[0]}"
+
       - name: Package and verify CLI archive (Windows x64)
         run: bash scripts/package-cli.sh --platform win
 
