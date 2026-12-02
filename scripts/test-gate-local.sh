@@ -76,6 +76,7 @@ for rel in (
     "scripts/check-toolchain-pins.sh",
     "scripts/check-doc-versions.sh",
     "scripts/check-nsis-languages.sh",
+    "scripts/check-nsis-install-identity.sh",
 ):
     target = dst / rel
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +122,7 @@ echo "== docs-only change =="
 git -C "$REPO" checkout -q -b feat/test main
 printf 'doc edit\n' >>"$REPO/README.md"
 out="$(run_dry)"
-assert_contains "docs-only" "$out" "fmt, toolchain pins, doc versions only"
+assert_contains "docs-only" "$out" "fmt, toolchain pins, doc versions, NSIS identity only"
 reset_worktree
 
 echo "== rust crate scoping: leaf crate (ice-elevate -> ice-runtime -> ice-cli) =="

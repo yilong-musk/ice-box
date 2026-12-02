@@ -303,6 +303,89 @@ fn build_updater(
         .map_err(|err| map_updater_err(ERR_UPDATE_CHECK_FAILED, err))
 }
 
+/// Record the running install directory in the key the NSIS template reads
+/// before choosing its default.
+///
+/// The installer cannot see where the app it replaces actually lives: it reads
+/// `HKCU\Software\<manufacturer>\<productName>`, which only matches when the
+/// release's identity matches the installed one (0.4.2 moved it). Writing the
+/// running directory first makes the update land on the copy that launched it,
+/// whatever the publisher or product name says. Best effort: a failure only
+/// restores the old "install beside it" behaviour.
+#[cfg(windows)]
+fn record_install_dir() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    /// Install directory key the NSIS template reads (`manufacturer` =
+    /// `bundle.publisher`); see `nsis/installer-hooks.nsh`.
+    const KEY: &str = r"Software\ice-box\ice-box";
+
+    /// NUL-terminated UTF-16, the encoding every `W` registry API expects.
+    fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+        value.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let subkey = wide(std::ffi::OsStr::new(KEY));
+    // An empty name writes the key's default value.
+    let name = [0u16];
+    let data = wide(dir.as_os_str());
+
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated, `key` is one writable handle slot,
+    // and the optional class, security, and disposition pointers are null.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        tracing::warn!(
+            error = status,
+            "updater: cannot open the install directory key"
+        );
+        return;
+    }
+    // SAFETY: `key` is open, `name` is NUL-terminated, and `data` outlives
+    // the call.
+    let status = unsafe {
+        RegSetValueExW(
+            key,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            data.as_ptr().cast::<u8>(),
+            (data.len() * std::mem::size_of::<u16>()) as u32,
+        )
+    };
+    // SAFETY: `key` came from `RegCreateKeyExW` and is closed exactly once.
+    unsafe { RegCloseKey(key) };
+    if status != ERROR_SUCCESS {
+        tracing::warn!(
+            error = status,
+            "updater: cannot record the install directory"
+        );
+    }
+}
+
 fn stop_for_update(app: &AppHandle) -> Result<(), AppError> {
     let Some(state) = app.try_state::<AppState>() else {
         return Ok(());
@@ -507,6 +590,8 @@ pub async fn install_app_update(app: AppHandle) -> Result<(), AppError> {
     let workers = app.state::<AppState>().workers.clone();
     let _pause = workers.pause();
     UPDATE_INSTALLING.store(true, Ordering::SeqCst);
+    #[cfg(windows)]
+    record_install_dir();
     if let Err(err) = stop_for_update(&app) {
         UPDATE_INSTALLING.store(false, Ordering::SeqCst);
         return Err(err);

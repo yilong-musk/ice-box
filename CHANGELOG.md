@@ -5,6 +5,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows in-app updates now replace the running installation instead of
+  installing beside it. v0.4.2 added `bundle.publisher`, which moved the
+  `HKCU\Software\<manufacturer>\<productName>` key the NSIS template reads the
+  previous install directory from, so it fell back to `%LOCALAPPDATA%` and left
+  the 0.4.1 copy in place; the Start Menu shortcut kept launching the old
+  version. The installer hooks now adopt the pre-0.4.2 directories, repoint an
+  existing shortcut, and drop the superseded copy's uninstaller (which would
+  otherwise delete this installation's shared uninstall entry). The updater
+  records the running directory before launching the installer.
+- The installer hooks define the `NSIS_HOOK_*` macros tauri-bundler expands.
+  The `customInstall` / `customUnInstall` names they used were never inserted,
+  so the uninstall cleanup (scheduled task, login item, ProgramData tree) had
+  never run.
+- `scripts/check-nsis-install-identity.sh` freezes the installer identity in
+  both gates, and `scripts/verify-nsis-in-place-update.sh` replays a pre-0.4.2
+  upgrade in the Windows release build.
+
 ## [0.4.2] - 2026-12-01
 
 ### Highlights

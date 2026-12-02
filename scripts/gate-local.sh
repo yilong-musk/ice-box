@@ -464,7 +464,7 @@ if [[ "$run_any_frontend" == 1 ]]; then
 fi
 [[ "$run_fixtures" == 1 ]] && scope+=(fixtures)
 
-scope_label="${scope[*]:-fmt, toolchain pins, doc versions only}"
+scope_label="${scope[*]:-fmt, toolchain pins, doc versions, NSIS identity only}"
 [[ "$full" == 1 ]] && scope_label+=" (full)"
 echo "gate-local: diff = $diff_label"
 echo "gate-local: scope = $scope_label"
@@ -790,6 +790,7 @@ run_fixtures_bucket() {
     scripts/test-check-toolchain-pins.sh \
     scripts/test-check-doc-versions.sh \
     scripts/test-check-nsis-languages.sh \
+    scripts/test-check-nsis-install-identity.sh \
     scripts/test-changelog-release.sh \
     scripts/test-release-notes.sh \
     scripts/test-verify-ci-status.sh \
@@ -822,6 +823,7 @@ batch_add "cargo fmt --check" cargo fmt --check
 batch_add "rust toolchain pins" bash "$ROOT/scripts/check-toolchain-pins.sh"
 batch_add "documentation versions" bash "$ROOT/scripts/check-doc-versions.sh"
 batch_add "NSIS languages" bash "$ROOT/scripts/check-nsis-languages.sh"
+batch_add "NSIS install identity" bash "$ROOT/scripts/check-nsis-install-identity.sh"
 batch_wait
 
 # Phase 1: independent buckets run in parallel.
