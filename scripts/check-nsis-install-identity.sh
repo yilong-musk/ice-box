@@ -71,4 +71,4 @@ for dead in customInstall customUnInstall; do
   fi
 done
 
-echo "check-nsis-install-identity: OK (Software\\$manufacturer\\$product)"
+printf 'check-nsis-install-identity: OK (Software\\%s\\%s)\n' "$manufacturer" "$product"
