@@ -128,14 +128,37 @@ had_second=0
 [[ -d "$second_unix" ]] && had_second=1
 
 echo "== install over a pre-0.4.2 layout =="
-# `/P` is the passive mode the in-app updater uses. `MSYS2_ARG_CONV_EXCL` keeps
-# Git Bash from rewriting it into a path. The installer is invoked through its
-# path because Git Bash does not search `.` for a bare command name.
+# `/S` is silent: the runner has no desktop, so passive `/P` would open a
+# progress window and wait for an interaction that never comes. `/ARGS` is what
+# the updater forwards, so it is exercised too. `MSYS2_ARG_CONV_EXCL` keeps Git
+# Bash from rewriting the flags into paths, and the installer is invoked through
+# its path because Git Bash does not search `.`.
 case "$INSTALLER" in
 */* | [A-Za-z]:*) INSTALLER_PATH="$INSTALLER" ;;
 *) INSTALLER_PATH="./$INSTALLER" ;;
 esac
-MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$INSTALLER_PATH" /P
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$INSTALLER_PATH" /S &
+installer_pid=$!
+
+# A hung installer must fail the check, not stall the job. `timeout(1)` is not in
+# Git Bash, so poll and kill.
+deadline=$((SECONDS + 300))
+while kill -0 "$installer_pid" 2>/dev/null; do
+  if ((SECONDS >= deadline)); then
+    echo "verify-nsis-in-place-update: installer did not exit within 300s" >&2
+    kill -9 "$installer_pid" 2>/dev/null || true
+    exit 1
+  fi
+  sleep 2
+done
+wait "$installer_pid" || true
+
+# The installer may hand off to a helper before the files are visible; give it
+# a bounded moment instead of racing it.
+for _ in $(seq 1 60); do
+  [[ -s "$OLD/ice-box.exe" ]] && [[ -f "$OLD/uninstall.exe" ]] && break
+  sleep 1
+done
 
 if grep -qx 'stale-placeholder' "$OLD/ice-box.exe" 2>/dev/null; then
   echo "verify-nsis-in-place-update: $OLD still holds the placeholder binary" >&2
