@@ -199,8 +199,11 @@ by the manual acceptance script in [testing.md](testing.md#live-tests).
   only breaks DNS: a network that filters port 853 leaves every node server name
   unresolved while the app still starts cleanly. The config builder repairs a
   cached profile that an older build persisted in the TUN shape (no `local`,
-  every upstream on 853) by restoring the `local` server, `final`, and the
-  `domain_resolver` / rule references that pointed at the DoT anchor.
+  `final` on a marked or 853 DoT anchor) by restoring the `local` server,
+  `final`, and the `domain_resolver` / rule references that pointed at the DoT
+  anchor. A provider resolver on another port keeps its own `final`, and the
+  built-in IP anchor is removed rather than rewritten, so no DoT endpoint
+  survives outside TUN.
 - IPv6 stays disabled for Windows TUN even when Settings → IPv6 is on: the
   pinned core's IPv6 DNS path is broken (#4178) and the hijack rule is
   IPv4-only. The IPv6 switches still apply to system-proxy mode; macOS, Linux,
