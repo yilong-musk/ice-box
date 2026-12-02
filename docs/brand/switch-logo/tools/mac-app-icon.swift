@@ -24,9 +24,11 @@ private let canvas = 1024.0
 private let inset = 100.0
 private let plate = 824.0
 private let cornerRadius = 185.4
-// The artwork fills 70% of the canvas, the share the system-normalized icons
-// of the built-in apps hold.
-private let artFill = 0.62
+// Share of the plate's inner box the art may fill. The pixel grid snaps to an
+// even factor, so the drawn art lands at or just under this.
+private let artFill = 0.90
+// Keep the art this far inside the plate's edge so the corners stay clear.
+private let platePadding = 12.0
 
 private let repo = URL(fileURLWithPath: CommandLine.arguments[0])
     .deletingLastPathComponent()
@@ -61,10 +63,15 @@ for y in 0..<logoH {
 if x1 < 0 { fail("the logo has no opaque pixels") }
 
 let artW = x1 - x0 + 1
+let artH = y1 - y0 + 1
 // Whole number: the sprite is pixel art, so every source pixel stays a square
 // block. Even, because the sprite's vertical center sits on a half pixel of its
-// canvas and only an even factor keeps that offset whole.
-var factor = max(2, Int((artFill * canvas / Double(artW)).rounded()))
+// canvas and only an even factor keeps that offset whole. The factor is capped
+// by both the requested fill and the plate's inner box, so the art never runs
+// into the plate edge.
+let room = plate - 2 * platePadding
+let fit = min(artFill * room / Double(artW), room / Double(artH))
+var factor = max(2, Int(fit.rounded(.down)))
 factor -= factor % 2
 
 guard let rep = NSBitmapImageRep(
