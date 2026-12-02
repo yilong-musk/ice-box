@@ -23,7 +23,13 @@
 ; hook adopted another one; emptied by the postinstall hook.
 Var IceBoxDefaultDir
 
+; Main executable name. This file is included before the template defines
+; `MAINBINARYNAME`, so functions compiled here cannot use it; the macros below
+; expand after the definition and copy it here.
+Var IceBoxMainBinary
+
 !macro NSIS_HOOK_PREINSTALL
+  StrCpy $IceBoxMainBinary "${MAINBINARYNAME}.exe"
   ; Any unattended install is a replacement: `/P` is what the in-app updater
   ; passes, `/S` is a scripted install, `/UPDATE` is the template's own flag.
   ; A GUI install keeps the directory the user picked on the directory page.
@@ -41,6 +47,7 @@ Var IceBoxDefaultDir
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  StrCpy $IceBoxMainBinary "${MAINBINARYNAME}.exe"
   ; `/UPDATE` skips shortcut creation, so a shortcut left over from an older
   ; layout keeps launching the old copy.
   Push "$SMPROGRAMS\${PRODUCTNAME}.lnk"
@@ -69,13 +76,13 @@ Function IceBoxAdoptPreviousInstallDir
 
   ReadRegStr $R0 HKCU "Software\yilong-musk\ice-box" ""
   ${If} $R0 != ""
-  ${AndIf} ${FileExists} "$R0\${MAINBINARYNAME}.exe"
+  ${AndIf} ${FileExists} "$R0\$IceBoxMainBinary"
     Goto icebox_adopt
   ${EndIf}
 
   ReadRegStr $R0 HKCU "Software\supreulu\ice-box" ""
   ${If} $R0 != ""
-  ${AndIf} ${FileExists} "$R0\${MAINBINARYNAME}.exe"
+  ${AndIf} ${FileExists} "$R0\$IceBoxMainBinary"
     Goto icebox_adopt
   ${EndIf}
 
@@ -98,7 +105,7 @@ Function IceBoxRepairShortcut
   Push $1
   Push $2
   Push $3
-  StrCpy $R1 "$INSTDIR\${MAINBINARYNAME}.exe"
+  StrCpy $R1 "$INSTDIR\$IceBoxMainBinary"
   ${If} ${FileExists} "$R0"
     !insertmacro IsShortcutTarget "$R0" "$R1"
     Pop $R2
