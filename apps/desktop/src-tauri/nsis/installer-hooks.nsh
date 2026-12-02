@@ -24,8 +24,12 @@
 Var IceBoxDefaultDir
 
 !macro NSIS_HOOK_PREINSTALL
-  ; Passive `/UPDATE` only: a manual install keeps the directory the user picked.
-  ${If} $UpdateMode = 1
+  ; Any unattended install is a replacement: `/P` is what the in-app updater
+  ; passes, `/S` is a scripted install, `/UPDATE` is the template's own flag.
+  ; A GUI install keeps the directory the user picked on the directory page.
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
   ${AndIfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
     ; The template ran `SetOutPath $INSTDIR` before this hook, which created the
     ; default directory; remember it so the postinstall hook can drop it.

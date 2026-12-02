@@ -128,14 +128,14 @@ had_second=0
 [[ -d "$second_unix" ]] && had_second=1
 
 echo "== install over a pre-0.4.2 layout =="
-# `/S` silent and `/UPDATE` are the modes the in-app updater uses. MSYS would
-# otherwise rewrite both flags into paths. Git Bash does not search `.` for a
-# bare command name, so the installer is always invoked through its path.
+# `/P` is the passive mode the in-app updater uses. `MSYS2_ARG_CONV_EXCL` keeps
+# Git Bash from rewriting it into a path. The installer is invoked through its
+# path because Git Bash does not search `.` for a bare command name.
 case "$INSTALLER" in
 */* | [A-Za-z]:*) INSTALLER_PATH="$INSTALLER" ;;
 *) INSTALLER_PATH="./$INSTALLER" ;;
 esac
-MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$INSTALLER_PATH" /S /UPDATE
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$INSTALLER_PATH" /P
 
 if grep -qx 'stale-placeholder' "$OLD/ice-box.exe" 2>/dev/null; then
   echo "verify-nsis-in-place-update: $OLD still holds the placeholder binary" >&2
