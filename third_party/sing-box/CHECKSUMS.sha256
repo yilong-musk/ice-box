@@ -1,7 +1,7 @@
 # SHA-256 digests for scripts/fetch-singbox.sh (sing-box release assets).
-# Computed from the GitHub release v1.14.4 assets.
-0d8c7f5ed5d587b0f1a5e9772a708ec3bfa4ac4c9329604b01d8d9c2ba406838  sing-box-1.14.4-darwin-arm64.tar.gz
-eae86b9b033bba50b7c44ab719e4bfac0aca05efd28483390ed3aa510f32db25  sing-box-1.14.4-darwin-amd64.tar.gz
-99185d75d314a07dbba4a130c8ad986cbeb629a07927975636b341ca61f991df  sing-box-1.14.4-windows-amd64.zip
-699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968  sing-box-1.14.4-linux-amd64.tar.gz
-436441f76ee2f7fe21b5b2d426d3cb261a480455a704865789ad533e4273ec26  sing-box-1.14.4-linux-arm64.tar.gz
+# Computed from the GitHub release v1.14.7 assets.
+51856cf9ee9fcf7878bb0aadf6ac8579474a0bbf22621aa6ad5214012ddd436b  sing-box-1.14.7-darwin-arm64.tar.gz
+f43d03b64526300b6fd2137f9981302b82d62cc2b37a60ff242c458249e833d9  sing-box-1.14.7-darwin-amd64.tar.gz
+61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924  sing-box-1.14.7-windows-amd64.zip
+f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a  sing-box-1.14.7-linux-amd64.tar.gz
+281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a  sing-box-1.14.7-linux-arm64.tar.gz

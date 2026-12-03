@@ -17,8 +17,8 @@ badge() {
   printf '[![Core](https://img.shields.io/badge/sing--box-%s-6f42c1)](https://example.invalid)\n' "$1"
 }
 
-# write_repo <pinned> <readme> <readme.zh-CN> <tun>: a fixture repo whose
-# three documents name the given versions.
+# write_repo <pinned> <readme> <readme.zh-CN> <tun> [notice]: a fixture repo
+# whose documents name the given versions. The NOTICE tag defaults to the pin.
 write_repo() {
   rm -rf "$TMP/repo"
   mkdir -p "$TMP/repo/third_party/sing-box" "$TMP/repo/docs"
@@ -26,6 +26,7 @@ write_repo() {
   badge "$2" >"$TMP/repo/README.md"
   badge "$3" >"$TMP/repo/README.zh-CN.md"
   printf 'The desktop TUN path, with the bundled\nsing-box **%s**.\n' "$4" >"$TMP/repo/docs/tun.md"
+  printf 'https://github.com/SagerNet/sing-box/releases/tag/v%s\n' "${5:-$1}" >"$TMP/repo/NOTICE"
 }
 
 expect_ok() {
@@ -76,6 +77,17 @@ expect_fail missing-badge "README.md: no sing-box badge found"
 write_repo 1.15.0 1.15.0 1.15.0 1.15.0
 rm "$TMP/repo/docs/tun.md"
 expect_fail missing-file "docs/tun.md: file is missing"
+
+write_repo 1.15.0 1.15.0 1.15.0 1.15.0 1.14.4
+expect_fail stale-notice "NOTICE: sing-box source tag says 1.14.4, pinned core is 1.15.0"
+
+write_repo 1.15.0 1.15.0 1.15.0 1.15.0
+printf 'https://github.com/SagerNet/sing-box/releases/tag/v1.14.4\n' >>"$TMP/repo/NOTICE"
+expect_fail second-notice "NOTICE: sing-box source tag says 1.14.4, pinned core is 1.15.0"
+
+write_repo 1.15.0 1.15.0 1.15.0 1.15.0
+rm "$TMP/repo/NOTICE"
+expect_fail missing-notice "NOTICE: file is missing"
 
 write_repo "" 1.15.0 1.15.0 1.15.0
 expect_fail empty-version "third_party/sing-box/VERSION is empty"
