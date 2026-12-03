@@ -128,9 +128,25 @@ if ! bash scripts/release-notes.sh --require-highlights "$TAG" >/dev/null 2>&1; 
 fi
 
 echo "== release preflight (local) =="
-# Without --latest-tag/--existing-tag: the newer-than checks need the release
-# list and run in the workflow; this catches version mistakes.
-bash scripts/release-preflight.sh "$TAG"
+# Check ordering against every local tag and published release before the
+# expensive gate. The workflow repeats the check with paginated data.
+PREFLIGHT_ARGS=()
+while IFS= read -r existing; do
+  [[ -n "$existing" ]] || continue
+  release_version "$existing" >/dev/null 2>&1 || continue
+  PREFLIGHT_ARGS+=(--existing-tag "$existing")
+done < <(git tag -l 'v*')
+if ! latest_releases="$(gh release list --limit 100 --json tagName,isDraft \
+  --jq '.[] | select(.isDraft == false) | .tagName' 2>/dev/null)"; then
+  echo "release: warning: cannot read published releases; the workflow preflight will check ordering" >&2
+  latest_releases=""
+fi
+while IFS= read -r latest; do
+  [[ -n "$latest" ]] || continue
+  release_version "$latest" >/dev/null 2>&1 || continue
+  PREFLIGHT_ARGS+=(--latest-tag "$latest")
+done <<<"$latest_releases"
+bash scripts/release-preflight.sh "$TAG" ${PREFLIGHT_ARGS[@]+"${PREFLIGHT_ARGS[@]}"}
 
 echo "== full local gate =="
 bash scripts/gate-local.sh --full
