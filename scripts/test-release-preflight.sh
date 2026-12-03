@@ -65,10 +65,12 @@ if ! "$SCRIPT" "$TAG" --help >/dev/null 2>&1; then
 fi
 
 echo "== current version =="
-expect_ok "current-tag" "$TAG"
-expect_ok "older-latest" "$TAG" --latest-tag v0.0.1
-expect_ok "options-before-tag" --latest-tag v0.0.1 "$TAG"
-expect_ok "multiple-older-latest" "$TAG" --latest-tag v0.0.1 --latest-tag v0.0.2
+# The repository may legitimately carry pending Unreleased entries while this
+# fixture runs, so the success cases opt out of the new-tag guard.
+expect_ok "current-tag" "$TAG" --allow-unreleased
+expect_ok "older-latest" "$TAG" --latest-tag v0.0.1 --allow-unreleased
+expect_ok "options-before-tag" --latest-tag v0.0.1 "$TAG" --allow-unreleased
+expect_ok "multiple-older-latest" "$TAG" --latest-tag v0.0.1 --latest-tag v0.0.2 --allow-unreleased
 expect_ok "existing-release" "$TAG" --latest-tag "$TAG" --allow-existing
 
 echo "== android versionCode reuse =="
@@ -82,15 +84,15 @@ else
 fi
 if [[ "$SAME_CORE_LATEST" != "$TAG" ]]; then
   expect_ok_with_note "same-core-release" "cannot upgrade in place" \
-    "$TAG" --latest-tag "$SAME_CORE_LATEST"
+    "$TAG" --latest-tag "$SAME_CORE_LATEST" --allow-unreleased
   expect_ok_with_note "same-core-tag" "cannot upgrade in place" \
-    "$TAG" --existing-tag "$SAME_CORE_LATEST"
+    "$TAG" --existing-tag "$SAME_CORE_LATEST" --allow-unreleased
   expect_fail "same-core-strict" "--fail-on-same-core" \
     "$TAG" --latest-tag "$SAME_CORE_LATEST" --fail-on-same-core
 fi
 
 echo "== existing tags =="
-expect_ok "older-existing-tag" "$TAG" --existing-tag v0.0.1
+expect_ok "older-existing-tag" "$TAG" --existing-tag v0.0.1 --allow-unreleased
 expect_fail "newer-existing-tag" "must be newer than the existing tag" \
   "$TAG" --existing-tag v9.9.9
 
@@ -147,6 +149,56 @@ fi
 if ! grep -q "ignoring stale generated tauri.properties" <<<"$err"; then
   fail "stale-generated-file: warning missing: $err"
 fi
+
+echo "== unreleased changelog entries =="
+cat >"$FIXTURE/CHANGELOG.md" <<EOF
+# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- pending fix
+
+## [$VERSION] - 2026-01-01
+
+### Changed
+
+- fixture
+EOF
+if err="$("$FIXTURE/scripts/release-preflight.sh" "$TAG" 2>&1)"; then
+  fail "unreleased-entries: expected failure"
+fi
+grep -Fq "still has entries under [Unreleased]" <<<"$err" ||
+  fail "unreleased-entries: unexpected error: $err"
+if ! err="$("$FIXTURE/scripts/release-preflight.sh" "$TAG" --allow-unreleased 2>&1)"; then
+  fail "unreleased-allowed: expected success: $err"
+fi
+if ! err="$("$FIXTURE/scripts/release-preflight.sh" "$TAG" --allow-existing 2>&1)"; then
+  fail "unreleased-existing: expected success: $err"
+fi
+
+# A tag that already exists pins the release commit, so a rerun must not be
+# blocked by whatever [Unreleased] now says.
+git -C "$FIXTURE" init --quiet
+git -C "$FIXTURE" config user.email fixture@example.com
+git -C "$FIXTURE" config user.name fixture
+git -C "$FIXTURE" add -A
+git -C "$FIXTURE" commit --quiet -m fixture
+git -C "$FIXTURE" tag "$TAG"
+if ! err="$("$FIXTURE/scripts/release-preflight.sh" "$TAG" 2>&1)"; then
+  fail "existing-tag-skips-unreleased: expected success: $err"
+fi
+
+cat >"$FIXTURE/CHANGELOG.md" <<EOF
+# Changelog
+
+## [$VERSION] - 2026-01-01
+
+### Changed
+
+- fixture
+EOF
 
 echo "== tauri.conf.json version paths =="
 # The desktop fixture config above delegates to package.json, the mobile one

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Validate a release tag before the release pipeline spends build time.
 # Usage: scripts/release-preflight.sh <tag> [--latest-tag <tag>] [--existing-tag <tag>]
-#        [--fail-on-same-core] [--allow-existing]
+#        [--fail-on-same-core] [--allow-existing] [--allow-unreleased]
 #
 # Checks:
 #   - the tag is vX.Y.Z with an optional pre-release suffix
@@ -10,6 +10,9 @@
 #   - every version source matches the tag
 #   - CHANGELOG.md has a section for the version (a missing or empty section is
 #     only a note: the changelog never blocks a release)
+#   - a new tag is refused while CHANGELOG.md still has entries under
+#     [Unreleased]; an existing tag is exempt because its commit is already
+#     fixed (--allow-unreleased bypasses the check for a local inspection)
 #   - the version is newer than --latest-tag and --existing-tag unless
 #     --allow-existing is set
 #   - a note when a value shares this version's Android versionCode, which
@@ -28,7 +31,7 @@ source "$ROOT/scripts/version-lib.sh"
 usage() {
   cat >&2 <<'EOF'
 usage: scripts/release-preflight.sh <tag> [--latest-tag <tag>] [--existing-tag <tag>]
-       [--fail-on-same-core] [--allow-existing]
+       [--fail-on-same-core] [--allow-existing] [--allow-unreleased]
 
   <tag>               release tag, e.g. v0.2.7 or v0.3.0-rc.1
   --latest-tag        a published release tag; may be repeated. The new tag
@@ -38,6 +41,8 @@ usage: scripts/release-preflight.sh <tag> [--latest-tag <tag>] [--existing-tag <
   --fail-on-same-core turn the same-Android-versionCode note into an error
   --allow-existing    skip the "newer than latest" checks (verification-only
                       rerun of an already published release)
+  --allow-unreleased  allow a new tag while [Unreleased] still has entries;
+                      use only when those entries are intentionally included
 EOF
 }
 
@@ -45,6 +50,7 @@ TAG=""
 LATEST_TAGS=()
 EXISTING_TAGS=()
 ALLOW_EXISTING=0
+ALLOW_UNRELEASED=0
 FAIL_SAME_CORE=0
 while (($# > 0)); do
   case "$1" in
@@ -72,6 +78,10 @@ while (($# > 0)); do
     ;;
   --allow-existing)
     ALLOW_EXISTING=1
+    shift
+    ;;
+  --allow-unreleased)
+    ALLOW_UNRELEASED=1
     shift
     ;;
   -h | --help)
@@ -331,6 +341,29 @@ for kind, tags in (("release", latest_tags), ("tag", existing_tags)):
             )
             sys.exit(1)
 PY
+fi
+
+# A new tag on a moved main would ship whatever landed after the version bump
+# under the old version number, while those changes stay under [Unreleased].
+# An existing tag is exempt: its commit is already fixed and a rerun must not
+# be blocked by a changelog state that predates the tag.
+if [[ "$ALLOW_EXISTING" -eq 0 && "$ALLOW_UNRELEASED" -eq 0 ]] &&
+  ! git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null 2>&1 &&
+  [[ -f "$ROOT/CHANGELOG.md" ]]; then
+  UNRELEASED="$(
+    awk '
+      /^## \[Unreleased\][[:space:]]*$/ { in_section = 1; next }
+      in_section && /^## / { exit }
+      in_section { print }
+    ' "$ROOT/CHANGELOG.md"
+  )"
+  if [[ -n "${UNRELEASED//[[:space:]]/}" ]]; then
+    echo "release-preflight: CHANGELOG.md still has entries under [Unreleased] for $TAG." >&2
+    echo "  main moved after the version bump; roll those entries into [$VERSION]" >&2
+    echo "  or tag the prepared release commit instead of the current HEAD." >&2
+    echo "  Pass --allow-unreleased to include them under $TAG anyway." >&2
+    exit 1
+  fi
 fi
 
 echo "release-preflight: OK ($TAG)"

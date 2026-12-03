@@ -5,6 +5,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Release preflight now refuses a new tag while `CHANGELOG.md` still has
+  `[Unreleased]` entries, so a delayed release cannot silently ship unlisted
+  changes; an existing tag is exempt so recovery reruns still work.
+- `scripts/release.sh` warns when the version section has no non-empty
+  `### Highlights`, because the GitHub release body and updater notes then fall
+  back to `Fixes and improvements`.
+- A failed or cancelled `Release` workflow now opens or updates a GitHub issue
+  with the run, tag/draft state, job results, and recovery steps.
+
 ## [0.4.3] - 2026-12-03
 
 ### Fixed

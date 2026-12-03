@@ -120,6 +120,13 @@ echo "== bump version =="
 # ${a[@]+...} keeps an empty array working under `set -u` on bash < 4.4 (macOS).
 bash scripts/bump-version.sh "$VERSION" ${BUMP_ARGS[@]+"${BUMP_ARGS[@]}"}
 
+echo "== release notes check =="
+if ! bash scripts/release-notes.sh --require-highlights "$TAG" >/dev/null 2>&1; then
+  echo "release: warning: no non-empty '### Highlights' for $TAG in CHANGELOG.md" >&2
+  echo "  The GitHub release body and updater notes will fall back to 'Fixes and improvements'." >&2
+  echo "  Add 2-5 user-visible bullets under '### Highlights' before merging the release PR." >&2
+fi
+
 echo "== release preflight (local) =="
 # Without --latest-tag/--existing-tag: the newer-than checks need the release
 # list and run in the workflow; this catches version mistakes.
