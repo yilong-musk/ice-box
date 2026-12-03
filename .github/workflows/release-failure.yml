@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Release failure notice
+
+# A cancelled Release run cannot reliably start a cleanup job that is still
+# queued inside the same run. workflow_run fires after the run completes,
+# including cancellation, so the notice cannot be lost with the release run.
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  notify:
+    name: Open or update the release failure issue
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      RUN_EVENT: ${{ github.event.workflow_run.event }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+      RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the failure report
+        run: |
+          set -euo pipefail
+
+          mode="$(sed -nE 's/^Release \(([^)]+)\).*/\1/p' <<<"$RUN_TITLE")"
+          [[ -n "$mode" ]] || mode=release
+          tag="$(sed -nE 's/.* (v[0-9][0-9A-Za-z.-]*)$/\1/p' <<<"$RUN_TITLE")"
+
+          if [[ -n "$tag" ]]; then
+            label="$tag"
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+              tag_state=exists
+            else
+              tag_state=missing
+            fi
+            release_state="$(bash scripts/gh-release-state.sh --kind "$tag" 2>/dev/null || echo unknown)"
+          else
+            label="$mode run $RUN_ID"
+            tag_state=n/a
+            release_state=n/a
+          fi
+
+          job_list="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | "- \(.name): \(.conclusion // .status)"' 2>/dev/null || true)"
+          [[ -n "$job_list" ]] || job_list="- could not read the job list"
+
+          case "$release_state" in
+          final | prerelease)
+            guidance="The release is already published. Rerun its verification without republishing; if an asset is wrong, cut a new patch instead of rewriting the release."
+            ;;
+          draft)
+            guidance="A draft release exists. Rerun the failed publish job; it resumes the draft, refreshes the notes, and uploads the assets again."
+            ;;
+          missing)
+            if [[ "$tag_state" == "exists" ]]; then
+              guidance="The tag exists but no release was published. Rerun the Release workflow for $tag; it resumes the tag commit. Do not move the tag: if the commit is wrong, cut a new patch."
+            else
+              guidance="No tag or release exists. Fix the failing step and dispatch the Release workflow again. If preflight rejected a non-empty [Unreleased] section, roll those entries into the version section first."
+            fi
+            ;;
+          n/a)
+            guidance="This was a rehearsal. Check for a leftover rehearsal draft before the next run; the next rehearsal uses a new draft name."
+            ;;
+          *)
+            guidance="Inspect the failing job in the run log before retrying."
+            ;;
+          esac
+
+          cat >"$RUNNER_TEMP/release-failure.md" <<EOF
+          The **Release** workflow did not complete successfully.
+
+          - Run: $RUN_URL
+          - Result: \`$RUN_CONCLUSION\` (attempt $RUN_ATTEMPT)
+          - Trigger: \`$RUN_EVENT\`
+          - Mode: \`$mode\`
+          - Tag: \`${tag:-none}\` (tag state: $tag_state)
+          - Commit: \`$RUN_SHA\`
+          - Release state: $release_state
+
+          ### Jobs
+
+          $job_list
+
+          ### Next steps
+
+          $guidance
+
+          See [release recovery](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release-process.md#release-recovery).
+          EOF
+
+          cat "$RUNNER_TEMP/release-failure.md" >>"$GITHUB_STEP_SUMMARY"
+          echo "TITLE=Release failure: $label" >>"$GITHUB_ENV"
+
+      - name: Open or update the issue
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/release-failure.md"
+          existing="$(gh issue list --state open --limit 200 --json number,title |
+            jq -r --arg title "$TITLE" '.[] | select(.title == $title) | .number' |
+            head -n 1)"
+          if [[ -n "$existing" ]]; then
+            {
+              echo "Another failure occurred on run attempt $RUN_ATTEMPT:"
+              echo
+              cat "$body"
+            } >"$RUNNER_TEMP/comment.md"
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/comment.md"
+            echo "updated issue #$existing"
+          else
+            gh issue create --title "$TITLE" --body-file "$body"
+          fi

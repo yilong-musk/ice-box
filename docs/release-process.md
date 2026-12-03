@@ -200,10 +200,13 @@ version has no section, no `### Highlights` subsection, or an empty one, the
 body falls back to the fixed summary line `Fixes and improvements` (and drops
 the link when there is no section), so a sparse changelog never blocks a
 release. The same text becomes the in-app updater's `notes` in `latest.json`.
-Verify locally before tagging:
+`scripts/release.sh` prints an explicit warning when the new version section has
+no non-empty `### Highlights`, so the fallback is a visible choice instead of a
+silent one. Verify locally before tagging:
 
 ```bash
-bash scripts/release-notes.sh v0.1.2   # highlights + changelog link, when present
+bash scripts/release-notes.sh v0.1.2                   # fall back when sparse
+bash scripts/release-notes.sh --require-highlights v0.1.2  # exit 1 when sparse
 ```
 
 ### 3. Gate and merge to `main`
@@ -274,6 +277,16 @@ not tag, build, or publish. Never move or reuse a tag after it has been
 created; cut a new patch version instead. Deleting a release does not make its
 version reusable.
 
+For a **new** tag, the preflight also refuses to proceed while `CHANGELOG.md`
+still has entries under `[Unreleased]`. That state means `main` moved after the
+version bump; releasing it would ship those changes under the old version while
+the release notes still call them unreleased. Roll the entries into the target
+version section (and update its date) before tagging. An existing tag is exempt
+so a failed or cancelled run can resume its commit even after `main` moved on;
+`--allow-unreleased` is available for a local preflight only. The manual
+`release` mode tags the current `main`, so if the release PR was not tagged
+promptly, run the preflight before merging anything else.
+
 A pre-release uses the same flow with a suffix, for example
 `git tag -a v0.1.2-rc.1 -m "ice-box v0.1.2-rc.1"`. Pre-release tags are
 published as GitHub pre-releases, are excluded from `/releases/latest`, and do
@@ -304,6 +317,14 @@ checks out the commit the preflight validated:
 The `publish` job uses the `release` environment. Configure required reviewers
 on that environment to make publication wait for a human; see
 [Repository settings](#repository-settings-one-time).
+
+A failed or cancelled `Release` run is reported by
+`.github/workflows/release-failure.yml`. It opens, or comments on, an issue
+titled `Release failure: <tag>` with the run URL, the tagged commit, whether
+the tag and a draft/published release exist, the per-job results, and the next
+recovery step. It is a separate `workflow_run` workflow because a cancelled
+release run cannot reliably start a cleanup job that is still queued inside
+itself.
 
 ### Rehearsal
 
@@ -390,6 +411,8 @@ exposing download links that 404.
 | Situation | Action |
 |-----------|--------|
 | Preflight fails on CI status | Wait for CI on `main` to finish, re-run it if it was cancelled or flaky, and start the release again. |
+| Preflight fails with entries under `[Unreleased]` | `main` moved after the version bump. Roll those entries into the target version section (and update its date), or tag the prepared commit instead of the current `main`. The workflow does not expose `--allow-unreleased`; intentional inclusion belongs in the changelog. |
+| A Release run fails or is cancelled | Read the `Release failure: <tag>` issue opened or updated by `.github/workflows/release-failure.yml`. It reports the tag and draft/published state, the failing jobs, and whether to rerun the publish job, resume the tag, or cut a new patch. |
 | Preflight or a build job fails | Fix the cause and re-run the workflow if the tag can stay. A manual `release` run whose tag already exists resumes the tag's commit, even after `main` has moved on, so "Re-run all jobs" or a new `release` dispatch for the same tag both work. If the tag itself is wrong, cut a new patch version; once a release has been published, the version is never reused. |
 | `publish` fails before the release is published | Rerun the failed `publish` job. It finds the draft, refreshes the notes, uploads the assets again (removing stale draft assets), and publishes only after the asset list matches. |
 | `publish` fails after the release is published | Rerun the job; it detects the published release before downloading artifacts, verifies the existing assets, and does not overwrite them. Fix the cause and cut a new patch if the assets themselves are wrong. |
