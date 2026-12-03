@@ -545,6 +545,7 @@ export const ru: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "Недопустимый параметр TUN",
   "error.tun.config_rejected": "Небезопасная конфигурация TUN отклонена",
   "error.tun.helper_stale": "Вспомогательная служба устарела",
+  "error.tun.helper_session_mismatch": "Сессия помощника не совпадает с запущенным ядром",
   "error.tun.helper_install_failed": "Не удалось установить вспомогательную службу",
   "error.tun.helper_install_cancelled": "Установка вспомогательной службы отменена",
   "error.tun.helper_not_ready": "Вспомогательная служба не готова",

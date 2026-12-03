@@ -36,6 +36,7 @@ const ERROR_MESSAGE_KEYS = {
   "tun.invalid_argument": "error.tun.invalid_argument",
   "tun.config_rejected": "error.tun.config_rejected",
   "tun.helper_stale": "error.tun.helper_stale",
+  "tun.helper_session_mismatch": "error.tun.helper_session_mismatch",
   "tun.helper_install_failed": "error.tun.helper_install_failed",
   "tun.helper_install_cancelled": "error.tun.helper_install_cancelled",
   "tun.helper_not_ready": "error.tun.helper_not_ready",

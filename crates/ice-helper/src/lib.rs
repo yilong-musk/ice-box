@@ -27,8 +27,8 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use ice_tun_helper_proto::{
-        validate_config_path, validate_set_dns, HelperCommand, HelperRequest, HelperResponse,
-        MAX_FRAME_BYTES, PROTOCOL_VERSION,
+        is_core_session, validate_config_path, validate_set_dns, HelperCommand, HelperRequest,
+        HelperResponse, CORE_SESSION_FILE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     };
     use ice_types::{ErrorCode, TunError};
 
@@ -373,7 +373,7 @@ mod imp {
             HelperResponse::err(&err)
         } else {
             match dispatch(config, &request.command, runner) {
-                Ok(pid) => HelperResponse::ok(pid),
+                Ok(outcome) => outcome.into_response(),
                 Err(err) => HelperResponse::err(&err),
             }
         };
@@ -398,45 +398,111 @@ mod imp {
                 .lock()
                 .map_err(|_| TunError::new(ErrorCode::TunApplyFailed, "runner lock poisoned"))?;
             match dispatch(config, &request.command, &mut *runner) {
-                Ok(pid) => HelperResponse::ok(pid),
+                Ok(outcome) => outcome.into_response(),
                 Err(err) => HelperResponse::err(&err),
             }
         };
         write_helper_response(&stream, response)
     }
 
+    struct DispatchOutcome {
+        pid: Option<u32>,
+        session: Option<String>,
+    }
+
+    impl DispatchOutcome {
+        fn into_response(self) -> HelperResponse {
+            match (self.pid, self.session) {
+                (Some(pid), Some(session)) => HelperResponse::started(pid, session),
+                (pid, _) => HelperResponse::ok(pid),
+            }
+        }
+    }
+
     fn dispatch(
         config: &ServerConfig,
         command: &HelperCommand,
         runner: &mut dyn CoreRunner,
-    ) -> Result<Option<u32>, TunError> {
+    ) -> Result<DispatchOutcome, TunError> {
         match command {
-            HelperCommand::Status => Ok(runner.running_pid()),
-            HelperCommand::Stop => {
-                runner.stop()?;
-                Ok(None)
+            HelperCommand::Status => Ok(DispatchOutcome {
+                pid: runner.running_pid(),
+                session: None,
+            }),
+            HelperCommand::Stop { session } => {
+                runner.stop(session)?;
+                let _ = std::fs::remove_file(config.data_dir.join(CORE_SESSION_FILE));
+                Ok(DispatchOutcome {
+                    pid: None,
+                    session: None,
+                })
             }
-            HelperCommand::Start { config: path } => {
+            HelperCommand::Start {
+                config: path,
+                session,
+            } => {
+                if !is_core_session(session) {
+                    return Err(TunError::new(
+                        ErrorCode::TunInvalidArgument,
+                        "core session must be 32 lowercase hex characters",
+                    ));
+                }
                 let canonical = validate_config_path(&config.data_dir, path)?;
                 let protected = sanitize_user_config(config, &canonical)?;
-                let pid = runner.start(&config.core_bin, &protected, &config.core_log)?;
+                let pid = runner.start(&config.core_bin, &protected, &config.core_log, session)?;
                 if let Some(uid) = config.allowed_uid {
                     chown_core_log_to_allowed_uid(&config.core_log, uid);
                 }
-                Ok(Some(pid))
+                publish_core_session(config, session);
+                Ok(DispatchOutcome {
+                    pid: Some(pid),
+                    session: Some(session.clone()),
+                })
             }
             HelperCommand::SetDns { service, servers } => {
                 validate_set_dns(service, servers)?;
                 runner.set_dns(service, servers)?;
-                Ok(None)
+                Ok(DispatchOutcome {
+                    pid: None,
+                    session: None,
+                })
             }
             HelperCommand::TruncateCoreLog => {
                 truncate_core_log_file(&config.core_log)?;
                 if let Some(uid) = config.allowed_uid {
                     chown_core_log_to_allowed_uid(&config.core_log, uid);
                 }
-                Ok(None)
+                Ok(DispatchOutcome {
+                    pid: None,
+                    session: None,
+                })
             }
+        }
+    }
+
+    /// Publish the session into the app data dir so a later process can stop
+    /// this core. Failure is logged: the client that just started still holds
+    /// the session, and a missing file only affects the next process.
+    fn publish_core_session(config: &ServerConfig, session: &str) {
+        let path = config.data_dir.join(CORE_SESSION_FILE);
+        let tmp = config.data_dir.join(".helper-core-session.tmp");
+        let write = (|| -> std::io::Result<()> {
+            std::fs::write(&tmp, format!("{session}\n"))?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            std::fs::rename(&tmp, &path)?;
+            Ok(())
+        })();
+        if let Err(err) = write {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to publish the core session"
+            );
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        if let Some(uid) = config.allowed_uid {
+            chown_core_log_to_allowed_uid(&path, uid);
         }
     }
 
@@ -925,9 +991,12 @@ mod imp {
             bin: &std::path::Path,
             config: &std::path::Path,
             log: &std::path::Path,
+            session: &str,
         ) -> Result<u32, TunError>;
-        /// TERM→KILL with bounded grace; idempotent.
-        fn stop(&mut self) -> Result<(), TunError>;
+        /// TERM→KILL with bounded grace. A live child stops only when
+        /// `session` is the one stored at start. No live child reclaims an
+        /// orphan from the pid file and ignores `session`.
+        fn stop(&mut self, session: &str) -> Result<(), TunError>;
         /// The current core pid, if any. Reaps a core that exited on its own
         /// (an unreaped zombie would keep `kill(pid, 0)` reporting alive, and
         /// a stale pid would wrongly reject the next Start).
@@ -950,6 +1019,9 @@ mod imp {
     /// and make the next Start fail with `bind: address already in use`.
     pub struct ProcessCoreRunner {
         child: Option<std::process::Child>,
+        /// Session of the live child. Empty when the daemon has no child
+        /// handle, including after a restart that left an orphan pid file.
+        session: Option<String>,
         /// App data dir; contains the `sing-box.pid` file the app writes.
         data_dir: PathBuf,
         /// The bundled core binary path (fixed at install). Used to confirm a
@@ -962,6 +1034,7 @@ mod imp {
         pub fn new(data_dir: PathBuf, core_bin: PathBuf) -> Self {
             Self {
                 child: None,
+                session: None,
                 data_dir,
                 core_bin,
             }
@@ -980,6 +1053,7 @@ mod imp {
             bin: &std::path::Path,
             config: &std::path::Path,
             log: &std::path::Path,
+            session: &str,
         ) -> Result<u32, TunError> {
             if let Some(child) = self.child.as_mut() {
                 // The saved handle may be stale: a core that exited on its
@@ -1064,11 +1138,28 @@ mod imp {
                 std::thread::sleep(LIVENESS_POLL);
             }
             self.child = Some(child);
+            self.session = Some(session.to_string());
             tracing::info!(pid, "core started via privileged helper");
             Ok(pid)
         }
 
-        fn stop(&mut self) -> Result<(), TunError> {
+        fn stop(&mut self, session: &str) -> Result<(), TunError> {
+            if let Some(child) = self.child.as_mut() {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    self.child = None;
+                    self.session = None;
+                }
+            }
+            let session_matches = self
+                .session
+                .as_deref()
+                .is_some_and(|stored| constant_time_eq(stored, session));
+            if self.child.is_some() && !session_matches {
+                return Err(TunError::new(
+                    ErrorCode::TunHelperSessionMismatch,
+                    "stop session does not match the running core",
+                ));
+            }
             if self.child.is_none() {
                 // No live handle: either nothing was ever started, or the
                 // daemon restarted and the core outlived it. Reclaim the
@@ -1156,6 +1247,7 @@ mod imp {
             })();
             if result.is_ok() {
                 self.child = None;
+                self.session = None;
             }
             result
         }
@@ -1168,6 +1260,7 @@ mod imp {
                 // alive forever).
                 Ok(Some(_)) => {
                     self.child = None;
+                    self.session = None;
                     None
                 }
                 Ok(None) => Some(child.id()),
@@ -1576,6 +1669,8 @@ mod imp {
             ice_tun_helper_proto::decode_response(response.as_bytes())
         }
 
+        const TEST_SESSION: &str = "0123456789abcdef0123456789abcdef";
+
         fn status_request(token: &str) -> ice_tun_helper_proto::HelperRequest {
             ice_tun_helper_proto::HelperRequest {
                 v: PROTOCOL_VERSION,
@@ -1705,6 +1800,7 @@ mod imp {
             let mut req = status_request("tok");
             req.command = HelperCommand::Start {
                 config: "/etc/hosts".into(),
+                session: TEST_SESSION.into(),
             };
             let response = roundtrip(&config, &PEER42, runner, &req).unwrap();
             assert!(!response.ok);
@@ -1722,6 +1818,7 @@ mod imp {
                 _bin: &std::path::Path,
                 _config: &std::path::Path,
                 _log: &std::path::Path,
+                _session: &str,
             ) -> Result<u32, TunError> {
                 Err(TunError::new(
                     ErrorCode::TunApplyFailed,
@@ -1729,7 +1826,7 @@ mod imp {
                 ))
             }
 
-            fn stop(&mut self) -> Result<(), TunError> {
+            fn stop(&mut self, _session: &str) -> Result<(), TunError> {
                 Ok(())
             }
 
@@ -1835,18 +1932,40 @@ mod imp {
             let mut req = status_request("tok");
             req.command = HelperCommand::Start {
                 config: config_path.to_string_lossy().into_owned(),
+                session: TEST_SESSION.into(),
             };
             let response = roundtrip(&config, &PEER42, runner.clone(), &req).unwrap();
             assert!(response.ok, "start failed: {:?}", response.message);
+            assert_eq!(response.session.as_deref(), Some(TEST_SESSION));
             let dest = dir.join("protected-run").join("config.json");
             let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "sanitised config must be 0600");
             let pid = response.pid.expect("pid");
 
+            let wrong = ice_tun_helper_proto::HelperRequest {
+                v: PROTOCOL_VERSION,
+                token: "tok".into(),
+                command: HelperCommand::Stop {
+                    session: "ffffffffffffffffffffffffffffffff".into(),
+                },
+            };
+            let rejected = roundtrip(&config, &PEER42, runner.clone(), &wrong).unwrap();
+            assert!(!rejected.ok);
+            assert_eq!(
+                rejected.code.as_deref(),
+                Some("tun.helper_session_mismatch")
+            );
+            assert!(
+                pid_is_alive(pid),
+                "a mismatched stop must leave the core running"
+            );
+
             let stop_req = ice_tun_helper_proto::HelperRequest {
                 v: PROTOCOL_VERSION,
                 token: "tok".into(),
-                command: HelperCommand::Stop,
+                command: HelperCommand::Stop {
+                    session: TEST_SESSION.into(),
+                },
             };
             let response = roundtrip(&config, &PEER42, runner, &stop_req).unwrap();
             assert!(response.ok, "stop failed: {:?}", response.message);
@@ -1881,6 +2000,7 @@ mod imp {
             let mut req = status_request("tok");
             req.command = HelperCommand::Start {
                 config: config_path.to_string_lossy().into_owned(),
+                session: TEST_SESSION.into(),
             };
             let response = roundtrip(&config, &PEER42, runner, &req).unwrap();
             assert!(!response.ok);
@@ -2004,6 +2124,7 @@ mod imp {
             let mut req = status_request("tok");
             req.command = HelperCommand::Start {
                 config: config_path.to_string_lossy().into_owned(),
+                session: TEST_SESSION.into(),
             };
             let first = roundtrip(&config, &PEER42, runner.clone(), &req).unwrap();
             assert!(first.ok);
@@ -2012,6 +2133,7 @@ mod imp {
             let mut req2 = status_request("tok");
             req2.command = HelperCommand::Start {
                 config: config_path.to_string_lossy().into_owned(),
+                session: TEST_SESSION.into(),
             };
             let second = roundtrip(&config, &PEER42, runner.clone(), &req2).unwrap();
             assert!(!second.ok, "second start must be rejected");
@@ -2020,7 +2142,9 @@ mod imp {
             let stop_req = ice_tun_helper_proto::HelperRequest {
                 v: PROTOCOL_VERSION,
                 token: "tok".into(),
-                command: HelperCommand::Stop,
+                command: HelperCommand::Stop {
+                    session: TEST_SESSION.into(),
+                },
             };
             let _ = roundtrip(&config, &PEER42, runner, &stop_req).unwrap();
             std::fs::remove_dir_all(&dir).unwrap();
@@ -2046,6 +2170,7 @@ mod imp {
             let mut start_req = status_request("tok");
             start_req.command = HelperCommand::Start {
                 config: config_path.to_string_lossy().into_owned(),
+                session: TEST_SESSION.into(),
             };
             let resp = roundtrip(&config, &PEER42, runner.clone(), &start_req).unwrap();
             assert!(resp.ok, "start failed: {:?}", resp.message);
@@ -2077,7 +2202,9 @@ mod imp {
             let stop_req = ice_tun_helper_proto::HelperRequest {
                 v: PROTOCOL_VERSION,
                 token: "tok".into(),
-                command: HelperCommand::Stop,
+                command: HelperCommand::Stop {
+                    session: TEST_SESSION.into(),
+                },
             };
             let resp = roundtrip(&config, &PEER42, runner, &stop_req).unwrap();
             assert!(resp.ok, "stop failed: {:?}", resp.message);
@@ -2117,7 +2244,7 @@ mod imp {
 
             // A fresh runner holds no handle; Stop must reclaim via the pid file.
             let mut runner = runner_for(&config);
-            runner.stop().unwrap();
+            runner.stop("").unwrap();
             assert!(
                 !pid_running(pid),
                 "orphan core must be reclaimed via the pid file"
@@ -2151,7 +2278,7 @@ mod imp {
             std::fs::write(dir.join("sing-box.pid"), pid.to_string()).unwrap();
 
             let mut runner = runner_for(&config);
-            runner.stop().unwrap();
+            runner.stop("").unwrap();
             assert!(
                 pid_alive(pid),
                 "stop must not terminate a pid that is not the core binary"

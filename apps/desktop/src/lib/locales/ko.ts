@@ -535,6 +535,7 @@ export const ko: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "TUN 인수가 올바르지 않습니다",
   "error.tun.config_rejected": "안전하지 않은 TUN 설정이 거부되었습니다",
   "error.tun.helper_stale": "도우미 버전이 오래되었습니다",
+  "error.tun.helper_session_mismatch": "도우미 세션이 실행 중인 코어와 일치하지 않습니다",
   "error.tun.helper_install_failed": "도우미를 설치하지 못했습니다",
   "error.tun.helper_install_cancelled": "도우미 설치가 취소되었습니다",
   "error.tun.helper_not_ready": "도우미가 준비되지 않았습니다",

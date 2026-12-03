@@ -33,6 +33,7 @@ export const ERROR_CODES = [
   "tun.invalid_argument",
   "tun.config_rejected",
   "tun.helper_stale",
+  "tun.helper_session_mismatch",
   "tun.helper_install_failed",
   "tun.helper_install_cancelled",
   "tun.helper_not_ready",

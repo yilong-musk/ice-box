@@ -541,6 +541,7 @@ export const ja: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "TUN パラメータが無効です",
   "error.tun.config_rejected": "安全でない TUN 設定を拒否しました",
   "error.tun.helper_stale": "ヘルパーのバージョンが古いです",
+  "error.tun.helper_session_mismatch": "ヘルパーのセッションが実行中のコアと一致しません",
   "error.tun.helper_install_failed": "ヘルパーのインストールに失敗しました",
   "error.tun.helper_install_cancelled": "ヘルパーのインストールがキャンセルされました",
   "error.tun.helper_not_ready": "ヘルパーの準備ができていません",

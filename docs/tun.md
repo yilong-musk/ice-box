@@ -141,7 +141,13 @@ execution. User config is opened without following a final-component symlink
 and is bounded to 8 MiB. The token file is recreated (unlink, exclusive create, `fchown` on
 the fd) so a pre-planted symlink in the user data dir cannot redirect the
 privileged write. Elevated DNS operations validate arguments before touching the OS.
-Missing or stale helpers require setup; they never trigger silent elevation.
+A missing helper waits for the user to install it from Settings. When an
+installed helper's core or helper binary does not match this app, launch and
+the next TUN enable run that same installer dialog to refresh the copy.
+Cancelling leaves TUN blocked. Elevation is never silent.
+`Start` carries a 32-character session and `Stop` must repeat it while that
+core is still running; a different session is rejected. A helper that has
+lost its child handle still reclaims an orphan from the pid file.
 
 The helper carries no Developer ID signature: it keeps its toolchain (linker)
 ad-hoc signature, ships inside the app bundle (`Contents/Resources`), and is
@@ -248,7 +254,11 @@ by the manual acceptance script in [testing.md](testing.md#live-tests).
 
 ### Linux elevation
 
-The app installs and removes `ice-helper` through Polkit (`pkexec`). The
+The app installs and removes `ice-helper` through Polkit (`pkexec`). When
+`pkexec` is missing, or it exits 127 because no authentication agent is
+running, installation falls back to `sudo`: cached credentials first, then a
+graphical password prompt through zenity or kdialog. A dismissed pkexec dialog
+(exit 126) and an explicit authorization failure stay final. The
 hardened systemd service (`/etc/systemd/system/ice-box-helper.service`,
 `Restart=on-failure`) loads the per-installation auth token from a root-only
 `EnvironmentFile` (`/etc/ice-box/helper.env`, `0600`), listens on

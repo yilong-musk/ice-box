@@ -535,6 +535,7 @@ export const ar: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "وسيط TUN غير صالح",
   "error.tun.config_rejected": "تم رفض إعدادات TUN غير آمنة",
   "error.tun.helper_stale": "الأداة المساعدة قديمة",
+  "error.tun.helper_session_mismatch": "جلسة الأداة المساعدة لا تطابق النواة قيد التشغيل",
   "error.tun.helper_install_failed": "فشل تثبيت الأداة المساعدة",
   "error.tun.helper_install_cancelled": "تم إلغاء تثبيت الأداة المساعدة",
   "error.tun.helper_not_ready": "الأداة المساعدة غير جاهزة",

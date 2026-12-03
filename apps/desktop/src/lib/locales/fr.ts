@@ -543,6 +543,7 @@ export const fr: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "Paramètre TUN invalide",
   "error.tun.config_rejected": "Configuration TUN non sûre rejetée",
   "error.tun.helper_stale": "L'assistant est obsolète",
+  "error.tun.helper_session_mismatch": "La session de l'assistant ne correspond pas au cœur en cours d'exécution",
   "error.tun.helper_install_failed": "Échec de l'installation de l'assistant",
   "error.tun.helper_install_cancelled": "Installation de l'assistant annulée",
   "error.tun.helper_not_ready": "L'assistant n'est pas prêt",

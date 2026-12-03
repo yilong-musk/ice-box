@@ -15,8 +15,8 @@ use std::time::Duration;
 use crate::coordinator::CoreCoordinator;
 use crate::error::{ErrorCode, TunError};
 use crate::helper_protocol::{
-    decode_response, encode_request, validate_config_path, HelperCommand, HelperRequest,
-    HelperResponse, DEFAULT_SOCKET_PATH,
+    decode_response, encode_request, is_core_session, validate_config_path, HelperCommand,
+    HelperRequest, HelperResponse, CORE_SESSION_FILE, DEFAULT_SOCKET_PATH,
 };
 
 /// Env override for the helper socket path (dev runners, tests, and the
@@ -143,6 +143,41 @@ fn helper_io_timed_out(err: &std::io::Error) -> bool {
     )
 }
 
+fn new_core_session() -> Result<String, TunError> {
+    let mut bytes = [0u8; 16];
+    let mut file = std::fs::File::open("/dev/urandom").map_err(|err| {
+        TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!("read /dev/urandom for a core session: {err}"),
+        )
+    })?;
+    std::io::Read::read_exact(&mut file, &mut bytes).map_err(|err| {
+        TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!("read /dev/urandom for a core session: {err}"),
+        )
+    })?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn persist_core_session(data_dir: &Path, session: &str) {
+    let path = data_dir.join(CORE_SESSION_FILE);
+    if std::fs::write(&path, format!("{session}\n")).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+fn read_core_session(data_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join(CORE_SESSION_FILE)).ok()?;
+    let session = raw.trim();
+    is_core_session(session).then(|| session.to_string())
+}
+
 fn map_helper_io(what: &str, err: std::io::Error) -> TunError {
     if helper_io_timed_out(&err) {
         TunError::new(
@@ -161,6 +196,9 @@ pub struct HelperCoreCoordinator {
     socket: PathBuf,
     token: String,
     data_dir: PathBuf,
+    /// Session of the core this process started. A coordinator created later
+    /// reads [`CORE_SESSION_FILE`] instead.
+    session: Option<String>,
 }
 
 impl HelperCoreCoordinator {
@@ -171,6 +209,7 @@ impl HelperCoreCoordinator {
             socket,
             token,
             data_dir,
+            session: None,
         }
     }
 
@@ -182,6 +221,7 @@ impl HelperCoreCoordinator {
             socket: helper_socket_path(),
             token: helper_token(data_dir)?,
             data_dir: data_dir.to_path_buf(),
+            session: None,
         })
     }
 
@@ -221,9 +261,11 @@ impl CoreCoordinator for HelperCoreCoordinator {
         // Local allowlist preflight (the daemon re-validates; this fails fast
         // with a clearer error before any IPC).
         let _canonical = validate_config_path(&self.data_dir, &config_path.to_string_lossy())?;
+        let session = new_core_session()?;
         let response = self.request_with_timeout(
             HelperCommand::Start {
                 config: config_path.to_string_lossy().into_owned(),
+                session: session.clone(),
             },
             START_TIMEOUT,
         )?;
@@ -232,7 +274,16 @@ impl CoreCoordinator for HelperCoreCoordinator {
                 ok: true,
                 pid: Some(pid),
                 ..
-            } => Ok(*pid),
+            } => {
+                let stored = response
+                    .session
+                    .clone()
+                    .filter(|value| is_core_session(value))
+                    .unwrap_or(session);
+                self.session = Some(stored.clone());
+                persist_core_session(&self.data_dir, &stored);
+                Ok(*pid)
+            }
             HelperResponse {
                 ok: true,
                 pid: None,
@@ -248,10 +299,18 @@ impl CoreCoordinator for HelperCoreCoordinator {
     }
 
     fn stop(&mut self) -> Result<(), TunError> {
-        let response = self.request_with_timeout(HelperCommand::Stop, STOP_TIMEOUT)?;
+        let session = self
+            .session
+            .clone()
+            .unwrap_or_else(|| read_core_session(&self.data_dir).unwrap_or_else(|| "0".repeat(32)));
+        let response = self.request_with_timeout(HelperCommand::Stop { session }, STOP_TIMEOUT)?;
         match response.into_error() {
             Some(err) => Err(err),
-            None => Ok(()),
+            None => {
+                self.session = None;
+                let _ = std::fs::remove_file(self.data_dir.join(CORE_SESSION_FILE));
+                Ok(())
+            }
         }
     }
 

@@ -472,7 +472,11 @@ fn wait_for_helper_ready(data_dir: &Path) -> Result<(), AppError> {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 static BUNDLE_CORE_SHA: OnceLock<Option<String>> = OnceLock::new();
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+static BUNDLE_HELPER_SHA: OnceLock<Option<String>> = OnceLock::new();
 static INSTALLED_CORE_SHA: Mutex<Option<Option<String>>> = Mutex::new(None);
+static INSTALLED_HELPER_SHA: Mutex<Option<Option<String>>> = Mutex::new(None);
+static HELPER_REFRESH: Mutex<()> = Mutex::new(());
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn sha256_of_file(path: &Path) -> Option<String> {
@@ -492,6 +496,31 @@ fn bundle_core_sha(resource_dir: Option<&Path>) -> Option<String> {
                 .and_then(|path| sha256_of_file(&path))
         })
         .clone()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn bundle_helper_sha(resource_dir: Option<&Path>) -> Option<String> {
+    BUNDLE_HELPER_SHA
+        .get_or_init(|| helper_binary(resource_dir).and_then(|path| sha256_of_file(&path)))
+        .clone()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn installed_helper_sha() -> Option<String> {
+    let mut slot = INSTALLED_HELPER_SHA.lock().expect("helper sha lock");
+    match slot.as_ref() {
+        Some(cached) => cached.clone(),
+        None => {
+            let path = Path::new(ice_tun_sys::install_paths::HELPER_BIN_DEST);
+            let value = if path.is_file() {
+                sha256_of_file(path)
+            } else {
+                None
+            };
+            *slot = Some(value.clone());
+            value
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -516,6 +545,7 @@ fn installed_core_sha() -> Option<String> {
 /// (the root-owned copy changed).
 pub fn reset_helper_core_cache() {
     *INSTALLED_CORE_SHA.lock().expect("helper sha lock") = None;
+    *INSTALLED_HELPER_SHA.lock().expect("helper sha lock") = None;
 }
 
 /// Whether the installed root-owned core differs from the app's bundled core.
@@ -524,7 +554,12 @@ pub fn reset_helper_core_cache() {
 pub fn helper_core_stale(resource_dir: Option<&Path>) -> bool {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        cores_differ(&bundle_core_sha(resource_dir), &installed_core_sha())
+        copies_stale(
+            &bundle_core_sha(resource_dir),
+            &installed_core_sha(),
+            &bundle_helper_sha(resource_dir),
+            &installed_helper_sha(),
+        )
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -533,13 +568,56 @@ pub fn helper_core_stale(resource_dir: Option<&Path>) -> bool {
     }
 }
 
-/// Host-free comparison (tested with temp files).
+/// Reinstall the helper when its root-owned core or helper binary does not
+/// match the copy in this app. The system authorization dialog is the same
+/// one Settings uses. Headless mode returns the stale error instead of
+/// prompting. A missing helper (nothing installed) is not stale and is left
+/// for the user to install.
+pub fn refresh_helper_if_stale(
+    host: &impl crate::application::AppHost,
+    state: &AppState,
+) -> Result<(), AppError> {
+    let _refresh = HELPER_REFRESH
+        .lock()
+        .map_err(|_| AppError::new(ErrorCode::LockPoisoned, "helper refresh lock poisoned"))?;
+    if !helper_core_stale(state.capture.resource_dir()) {
+        return Ok(());
+    }
+    if !host.interactive_elevation() {
+        return Err(AppError::new(
+            ErrorCode::TunHelperStale,
+            "the installed helper does not match this app: update the helper in Settings first",
+        ));
+    }
+    install_helper_use_case(host, state)?;
+    if helper_core_stale(state.capture.resource_dir()) {
+        return Err(AppError::new(
+            ErrorCode::TunHelperStale,
+            "the installed helper still does not match this app after refresh",
+        ));
+    }
+    Ok(())
+}
+
+/// Host-free comparison (tested with temp files). A missing hash on either
+/// side is not a mismatch: an absent install is "not installed", and a bundle
+/// the process cannot see is not evidence the installed copy is old.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn cores_differ(bundle: &Option<String>, installed: &Option<String>) -> bool {
     match (bundle, installed) {
         (Some(bundle), Some(installed)) => bundle != installed,
         _ => false,
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn copies_stale(
+    bundle_core: &Option<String>,
+    installed_core: &Option<String>,
+    bundle_helper: &Option<String>,
+    installed_helper: &Option<String>,
+) -> bool {
+    cores_differ(bundle_core, installed_core) || cores_differ(bundle_helper, installed_helper)
 }
 
 /// Install the helper (Settings, CLI, and MCP `install_tun_helper`), then drop
@@ -777,6 +855,18 @@ mod tests {
         })
         .expect_err("empty");
         assert_eq!(err.code, ERR_HELPER_INSTALL_FAILED.as_str());
+    }
+
+    #[test]
+    fn either_installed_binary_mismatch_is_stale() {
+        let same = Some("aa".to_string());
+        let other = Some("bb".to_string());
+        let missing = None;
+        assert!(!copies_stale(&same, &same, &same, &same));
+        assert!(copies_stale(&same, &other, &same, &same));
+        assert!(copies_stale(&same, &same, &same, &other));
+        assert!(!copies_stale(&missing, &same, &missing, &other));
+        assert!(!copies_stale(&same, &missing, &same, &missing));
     }
 
     #[test]

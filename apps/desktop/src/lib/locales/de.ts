@@ -543,6 +543,7 @@ export const de: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "Ungültiger TUN-Parameter",
   "error.tun.config_rejected": "Unsichere TUN-Konfiguration abgelehnt",
   "error.tun.helper_stale": "Hilfsdienst ist veraltet",
+  "error.tun.helper_session_mismatch": "Die Hilfsdienst-Sitzung passt nicht zum laufenden Kern",
   "error.tun.helper_install_failed": "Hilfsdienst konnte nicht installiert werden",
   "error.tun.helper_install_cancelled": "Installation des Hilfsdienstes abgebrochen",
   "error.tun.helper_not_ready": "Hilfsdienst ist nicht bereit",

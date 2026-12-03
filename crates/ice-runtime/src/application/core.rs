@@ -218,6 +218,9 @@ pub fn auto_start_on_launch(
     if let Some(tx) = notify.0.take() {
         let _ = tx.send(());
     }
+    if let Err(err) = crate::helper_install::refresh_helper_if_stale(app, state) {
+        tracing::warn!(error = %err, "installed helper was not refreshed");
+    }
     recover_launch_leftovers(state);
     if state.shutdown_requested.load(Ordering::SeqCst) {
         return Ok(());

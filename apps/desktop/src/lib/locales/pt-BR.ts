@@ -547,6 +547,7 @@ export const ptBr: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "Argumento do TUN inválido",
   "error.tun.config_rejected": "Configuração de TUN insegura rejeitada",
   "error.tun.helper_stale": "O componente auxiliar está desatualizado",
+  "error.tun.helper_session_mismatch": "A sessão do auxiliar não corresponde ao núcleo em execução",
   "error.tun.helper_install_failed": "Falha ao instalar o auxiliar",
   "error.tun.helper_install_cancelled": "Instalação do auxiliar cancelada",
   "error.tun.helper_not_ready": "O auxiliar não está pronto",
