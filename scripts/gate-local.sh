@@ -798,6 +798,7 @@ run_fixtures_bucket() {
     scripts/test-release-preflight.sh \
     scripts/test-verify-updater-signatures.sh \
     scripts/test-verify-signing-key.sh \
+    scripts/test-release-make-latest.sh \
     scripts/test-verify-release-assets.sh \
     scripts/test-gh-release-state.sh \
     scripts/test-verify-android-keystore.sh \

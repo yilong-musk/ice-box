@@ -115,6 +115,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
   echo "== signing key fixtures =="
   bash "$ROOT/scripts/test-verify-signing-key.sh"
 
+  echo "== release make_latest fixtures =="
+  bash "$ROOT/scripts/test-release-make-latest.sh"
+
   echo "== release asset fixtures =="
   bash "$ROOT/scripts/test-verify-release-assets.sh"
 
