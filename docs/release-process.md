@@ -24,8 +24,8 @@ and `.AppImage` bundles (plus `.AppImage.sig`), the cross-platform headless CLI
 archives (`ice-box-cli_<version>_<os>_<arch>.tar.gz` / `.zip` for macOS arm64,
 Windows x64, and Linux x64/arm64), and one signed Android `arm64-v8a` APK, and
 stages everything as a **draft** GitHub Release. The publish job verifies the assets and updater signatures, writes
-`SHA256SUMS`, and only then publishes; publishing makes the release the updater
-feed target.
+`SHA256SUMS`, and only then publishes. A final release becomes the updater
+feed target when no published final release has a higher version.
 Pre-release tags (`vX.Y.Z-rc.N`) are published as GitHub pre-releases and do
 not contain `latest.json`.
 
@@ -129,10 +129,12 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/ice-box.key
 
 Leave `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` unset when the key has no password.
 
-Losing the private key means already-installed clients cannot verify a new key;
-rotating it abandons those clients (they must reinstall by hand). Back the key
-up offline before the first release, together with the password: keep an
-encrypted copy in a password manager or on offline media, and verify the
+Losing the private key means already-installed clients cannot verify a new key
+and must reinstall by hand. Replacing the key has the same result: clients keep
+the public key they were built with, so a release signed by a different key
+does not install over them. Back the key up offline before the first release,
+together with the password: keep an encrypted copy in a password manager or on
+offline media, and verify the
 backup by signing a throwaway artifact with it. CI **gate + build** jobs must
 **not** set `createUpdaterArtifacts` and do not need these secrets (fork PRs
 would otherwise fail). Only `release.yml` merges
@@ -145,12 +147,6 @@ release version in its signed trusted comment (`requireSignedVersion` is
 enabled in `tauri.conf.json`), and verifies the signature cryptographically
 with `minisign -Vm` against the artifact. A mismatch or invalid signature
 fails the release instead of breaking every installed client.
-
-To rotate the key without abandoning installed clients, first publish a regular
-release signed with the **old** key whose binary embeds the **new** public key
-in `plugins.updater.pubkey`; clients that install it can then verify releases
-signed with the new key. Only after that release reaches users should the CI
-secrets switch to the new private key.
 
 ## Step-by-step
 
@@ -314,7 +310,7 @@ checks out the commit the preflight validated:
 | `build-windows` | windows-latest | in parallel with macOS; NSIS (`npm run build:win -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.windows.conf.json`); asserts the `ice-box_<ver>_x64-setup.exe` name and payload, then installs it with `/S /UPDATE` over a fake pre-0.4.2 layout (`scripts/verify-nsis-in-place-update.sh`) so an update that would install beside the previous version fails the build; uploads EXE + `.exe.sig` |
 | `build-linux` | ubuntu-22.04 (x64), ubuntu-22.04-arm (arm64) | in parallel; `.deb` + `.AppImage` (`APPIMAGE_EXTRACT_AND_RUN=1 npm run build:linux -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.linux.conf.json`, with `~/.cache/tauri` cached and transient downloads retried); verifies both `.deb` and extracted `.AppImage` payload paths (`usr/bin/ice-box`, `usr/lib/ice-box/sing-box`, `usr/lib/ice-box/ice-helper`, plus `AppRun`), glibc ceiling (`<= 2.35`), and canonical artifact names via `scripts/verify-linux-bundles.sh`; uploads `.deb` + `.AppImage` + `.AppImage.sig` |
 | `build-android` | ubuntu-latest | in parallel; signed `arm64-v8a` APK (`scripts/build-android-apk.sh release arm64`) → `scripts/verify-android-apk.sh --release --version <ver>` → upload `ice-box_<ver>_android_arm64.apk` |
-| `publish` | ubuntu-latest | `needs` all four build jobs; detects the release state before downloading artifacts (a published rerun is verification-only); builds the short release body; cryptographically verifies the updater signatures with minisign against the committed pubkey and release version (`--strict --version`); writes `SHA256SUMS`; creates a **draft** release, uploads, compares the draft asset list, then publishes (pre-release when the tag has a suffix) and runs `scripts/verify-release-assets.sh` |
+| `publish` | ubuntu-latest | `needs` all four build jobs; detects the release state before downloading artifacts (a published rerun is verification-only); builds the short release body; cryptographically verifies the updater signatures with minisign against the committed pubkey and release version (`--strict --version`); writes `SHA256SUMS`; creates a **draft** release, uploads, compares the draft asset list, then publishes (pre-release when the tag has a suffix; `make_latest` only when this final release is the highest published final semver) and runs `scripts/verify-release-assets.sh` |
 
 The `publish` job uses the `release` environment. Configure required reviewers
 on that environment to make publication wait for a human; see
@@ -416,9 +412,9 @@ exposing download links that 404.
 | Preflight fails with entries under `[Unreleased]` | `main` moved after the version bump. Roll those entries into the target version section (and update its date), or tag the prepared commit instead of the current `main`. The workflow does not expose `--allow-unreleased`; intentional inclusion belongs in the changelog. |
 | A Release run fails or is cancelled | Read the `Release failure: <tag>` issue opened or updated by `.github/workflows/release-failure.yml`. It reports the tag and draft/published state, the failing jobs, and whether to rerun the publish job, resume the tag, or cut a new patch. |
 | Preflight or a build job fails | Fix the cause and re-run the workflow if the tag can stay. A manual `release` run whose tag already exists resumes the tag's commit, even after `main` has moved on, so "Re-run all jobs" or a new `release` dispatch for the same tag both work. If the tag itself is wrong, cut a new patch version; once a release has been published, the version is never reused. |
-| `publish` fails before the release is published | Rerun the failed `publish` job. It finds the draft, refreshes the notes, uploads the assets again (removing stale draft assets), and publishes only after the asset list matches. |
+| `publish` fails before the release is published | Rerun the failed `publish` job. It finds the draft, refreshes the notes, uploads the assets again (removing stale draft assets), and publishes only after the asset list matches. `make_latest` is true only when this final release's semver is greater than or equal to every published final release, so republishing an older draft leaves `/releases/latest` on the newer version. |
 | `publish` fails after the release is published | Rerun the job; it detects the published release before downloading artifacts, verifies the existing assets, and does not overwrite them. Fix the cause and cut a new patch if the assets themselves are wrong. |
-| The tagged workflow itself is broken | A tag-triggered run uses the workflow from the tag, so a fix on `main` does not change a rerun. If the draft already passed asset verification, publish that verified draft by hand (resolve it with GraphQL or `gh release view`, then `PATCH` it with `draft=false`), run `scripts/verify-release-assets.sh`, and fix the pipeline before the next patch. Do not move the tag. |
+| The tagged workflow itself is broken | A tag-triggered run uses the workflow from the tag, so a fix on `main` does not change a rerun. If the draft already passed asset verification, publish that verified draft by hand (resolve it with GraphQL or `gh release view`, then `PATCH` it with `draft=false`). Set `make_latest` to `true` only when no published final release has a higher semver; otherwise set it to `false`. A pre-release uses `make_latest=false`. Then run `scripts/verify-release-assets.sh`, and fix the pipeline before the next patch. Do not move the tag. |
 | A published release is broken | Cut a higher patch with the fix. Deleting the bad release only makes `/releases/latest` point at the previous version for clients that have not updated yet; Tauri never downgrades, so clients already on the bad version stay there until a higher version exists. |
 | A published release was deleted | Do not reuse its version. Deleting a release removes it from the release list but does not make the version legal to publish again; cut a higher patch and rely on tag protection to prevent moving the old tag. |
 | The whole repository was deleted and recreated | Recreate the release environment, tag/branch rulesets, and every secret first (the preflight fails on the first empty secret). Installed clients keep polling the same `releases/latest/download/latest.json` URL, so the first release published in the new repository resumes updates as long as the updater `pubkey` and the Android signer pin are unchanged. Copy those two values from the old tree rather than regenerating them: a new minisign key or keystore forces every installed client to reinstall by hand. The old release list and tags cannot be restored, so version-number checks only see releases published after the recreation. |

@@ -813,13 +813,21 @@ jobs:
           # /releases/tags/<tag> endpoint returns 404 for a draft release.
           id="$(gh release view "$RELEASE_TAG" --json databaseId --jq '.databaseId')"
           test -n "$id"
+          # A rerun of an older draft must not move /releases/latest onto
+          # itself after a newer final release exists. Pre-releases never do.
           if [[ "$PRERELEASE" == "true" ]]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
-              -F draft=false -F prerelease=true -f make_latest=false
+            make_latest=false
+            prerelease=true
           else
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
-              -F draft=false -F prerelease=false -f make_latest=true
+            make_latest="$(bash scripts/release-make-latest.sh "$TAG")"
+            prerelease=false
           fi
+          if [[ "$make_latest" != true && "$make_latest" != false ]]; then
+            echo "refusing to publish with make_latest=$make_latest" >&2
+            exit 1
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+            -F draft=false -F "prerelease=$prerelease" -f "make_latest=$make_latest"
 
       - name: Verify published release
         if: env.REHEARSAL != 'true'
