@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use crate::atomic::write_bytes_atomic;
-use crate::dot_resolver::{apply_selected_dot_anchor, windows_minimal_dns_block, SelectedDot};
+use crate::dot_resolver::{
+    apply_selected_dot_anchor, windows_minimal_dns_block, SelectedDot, BUILTIN_DOT_ANCHOR_FIELD,
+};
 use crate::is_loopback_host;
 use crate::runtime_config::{prepared_outbound, RuntimeConfig};
 use crate::selections::apply_group_selections;
@@ -140,7 +142,7 @@ fn build_direct_only_config_with(
         "final": "direct",
         "auto_detect_interface": true,
         "rules": rules,
-        "default_domain_resolver": minimal_default_domain_resolver(platform),
+        "default_domain_resolver": minimal_default_domain_resolver(platform, capture_intent),
     });
 
     let inbounds = capture_inbounds(template, platform, capture_intent, tun_exclude_package)?;
@@ -150,7 +152,7 @@ fn build_direct_only_config_with(
     });
     apply_shared_root(&mut log, &mut experimental, platform, shared_root);
 
-    let mut dns = minimal_dns_block_for(platform, dot);
+    let mut dns = minimal_dns_block_for(platform, capture_intent, dot);
     apply_dns_strategy(&mut dns, &mut route, template, capture_intent, platform);
 
     let config = json!({
@@ -222,30 +224,47 @@ pub fn validate_template(template: &LocalTemplate) -> Result<(), ConfigError> {
 
 /// Minimal DNS block locked for v1 (sing-box 1.13+ local resolver).
 ///
-/// Windows (`docs/tun.md`): the OS-resolver-backed `local` server must not
+/// Windows TUN (`docs/tun.md`): the OS-resolver-backed `local` server must not
 /// be used — its queries dial the TUN peer and re-enter the engine — and UDP
 /// upstreams are captured by the core's own TUN. The minimal block instead
 /// ships two DoT resolvers. The builder applies the user's IPv6 switches
 /// afterwards; Windows TUN forces `ipv4_only` (the pinned core's IPv6 path is
 /// broken, #4178).
+///
+/// Windows without TUN (system proxy) keeps the `local` server: there is no
+/// TUN peer to loop through, and pinning public DoT resolvers there strands the
+/// node server names on port 853 whenever the network filters it.
 pub fn minimal_dns_block(platform: HostPlatform) -> Value {
-    minimal_dns_block_for(platform, SelectedDot::fallback())
+    minimal_dns_block_for(platform, CaptureIntent::Diagnostic, SelectedDot::fallback())
 }
 
-fn minimal_dns_block_for(platform: HostPlatform, dot: SelectedDot) -> Value {
-    if platform.is_windows() {
+fn minimal_dns_block_for(platform: HostPlatform, intent: CaptureIntent, dot: SelectedDot) -> Value {
+    if windows_tun_dns(platform, intent) {
         windows_minimal_dns_block(dot)
     } else {
-        json!({
-            "servers": [
-                {
-                    "type": "local",
-                    "tag": "local"
-                }
-            ],
-            "final": "local"
-        })
+        local_dns_block()
     }
+}
+
+/// Whether this build must emit the Windows DoT DNS shape.
+///
+/// Only a Windows TUN capture needs it: `local` loops through the adapter and
+/// UDP upstreams are captured by the core's own TUN. The system-proxy path has
+/// neither problem, so it keeps the OS resolver.
+pub fn windows_tun_dns(platform: HostPlatform, intent: CaptureIntent) -> bool {
+    platform.is_windows() && intent == CaptureIntent::Tun
+}
+
+fn local_dns_block() -> Value {
+    json!({
+        "servers": [
+            {
+                "type": "local",
+                "tag": "local"
+            }
+        ],
+        "final": "local"
+    })
 }
 
 /// The DNS strategy for this build.
@@ -492,12 +511,12 @@ fn dns_server_resolves_upstream(server: &Value) -> bool {
     )
 }
 
-/// The Windows `route.default_domain_resolver` tag.
+/// The Windows TUN `route.default_domain_resolver` tag.
 ///
-/// Windows has no `local` DNS server, so domain addresses — node server
-/// domains above all — resolve through a tagged server. That server must dial
-/// directly: a proxied upstream loops, because the proxy dial needs the same
-/// domain resolved, and sing-box reports `DNS query loopback`.
+/// A Windows TUN capture has no `local` DNS server, so domain addresses — node
+/// server domains above all — resolve through a tagged server. That server must
+/// dial directly: a proxied upstream loops, because the proxy dial needs the
+/// same domain resolved, and sing-box reports `DNS query loopback`.
 ///
 /// Prefers the `final` tag when it dials directly, else the first tagged server
 /// that dials directly and can resolve upstream names. `local` / `fakeip` /
@@ -550,13 +569,203 @@ pub(crate) fn dns_block_is_usable(dns: &Value) -> bool {
 }
 
 /// The route `default_domain_resolver` matching [`minimal_dns_block`]: `local`
-/// everywhere, the DoT `final` tag on Windows.
-fn minimal_default_domain_resolver(platform: HostPlatform) -> String {
-    if platform.is_windows() {
+/// everywhere except a Windows TUN capture, which has no `local` server.
+fn minimal_default_domain_resolver(platform: HostPlatform, intent: CaptureIntent) -> String {
+    if windows_tun_dns(platform, intent) {
         "dns-remote-0".to_string()
     } else {
         "local".to_string()
     }
+}
+
+/// Whether `dns` is the Windows TUN shape this build must repair.
+///
+/// Two things break a system-proxy build on a network that filters 853: the
+/// parser injects a marked IP anchor and points `final` at it, and UDP
+/// upstreams are rewritten to DoT on 853. Either way there is no `local`
+/// server and every node server name resolves through the filtered port.
+///
+/// A provider DoH resolver on 443 keeps its own `final` and is left alone.
+fn is_tun_dot_dns_block(dns: &Value) -> bool {
+    let Some(final_tag) = dns_final_tag(dns) else {
+        return false;
+    };
+    dns.get("servers")
+        .and_then(Value::as_array)
+        .is_some_and(|servers| {
+            servers.iter().any(|server| {
+                dns_server_has_tag(server, &final_tag)
+                    && (server_is_marked_dot_anchor(server) || is_dot_server(server))
+            })
+        })
+}
+
+fn server_is_marked_dot_anchor(server: &Value) -> bool {
+    server
+        .get(BUILTIN_DOT_ANCHOR_FIELD)
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Whether the server is DoT (`tls` on 853), the port the TUN shape pins.
+fn is_dot_server(server: &Value) -> bool {
+    server.get("type").and_then(Value::as_str) == Some("tls")
+        && server.get("server_port").and_then(Value::as_u64) == Some(853)
+}
+
+/// Make sure a non-TUN Windows build can fall back to the OS resolver.
+///
+/// A cached profile parsed by an older build carries the Windows TUN DoT shape:
+/// no `local` server, every upstream on port 853, and rules that the parser
+/// pointed at the DoT anchor. Without a TUN peer those public resolvers are the
+/// only path, so a network that filters 853 leaves every node server name
+/// unresolved. Prepending `local` and moving `final` back to it restores the OS
+/// path; the block's own servers still answer for rules that name them.
+///
+/// Only the 853-only shape is repaired ([`is_tun_dot_dns_block`]); a block that
+/// already has a `local` server or keeps its own resolver is left alone.
+fn ensure_local_dns_resolver(dns: &mut Value) {
+    if dns_has_local_server(dns) || !is_tun_dot_dns_block(dns) {
+        return;
+    }
+    let Some(previous_final) = dns_final_tag(dns) else {
+        return;
+    };
+    let Some(servers) = dns.get_mut("servers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // A domain-hosted server needs a bootstrap resolver. The TUN parse pointed
+    // it at the DoT anchor, which is exactly the 853-only path being repaired.
+    for server in servers.iter_mut() {
+        if server.get("domain_resolver").and_then(Value::as_str) == Some(previous_final.as_str()) {
+            if let Some(obj) = server.as_object_mut() {
+                obj.insert("domain_resolver".into(), json!("local"));
+            }
+        }
+    }
+    servers.insert(0, json!({ "type": "local", "tag": "local" }));
+    if let Some(obj) = dns.as_object_mut() {
+        obj.insert("final".into(), json!("local"));
+    }
+    // Rules the TUN parse pointed at the DoT `final` are auto-generated
+    // (fake-ip-filter suffixes); they follow the resolver that now owns
+    // `final`. Nested `logical` rules are rewritten too.
+    rewire_dns_rule_server(dns.get_mut("rules"), &previous_final);
+}
+
+/// Point every rule naming `tag` at `local`, including `logical` sub-rules.
+fn rewire_dns_rule_server(rules: Option<&mut Value>, tag: &str) {
+    let Some(rules) = rules.and_then(Value::as_array_mut) else {
+        return;
+    };
+    for rule in rules.iter_mut() {
+        if rule.get("server").and_then(Value::as_str) == Some(tag) {
+            if let Some(obj) = rule.as_object_mut() {
+                obj.insert("server".into(), json!("local"));
+            }
+        }
+        rewire_dns_rule_server(rule.get_mut("rules"), tag);
+    }
+}
+
+/// Drop the marked built-in DoT anchor from a non-TUN Windows block.
+///
+/// The parser injects the anchor because a TUN capture cannot use `local`. A
+/// system-proxy build has no TUN peer: rewriting the anchor to the probed pair
+/// would add the 853 endpoints this build just avoided, so the anchor is
+/// removed. Anything that named it moves to `local`, and `local` is added when
+/// the block still needs a bootstrap resolver at all.
+fn strip_builtin_dot_anchor(dns: &mut Value) {
+    let anchor_tags: Vec<String> = dns
+        .get("servers")
+        .and_then(Value::as_array)
+        .map(|servers| {
+            servers
+                .iter()
+                .filter(|server| server_is_marked_dot_anchor(server))
+                .filter_map(|server| server.get("tag").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if anchor_tags.is_empty() {
+        return;
+    }
+    let names_anchor = |tag: &str| anchor_tags.iter().any(|anchor| anchor == tag);
+    let final_is_anchor = dns_final_tag(dns).is_some_and(|tag| names_anchor(&tag));
+    let resolver_is_anchor = dns
+        .get("servers")
+        .and_then(Value::as_array)
+        .is_some_and(|servers| {
+            servers.iter().any(|server| {
+                server
+                    .get("domain_resolver")
+                    .and_then(Value::as_str)
+                    .is_some_and(names_anchor)
+            })
+        });
+    let rule_is_anchor = anchor_tags
+        .iter()
+        .any(|anchor| dns_rules_name_server(dns.get("rules"), anchor));
+
+    let Some(servers) = dns.get_mut("servers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    servers.retain(|server| !server_is_marked_dot_anchor(server));
+    // Removing the anchor can leave a domain-hosted server without a bootstrap
+    // resolver. `local` backs that role for a build with no TUN peer.
+    if !final_is_anchor
+        && !resolver_is_anchor
+        && !rule_is_anchor
+        && !servers.iter().any(server_needs_bootstrap)
+    {
+        return;
+    }
+    if !servers
+        .iter()
+        .any(|server| dns_server_has_tag(server, "local"))
+    {
+        servers.insert(0, json!({ "type": "local", "tag": "local" }));
+    }
+    for server in servers.iter_mut() {
+        let names_removed_anchor = server
+            .get("domain_resolver")
+            .and_then(Value::as_str)
+            .is_some_and(names_anchor);
+        if names_removed_anchor || server_needs_bootstrap(server) {
+            if let Some(obj) = server.as_object_mut() {
+                obj.insert("domain_resolver".into(), json!("local"));
+            }
+        }
+    }
+    if final_is_anchor {
+        if let Some(obj) = dns.as_object_mut() {
+            obj.insert("final".into(), json!("local"));
+        }
+    }
+    for anchor in &anchor_tags {
+        rewire_dns_rule_server(dns.get_mut("rules"), anchor);
+    }
+}
+
+/// Whether a domain-hosted server has no bootstrap resolver of its own.
+fn server_needs_bootstrap(server: &Value) -> bool {
+    server.get("domain_resolver").is_none()
+        && server
+            .get("server")
+            .and_then(Value::as_str)
+            .is_some_and(|host| host.parse::<std::net::IpAddr>().is_err())
+}
+
+/// Whether any rule, including `logical` sub-rules, names `tag` as its server.
+fn dns_rules_name_server(rules: Option<&Value>, tag: &str) -> bool {
+    let Some(rules) = rules.and_then(Value::as_array) else {
+        return false;
+    };
+    rules.iter().any(|rule| {
+        rule.get("server").and_then(Value::as_str) == Some(tag)
+            || dns_rules_name_server(rule.get("rules"), tag)
+    })
 }
 
 /// Merge template + subscription profile into a sing-box config object.
@@ -779,7 +988,7 @@ pub fn build_runtime_config_with_dot(
         .profile
         .dns
         .clone()
-        .unwrap_or_else(|| minimal_dns_block_for(input.platform, dot));
+        .unwrap_or_else(|| minimal_dns_block_for(input.platform, input.capture_intent, dot));
 
     // Legacy profiles parsed before the `dns.listen` removal may still carry the
     // internal listen key; strip it defensively so cached profiles keep building.
@@ -788,11 +997,24 @@ pub fn build_runtime_config_with_dot(
     }
     ice_config_guard::retain_allowed_dns_servers(&mut dns);
     if !dns_block_is_usable(&dns) {
-        dns = minimal_dns_block_for(input.platform, dot);
+        dns = minimal_dns_block_for(input.platform, input.capture_intent, dot);
     }
+    // A profile parsed by an older build carries the Windows TUN DoT shape
+    // (upstreams dialed on 853, no `local`). Cached profiles persist that
+    // shape, so a system-proxy build must recover: without a TUN peer the OS
+    // resolver is reachable, and a DoT-only block strands every node server
+    // name whenever the network filters port 853.
+    //
     // A Windows profile with only domain DNS gets one built-in IP anchor at
-    // parse time. Point that anchor at the probed resolvers and drop the marker.
-    apply_selected_dot_anchor(&mut dns, dot);
+    // parse time. A TUN build points that anchor at the probed resolvers; a
+    // system-proxy build drops it, since rewriting it would re-add the 853
+    // endpoints the repair just removed.
+    if input.platform.is_windows() && !windows_tun_dns(input.platform, input.capture_intent) {
+        strip_builtin_dot_anchor(&mut dns);
+        ensure_local_dns_resolver(&mut dns);
+    } else {
+        apply_selected_dot_anchor(&mut dns, dot);
+    }
     // DNS `geosite` matchers resolve to the same bundled files as route rules,
     // adding a set definition when no route rule declared it.
     expand_dns_geosite_rules(&mut dns, &mut rule_sets, RuleSetSources::of(input));
@@ -830,21 +1052,25 @@ pub fn build_runtime_config_with_dot(
     }
 
     // sing-box 1.12+: a domain in `address` must resolve through a domain
-    // resolver. macOS uses `local`, which backs the OS resolver; Windows uses
-    // the route default instead, since `local` re-enters the TUN and a
-    // proxy-detoured resolver would loop on its own server name.
-    if input.platform.is_windows() {
-        if let Some(resolver) = windows_default_domain_resolver(&dns) {
-            route
-                .as_object_mut()
-                .unwrap()
-                .insert("default_domain_resolver".into(), json!(resolver));
-        }
-    } else if dns_has_local_server(&dns) {
+    // resolver. macOS uses `local`, which backs the OS resolver; a Windows TUN
+    // capture uses the route default instead, since `local` re-enters the TUN
+    // and a proxy-detoured resolver would loop on its own server name. A
+    // Windows system-proxy build has no TUN peer, so it stays on `local` — but
+    // only when the block actually has one; provider DNS without `local` keeps
+    // the tagged-server fallback.
+    let default_resolver =
+        if !windows_tun_dns(input.platform, capture_intent) && dns_has_local_server(&dns) {
+            Some("local".to_string())
+        } else if input.platform.is_windows() {
+            windows_default_domain_resolver(&dns)
+        } else {
+            None
+        };
+    if let Some(resolver) = default_resolver {
         route
             .as_object_mut()
             .unwrap()
-            .insert("default_domain_resolver".into(), json!("local"));
+            .insert("default_domain_resolver".into(), json!(resolver));
     }
 
     validate_route_refs(&route, &tag_set)?;

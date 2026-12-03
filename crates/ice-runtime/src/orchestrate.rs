@@ -302,13 +302,19 @@ pub fn patch_selected_tag_default(
 }
 
 /// Resolvers for this config build. `chosen` is the TUN transition's pair.
-/// A Windows build with no pair probes and keeps the fallback if that probe
-/// cannot run. Other platforms do not use the selection.
-fn dot_for_build(platform: HostPlatform, chosen: Option<SelectedDot>) -> SelectedDot {
+///
+/// Only a Windows TUN capture consumes the selection; a system-proxy build keeps
+/// the OS resolver, so probing public DoT there would only strand DNS on a
+/// network that filters port 853. Other platforms do not use the selection.
+fn dot_for_build(
+    platform: HostPlatform,
+    intent: CaptureIntent,
+    chosen: Option<SelectedDot>,
+) -> SelectedDot {
     if let Some(chosen) = chosen {
         return chosen;
     }
-    if platform.is_windows() {
+    if ice_config::windows_tun_dns(platform, intent) {
         crate::dot_probe::dot_resolvers_for_config()
     } else {
         SelectedDot::fallback()
@@ -379,7 +385,7 @@ pub(crate) fn generate_config_with_dot(
                 &template,
                 capture_intent,
                 platform,
-                dot_for_build(platform, dot),
+                dot_for_build(platform, capture_intent, dot),
             )?;
             return write_config_if_changed(&app_paths.config(), &app_paths.config_bak(), &config);
         }
@@ -394,7 +400,7 @@ pub(crate) fn generate_config_with_dot(
             &template,
             capture_intent,
             platform,
-            dot_for_build(platform, dot),
+            dot_for_build(platform, capture_intent, dot),
         )?;
         return write_config_if_changed(&app_paths.config(), &app_paths.config_bak(), &config);
     }
@@ -417,7 +423,7 @@ pub(crate) fn generate_config_with_dot(
             shared_root: None,
             platform,
         },
-        dot_for_build(platform, dot),
+        dot_for_build(platform, capture_intent, dot),
     )?;
     write_config_if_changed(&app_paths.config(), &app_paths.config_bak(), &config)
 }

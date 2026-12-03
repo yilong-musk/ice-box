@@ -31,7 +31,7 @@ pub use build::{
     config_to_pretty_json, invalidate_geoip_code_cache, minimal_dns_block,
     restore_runtime_config_from_bak, rule_never_takes_effect, share_singbox_config,
     share_singbox_document, tun_dns_hijack_rule, tun_reserved_rules, validate_config,
-    validate_config_for_intent, validate_template, write_runtime_config_bytes,
+    validate_config_for_intent, validate_template, windows_tun_dns, write_runtime_config_bytes,
     write_runtime_config_file, ConfigError,
 };
 pub use bundled_rule_set::{
