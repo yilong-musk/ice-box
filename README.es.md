@@ -14,7 +14,7 @@ Cliente proxy ligero para macOS, Windows, Linux y Android — construido sobre [
 [![CI](https://img.shields.io/github/actions/workflow/status/yilong-musk/ice-box/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/yilong-musk/ice-box/actions/workflows/ci.yml)
 [![Downloads](https://img.shields.io/github/downloads/yilong-musk/ice-box/total?style=flat-square)](https://github.com/yilong-musk/ice-box/releases)
 [![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-007ec6?style=flat-square)](#instalación)
-[![Core](https://img.shields.io/badge/sing--box-1.14.4-6f42c1?style=flat-square)](https://github.com/SagerNet/sing-box)
+[![Core](https://img.shields.io/badge/sing--box-1.14.7-6f42c1?style=flat-square)](https://github.com/SagerNet/sing-box)
 [![License](https://img.shields.io/github/license/yilong-musk/ice-box?style=flat-square)](LICENSE)
 
 [**Descargar**](https://github.com/yilong-musk/ice-box/releases/latest) · [**Demo en vivo**](https://yilong-musk.github.io/ice-box/) · [Instalación](#instalación) · [CLI](#cli) · [Desarrollo](#desarrollo) · [Documentación](#documentación) · [Registro de cambios](CHANGELOG.md)

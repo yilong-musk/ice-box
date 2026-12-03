@@ -513,7 +513,7 @@ proxies:
             value["experimental"]["clash_api"]
                 .get("mode_list")
                 .is_none(),
-            "mode_list must not be emitted (rejected by pinned sing-box 1.14.4)"
+            "mode_list must not be emitted (rejected by pinned sing-box 1.14.7)"
         );
     }
 
