@@ -136,6 +136,12 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
   echo "== linux bundle verifier fixtures =="
   bash "$ROOT/scripts/test-verify-linux-bundles.sh"
 
+  echo "== macOS bundle verifier fixtures =="
+  bash "$ROOT/scripts/test-verify-macos-bundle.sh"
+
+  echo "== Windows bundle verifier fixtures =="
+  bash "$ROOT/scripts/test-verify-windows-bundle.sh"
+
   echo "== CLI archive verifier fixtures =="
   bash "$ROOT/scripts/test-verify-cli-archive.sh"
 

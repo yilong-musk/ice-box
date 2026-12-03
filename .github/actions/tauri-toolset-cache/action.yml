@@ -1,0 +1,44 @@
+name: Tauri toolset cache
+description: Restore the NSIS or AppImage toolset for the installed Tauri CLI version.
+
+inputs:
+  kind:
+    description: Toolset to cache (nsis or appimage).
+    required: true
+  arch:
+    description: Architecture segment used in the cache key.
+    required: true
+
+outputs:
+  cache-hit:
+    description: Whether the toolset cache was restored.
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate toolset kind
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+      run: |
+        case "$KIND" in
+        nsis | appimage) ;;
+        *)
+          echo "unsupported toolset kind: $KIND" >&2
+          exit 1
+          ;;
+        esac
+
+    - name: Resolve Tauri CLI version
+      id: cli
+      shell: bash
+      working-directory: apps/desktop
+      run: echo "version=$(node -p "require('@tauri-apps/cli/package.json').version")" >>"$GITHUB_OUTPUT"
+
+    - name: Restore Tauri toolset
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ inputs.kind == 'nsis' && '~/AppData/Local/tauri' || '~/.cache/tauri' }}
+        key: tauri-${{ inputs.kind }}-${{ runner.os }}-${{ inputs.arch }}-${{ steps.cli.outputs.version }}

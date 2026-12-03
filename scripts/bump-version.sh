@@ -175,7 +175,9 @@ grep -n 'versionCode' "$MOBILE_TAURI_CONF"
 grep -n 'tauri.android' "$ANDROID_PROPERTIES"
 
 echo "== refreshing Cargo.lock =="
-cargo check --workspace --quiet
+# Resolve the workspace without compiling it; the release gate builds the tree
+# right after this script.
+cargo metadata --format-version 1 >/dev/null
 
 echo "== release notes =="
 bash "$ROOT/scripts/release-notes.sh" "$NEW_VERSION"

@@ -805,6 +805,8 @@ run_fixtures_bucket() {
     scripts/test-verify-android-apk.sh \
     scripts/test-check-glibc-floor.sh \
     scripts/test-verify-linux-bundles.sh \
+    scripts/test-verify-macos-bundle.sh \
+    scripts/test-verify-windows-bundle.sh \
     scripts/test-verify-cli-archive.sh \
     scripts/test-install-cli.sh \
     scripts/test-retry-tauri-build.sh; do

@@ -68,7 +68,12 @@ CI runs the `.github/actions/gate-linux` action (full gate) and
 packaging jobs also verify both `.deb` and extracted `.AppImage` payloads and
 the glibc 2.35 floor via `scripts/verify-linux-bundles.sh` and
 `scripts/check-glibc-floor.sh`, covered by `scripts/test-verify-linux-bundles.sh`
-and `scripts/test-check-glibc-floor.sh` in the fixture suite). The release
+and `scripts/test-check-glibc-floor.sh` in the fixture suite). macOS and
+Windows bundles are verified by `scripts/verify-macos-bundle.sh` and
+`scripts/verify-windows-bundle.sh` in both CI and the release workflow.
+Documentation-only pull requests skip the macOS/Windows test and build jobs;
+their required aggregate checks still pass, while the Linux, Android, gate, and
+audit jobs keep running. The release
 workflow does not re-run the gate: its preflight requires those CI checks to
 have passed on the release commit (`scripts/verify-ci-status.sh`), runs
 `scripts/release-preflight.sh` before any build, and runs

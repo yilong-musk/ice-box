@@ -15,6 +15,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   back to `Fixes and improvements`.
 - A failed or cancelled `Release` workflow now opens or updates a GitHub issue
   with the run, tag/draft state, job results, and recovery steps.
+- Release builds reuse the Android libbox and Rust caches already populated by
+  the main-branch Android release dry run, and `bump-version.sh` refreshes
+  `Cargo.lock` with `cargo metadata` instead of compiling the workspace.
+- `release.sh` checks the new version against every local tag and published
+  GitHub release before running the full local gate.
+- macOS and Windows bundle verification and the Tauri toolset cache now live in
+  shared scripts and a composite action used by both CI and the release
+  workflow, so the two pipelines cannot drift apart.
+- Documentation-only pull requests skip the macOS and Windows test/build jobs;
+  their required aggregate checks still pass, while the required Linux,
+  Android, gate, and audit checks keep running.
 
 ## [0.4.3] - 2026-12-03
 

@@ -172,7 +172,7 @@ bash scripts/bump-version.sh 0.1.2
 
 The script rewrites every version source above, verifies each pattern was found,
 moves the changelog's Unreleased section to the new version (step 2), refreshes
-`Cargo.lock` (`cargo check --workspace --quiet`), and prints the release body.
+`Cargo.lock` (`cargo metadata --format-version 1`), and prints the release body.
 It is all or nothing: when any step fails, every file it wrote (including
 `CHANGELOG.md`) is restored, so the same command works again after the fix.
 `release.sh`, `bump-version.sh`, `changelog-release.sh`, and the preflight all
@@ -219,7 +219,9 @@ bash scripts/capture-docs.sh
 The release runs the full local gate rather than the scoped default. The gate
 does not touch documentation screenshots; `capture-docs.sh` recaptures them when
 the version or the UI changed, and screenshots the landing-page showcase for
-the README product shot on every run.
+the README product shot on every run. `release.sh` also runs the local preflight
+before the gate, including the newer-than check against every local tag and
+published GitHub release; the workflow repeats it with paginated data.
 
 The capture scripts write the desktop and phone screenshots plus their version
 files to `docs/images/`. Those intermediates are ignored by git; commit only the
