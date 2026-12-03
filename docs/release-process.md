@@ -486,7 +486,10 @@ pin the same version for `dtolnay/rust-toolchain`;
 `.github/` differs (a `toolchain:` input, quoted or not, a
 `dtolnay/rust-toolchain@<version>` ref, or a `rustup` install/default), or when
 a `dtolnay/rust-toolchain@stable` step has no `toolchain:` input, so bump them
-together. `scripts/fetch-singbox.sh` pins a git ref and verifies SHA-256
+together. The libbox Go toolchain is pinned in `.go-version`. Android jobs
+read that file through `go-version-file`; `scripts/check-go-version.sh` (run
+by both gates) fails when an `actions/setup-go` step sets `go-version`
+directly or points at another file. `scripts/fetch-singbox.sh` pins a git ref and verifies SHA-256
 against `third_party/sing-box/CHECKSUMS.sha256`; the committed checksum
 file is the trust root.
 
