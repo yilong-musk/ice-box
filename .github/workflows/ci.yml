@@ -34,7 +34,7 @@ jobs:
       docs_only: ${{ github.event_name == 'pull_request' && steps.filter.outputs.code == 'false' }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@v4
         id: filter
         with:
           filters: |
