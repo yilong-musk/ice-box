@@ -5,34 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-
-- The macOS app icon no longer sits on the system's grey plate. macOS 26 and
-  later normalize every app icon into its own 1024 px grid (an opaque 824 px
-  rounded square inset 100 px, radius 185.4) and set art that does not fill it
-  on a grey rounded plate. The bundle shipped the bare switch on a transparent
-  canvas, so Finder showed the plate while the app was closed; a runtime
-  `setApplicationIconImage` override drew the bare artwork in the Dock while it
-  ran, which made the icon change when the app quit. `app-icon.png` is now drawn
-  on a white plate in Apple's grid
-  (`docs/brand/switch-logo/tools/mac-app-icon.swift`) before `tauri icon`
-  generates the set, and the override is gone so the running and closed icons
-  come from the same system pipeline.
-
-- Windows system-proxy mode no longer emits the TUN DNS shape. The public
-  DNS-over-TLS pair the TUN path must use was also applied to a system-proxy
-  build, which has no TUN peer: any network that filters port 853 then failed
-  every node server name lookup while the app itself started cleanly. A
-  system-proxy build keeps the OS resolver (`local`), and the config builder
-  repairs cached profiles that an older build persisted in the TUN shape (no
-  `local`, `final` on a marked or 853 DoT anchor) by restoring the `local`
-  server, `final`, and the `domain_resolver` / rule references that pointed at
-  the DoT anchor. Only that shape is repaired: a provider resolver on another
-  port keeps its own `final`. The built-in IP anchor is removed instead of
-  rewritten, so no DoT endpoint survives outside TUN, and the DoT probe now
-  runs only for a Windows TUN build.
-
-## [0.4.3] - 2026-12-02
+## [0.4.3] - 2026-12-03
 
 ### Fixed
 
@@ -52,6 +25,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `scripts/check-nsis-install-identity.sh` freezes the installer identity in
   both gates, and `scripts/verify-nsis-in-place-update.sh` replays a pre-0.4.2
   upgrade in the Windows release build.
+- Windows system-proxy mode no longer emits the TUN DNS shape. The public
+  DNS-over-TLS pair the TUN path must use was also applied to a system-proxy
+  build, which has no TUN peer: any network that filters port 853 then failed
+  every node server name lookup while the app itself started cleanly. A
+  system-proxy build keeps the OS resolver (`local`), and the config builder
+  repairs cached profiles that an older build persisted in the TUN shape (no
+  `local`, `final` on a marked or 853 DoT anchor) by restoring the `local`
+  server, `final`, and the `domain_resolver` / rule references that pointed at
+  the DoT anchor. Only that shape is repaired: a provider resolver on another
+  port keeps its own `final`. The built-in IP anchor is removed instead of
+  rewritten, so no DoT endpoint survives outside TUN, and the DoT probe now
+  runs only for a Windows TUN build.
+- The macOS app icon no longer sits on the system's grey plate. macOS 26 and
+  later normalize every app icon into its own 1024 px grid (an opaque 824 px
+  rounded square inset 100 px, radius 185.4) and set art that does not fill it
+  on a grey rounded plate. The bundle shipped the bare switch on a transparent
+  canvas, so Finder showed the plate while the app was closed; a runtime
+  `setApplicationIconImage` override drew the bare artwork in the Dock while it
+  ran, which made the icon change when the app quit. `app-icon.png` is now drawn
+  on a white plate in Apple's grid
+  (`docs/brand/switch-logo/tools/mac-app-icon.swift`) before `tauri icon`
+  generates the set, and the override is gone so the running and closed icons
+  come from the same system pipeline.
 
 ## [0.4.2] - 2026-12-01
 
