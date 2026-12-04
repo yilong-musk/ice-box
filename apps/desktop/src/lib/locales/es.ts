@@ -542,6 +542,7 @@ export const es: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "El argumento de TUN no es válido",
   "error.tun.config_rejected": "Se rechazó una configuración de TUN insegura",
   "error.tun.helper_stale": "El servicio auxiliar está desactualizado",
+  "error.tun.helper_session_mismatch": "La sesión del auxiliar no coincide con el núcleo en ejecución",
   "error.tun.helper_install_failed": "Error al instalar el servicio auxiliar",
   "error.tun.helper_install_cancelled": "Se canceló la instalación del servicio auxiliar",
   "error.tun.helper_not_ready": "El servicio auxiliar no está listo",

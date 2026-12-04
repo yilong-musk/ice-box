@@ -179,7 +179,7 @@ fn temp_state_with_rules(label: &str, rules: Vec<serde_json::Value>) -> AppState
 fn collect_status_does_not_block_on_core_lock() {
     let state = std::sync::Arc::new(temp_state_with_node("orch1-status"));
     *state.helper_probe_cache.lock().unwrap() = Some((Instant::now(), false));
-    let _ = crate::helper_install::helper_core_stale(state.capture.resource_dir());
+    let _ = crate::helper_install::helper_stale(state.capture.resource_dir());
     let _ = cached_tun_task_ready(&state);
     collect_status(state.as_ref()).expect("warmup");
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
@@ -746,7 +746,7 @@ fn collect_status_does_not_block_on_held_proxy_lock() {
     // of the bundled core (macOS helper drift) and the Windows scheduled-
     // task pin probe (`schtasks /Query /XML`, easily >500ms on CI). The
     // poll itself must stay cheap and must not wait on `state.proxy`.
-    let _ = crate::helper_install::helper_core_stale(state.capture.resource_dir());
+    let _ = crate::helper_install::helper_stale(state.capture.resource_dir());
     let _ = cached_tun_task_ready(&state);
     let _guard = state.proxy.lock().unwrap();
     let started = std::time::Instant::now();

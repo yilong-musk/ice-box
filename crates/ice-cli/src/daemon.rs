@@ -228,7 +228,7 @@ pub fn run_daemon_with_signal(opts: DaemonOptions, signal: ShutdownSignal) -> i3
     {
         let warmup_resource = resource_dir.clone();
         std::thread::spawn(move || {
-            let _ = helper_install::helper_core_stale(warmup_resource.as_deref());
+            let _ = helper_install::helper_stale(warmup_resource.as_deref());
         });
     }
 

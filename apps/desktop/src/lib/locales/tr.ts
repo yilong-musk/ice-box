@@ -535,6 +535,7 @@ export const tr: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "TUN argümanı geçersiz",
   "error.tun.config_rejected": "Güvenli olmayan TUN yapılandırması reddedildi",
   "error.tun.helper_stale": "Yardımcı bileşen güncel değil",
+  "error.tun.helper_session_mismatch": "Yardımcı oturumu çalışan çekirdekle eşleşmiyor",
   "error.tun.helper_install_failed": "Yardımcı kurulamadı",
   "error.tun.helper_install_cancelled": "Yardımcı kurulumu iptal edildi",
   "error.tun.helper_not_ready": "Yardımcı hazır değil",

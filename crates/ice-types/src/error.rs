@@ -100,6 +100,7 @@ error_codes! {
     TunInvalidArgument => "tun.invalid_argument",
     TunConfigRejected => "tun.config_rejected",
     TunHelperStale => "tun.helper_stale",
+    TunHelperSessionMismatch => "tun.helper_session_mismatch",
     TunHelperInstallFailed => "tun.helper_install_failed",
     TunHelperInstallCancelled => "tun.helper_install_cancelled",
     TunHelperNotReady => "tun.helper_not_ready",

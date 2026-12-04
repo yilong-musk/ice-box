@@ -458,21 +458,43 @@ fn wait_for_helper_ready(data_dir: &Path) -> Result<(), AppError> {
     ))
 }
 
-// --- Core version drift (one installed core version at a time) -----------
+// --- Installed helper drift ------------------------------------------------
 //
-// The helper runs the root-owned core copy it installed and pinned. When the
-// app ships a new sing-box, that copy must be replaced (the elevated
-// `install` mode overwrites it, so only one version ever exists on disk).
-// The bundle copy changes only across app rebuilds (process restart), so its
-// hash is cached once; the installed copy changes only via the elevated
-// install/uninstall modes, which reset its cache explicitly. The drift check
-// drives the macOS helper refresh gate, so the drift machinery compiles on
-// macOS only; the hashing primitives stay available in tests everywhere
-// (host-free, temp-file based).
+// The helper runs the root-owned core and helper binary it installed. When
+// this app ships a new copy, the elevated installer replaces both. Bundle
+// hashes are fixed for this process. Installed hashes change only through
+// install/uninstall, which reset the cache. A missing hash is not a mismatch:
+// nothing installed is "not installed", and a bundle this process cannot see
+// is not evidence the installed copy is old.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 static BUNDLE_CORE_SHA: OnceLock<Option<String>> = OnceLock::new();
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+static BUNDLE_HELPER_SHA: OnceLock<Option<String>> = OnceLock::new();
 static INSTALLED_CORE_SHA: Mutex<Option<Option<String>>> = Mutex::new(None);
+static INSTALLED_HELPER_SHA: Mutex<Option<Option<String>>> = Mutex::new(None);
+static HELPER_REFRESH: Mutex<()> = Mutex::new(());
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn cached_file_sha(slot: &Mutex<Option<Option<String>>>, path: &Path) -> Option<String> {
+    let mut guard = slot.lock().expect("helper sha lock");
+    if let Some(cached) = guard.as_ref() {
+        return cached.clone();
+    }
+    let value = if path.is_file() {
+        sha256_of_file(path)
+    } else {
+        None
+    };
+    *guard = Some(value.clone());
+    value
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn bundle_file_sha(slot: &OnceLock<Option<String>>, path: Option<PathBuf>) -> Option<String> {
+    slot.get_or_init(|| path.and_then(|path| sha256_of_file(&path)))
+        .clone()
+}
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn sha256_of_file(path: &Path) -> Option<String> {
@@ -485,46 +507,52 @@ fn sha256_of_file(path: &Path) -> Option<String> {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn bundle_core_sha(resource_dir: Option<&Path>) -> Option<String> {
-    BUNDLE_CORE_SHA
-        .get_or_init(|| {
-            crate::orchestrate::resolve_binary(resource_dir)
-                .ok()
-                .and_then(|path| sha256_of_file(&path))
-        })
-        .clone()
+    bundle_file_sha(
+        &BUNDLE_CORE_SHA,
+        crate::orchestrate::resolve_binary(resource_dir).ok(),
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn bundle_helper_sha(resource_dir: Option<&Path>) -> Option<String> {
+    bundle_file_sha(&BUNDLE_HELPER_SHA, helper_binary(resource_dir))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn installed_helper_sha() -> Option<String> {
+    cached_file_sha(
+        &INSTALLED_HELPER_SHA,
+        Path::new(ice_tun_sys::install_paths::HELPER_BIN_DEST),
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn installed_core_sha() -> Option<String> {
-    let mut slot = INSTALLED_CORE_SHA.lock().expect("helper sha lock");
-    match slot.as_ref() {
-        Some(cached) => cached.clone(),
-        None => {
-            let path = Path::new(ice_tun_sys::install_paths::CORE_BIN_DEST);
-            let value = if path.is_file() {
-                sha256_of_file(path)
-            } else {
-                None
-            };
-            *slot = Some(value.clone());
-            value
-        }
-    }
+    cached_file_sha(
+        &INSTALLED_CORE_SHA,
+        Path::new(ice_tun_sys::install_paths::CORE_BIN_DEST),
+    )
 }
 
-/// Clear the cached installed-core hash after an elevated install/uninstall
-/// (the root-owned copy changed).
-pub fn reset_helper_core_cache() {
+/// Clear the cached installed helper and core hashes after an elevated
+/// install or uninstall (the root-owned copies changed).
+pub fn reset_helper_digest_cache() {
     *INSTALLED_CORE_SHA.lock().expect("helper sha lock") = None;
+    *INSTALLED_HELPER_SHA.lock().expect("helper sha lock") = None;
 }
 
-/// Whether the installed root-owned core differs from the app's bundled core.
-/// True means the helper would still run the previous core version: TUN
-/// activation is blocked until the elevated install refreshes the copy.
-pub fn helper_core_stale(resource_dir: Option<&Path>) -> bool {
+/// Whether the installed root-owned helper or core differs from this app.
+/// True blocks TUN until the elevated install refreshes the copy. A missing
+/// install is not stale.
+pub fn helper_stale(resource_dir: Option<&Path>) -> bool {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        cores_differ(&bundle_core_sha(resource_dir), &installed_core_sha())
+        copies_stale(
+            &bundle_core_sha(resource_dir),
+            &installed_core_sha(),
+            &bundle_helper_sha(resource_dir),
+            &installed_helper_sha(),
+        )
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -533,13 +561,56 @@ pub fn helper_core_stale(resource_dir: Option<&Path>) -> bool {
     }
 }
 
-/// Host-free comparison (tested with temp files).
+/// Reinstall the helper when its root-owned core or helper binary does not
+/// match the copy in this app. The system authorization dialog is the same
+/// one Settings uses. Headless mode returns the stale error instead of
+/// prompting. A missing helper (nothing installed) is not stale and is left
+/// for the user to install.
+pub fn refresh_helper_if_stale(
+    host: &impl crate::application::AppHost,
+    state: &AppState,
+) -> Result<(), AppError> {
+    let _refresh = HELPER_REFRESH
+        .lock()
+        .map_err(|_| AppError::new(ErrorCode::LockPoisoned, "helper refresh lock poisoned"))?;
+    if !helper_stale(state.capture.resource_dir()) {
+        return Ok(());
+    }
+    if !host.interactive_elevation() {
+        return Err(AppError::new(
+            ErrorCode::TunHelperStale,
+            "the installed helper does not match this app: update the helper in Settings first",
+        ));
+    }
+    install_helper_use_case(host, state)?;
+    if helper_stale(state.capture.resource_dir()) {
+        return Err(AppError::new(
+            ErrorCode::TunHelperStale,
+            "the installed helper still does not match this app after refresh",
+        ));
+    }
+    Ok(())
+}
+
+/// Host-free comparison (tested with temp files). A missing hash on either
+/// side is not a mismatch: an absent install is "not installed", and a bundle
+/// the process cannot see is not evidence the installed copy is old.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn cores_differ(bundle: &Option<String>, installed: &Option<String>) -> bool {
+fn digests_differ(bundle: &Option<String>, installed: &Option<String>) -> bool {
     match (bundle, installed) {
         (Some(bundle), Some(installed)) => bundle != installed,
         _ => false,
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn copies_stale(
+    bundle_core: &Option<String>,
+    installed_core: &Option<String>,
+    bundle_helper: &Option<String>,
+    installed_helper: &Option<String>,
+) -> bool {
+    digests_differ(bundle_core, installed_core) || digests_differ(bundle_helper, installed_helper)
 }
 
 /// Install the helper (Settings, CLI, and MCP `install_tun_helper`), then drop
@@ -639,7 +710,7 @@ pub fn install_helper_inner(
     ];
     let outcome = run_elevated(&helper, &args)?;
     parse_outcome(outcome)?;
-    reset_helper_core_cache();
+    reset_helper_digest_cache();
     // The daemon may not have bound its socket yet (launchctl bootstrap
     // returns before the process is serving); wait for it so the backend
     // refresh below actually probes a reachable helper. Unix-only: the helper
@@ -725,7 +796,7 @@ pub fn uninstall_helper_inner(
     let args = ["uninstall", data_dir.to_str().unwrap_or_default()];
     let outcome = run_elevated(&helper, &args)?;
     parse_outcome(outcome)?;
-    reset_helper_core_cache();
+    reset_helper_digest_cache();
     state.capture.refresh_backend()?;
     Ok(())
 }
@@ -780,6 +851,18 @@ mod tests {
     }
 
     #[test]
+    fn either_installed_binary_mismatch_is_stale() {
+        let same = Some("aa".to_string());
+        let other = Some("bb".to_string());
+        let missing = None;
+        assert!(!copies_stale(&same, &same, &same, &same));
+        assert!(copies_stale(&same, &other, &same, &same));
+        assert!(copies_stale(&same, &same, &same, &other));
+        assert!(!copies_stale(&missing, &same, &missing, &other));
+        assert!(!copies_stale(&same, &missing, &same, &missing));
+    }
+
+    #[test]
     fn helper_binary_rejects_empty_marker_files() {
         let dir = std::env::temp_dir().join(format!(
             "ice-box-helper-bin-{}",
@@ -801,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn cores_differ_only_when_both_hashes_exist_and_differ() {
+    fn digests_differ_only_when_both_hashes_exist_and_differ() {
         let dir = std::env::temp_dir().join(format!(
             "ice-box-core-drift-{}",
             std::time::SystemTime::now()
@@ -821,14 +904,14 @@ mod tests {
         let same_sha = sha256_of_file(&dir.join("same"));
 
         // Version change (both exist, different content) -> stale.
-        assert!(cores_differ(&old_sha, &new_sha));
-        assert!(cores_differ(&new_sha, &old_sha));
+        assert!(digests_differ(&old_sha, &new_sha));
+        assert!(digests_differ(&new_sha, &old_sha));
         // Same content -> not stale.
-        assert!(!cores_differ(&same_sha, &same_sha));
-        // Missing installed core -> not stale (helper absent or broken).
-        assert!(!cores_differ(&old_sha, &None));
-        assert!(!cores_differ(&None, &old_sha));
-        assert!(!cores_differ(&None, &None));
+        assert!(!digests_differ(&same_sha, &same_sha));
+        // Missing installed copy -> not stale (helper absent or broken).
+        assert!(!digests_differ(&old_sha, &None));
+        assert!(!digests_differ(&None, &old_sha));
+        assert!(!digests_differ(&None, &None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -535,6 +535,7 @@ export const vi: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "Tham số TUN không hợp lệ",
   "error.tun.config_rejected": "Đã từ chối cấu hình TUN không an toàn",
   "error.tun.helper_stale": "Trình trợ giúp đã lỗi thời",
+  "error.tun.helper_session_mismatch": "Phiên của trình trợ giúp không khớp với lõi đang chạy",
   "error.tun.helper_install_failed": "Không thể cài đặt trình trợ giúp",
   "error.tun.helper_install_cancelled": "Đã hủy cài đặt trình trợ giúp",
   "error.tun.helper_not_ready": "Trình trợ giúp chưa sẵn sàng",

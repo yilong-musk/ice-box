@@ -529,6 +529,7 @@ export const zhTw: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "TUN 參數無效",
   "error.tun.config_rejected": "已拒絕不安全的 TUN 設定",
   "error.tun.helper_stale": "輔助元件版本過舊",
+  "error.tun.helper_session_mismatch": "輔助元件的工作階段與正在執行的核心不符",
   "error.tun.helper_install_failed": "輔助元件安裝失敗",
   "error.tun.helper_install_cancelled": "已取消安裝輔助元件",
   "error.tun.helper_not_ready": "輔助元件未就緒",

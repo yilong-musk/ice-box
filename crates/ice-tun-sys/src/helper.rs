@@ -15,8 +15,8 @@ use std::time::Duration;
 use crate::coordinator::CoreCoordinator;
 use crate::error::{ErrorCode, TunError};
 use crate::helper_protocol::{
-    decode_response, encode_request, validate_config_path, HelperCommand, HelperRequest,
-    HelperResponse, DEFAULT_SOCKET_PATH,
+    decode_response, encode_request, is_core_session, validate_config_path, HelperCommand,
+    HelperRequest, HelperResponse, CORE_SESSION_FILE, DEFAULT_SOCKET_PATH,
 };
 
 /// Env override for the helper socket path (dev runners, tests, and the
@@ -143,6 +143,12 @@ fn helper_io_timed_out(err: &std::io::Error) -> bool {
     )
 }
 
+fn read_core_session(data_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join(CORE_SESSION_FILE)).ok()?;
+    let session = raw.trim();
+    is_core_session(session).then(|| session.to_string())
+}
+
 fn map_helper_io(what: &str, err: std::io::Error) -> TunError {
     if helper_io_timed_out(&err) {
         TunError::new(
@@ -161,6 +167,10 @@ pub struct HelperCoreCoordinator {
     socket: PathBuf,
     token: String,
     data_dir: PathBuf,
+    /// Session returned by the `Start` this process issued. A coordinator
+    /// created later reads [`CORE_SESSION_FILE`] instead. The client never
+    /// writes that file.
+    session: Option<String>,
 }
 
 impl HelperCoreCoordinator {
@@ -171,6 +181,7 @@ impl HelperCoreCoordinator {
             socket,
             token,
             data_dir,
+            session: None,
         }
     }
 
@@ -182,6 +193,7 @@ impl HelperCoreCoordinator {
             socket: helper_socket_path(),
             token: helper_token(data_dir)?,
             data_dir: data_dir.to_path_buf(),
+            session: None,
         })
     }
 
@@ -232,7 +244,20 @@ impl CoreCoordinator for HelperCoreCoordinator {
                 ok: true,
                 pid: Some(pid),
                 ..
-            } => Ok(*pid),
+            } => {
+                let Some(stored) = response
+                    .session
+                    .clone()
+                    .filter(|value| is_core_session(value))
+                else {
+                    return Err(TunError::new(
+                        ErrorCode::TunApplyFailed,
+                        "helper started the core but returned no session",
+                    ));
+                };
+                self.session = Some(stored);
+                Ok(*pid)
+            }
             HelperResponse {
                 ok: true,
                 pid: None,
@@ -248,10 +273,17 @@ impl CoreCoordinator for HelperCoreCoordinator {
     }
 
     fn stop(&mut self) -> Result<(), TunError> {
-        let response = self.request_with_timeout(HelperCommand::Stop, STOP_TIMEOUT)?;
+        let session = self
+            .session
+            .clone()
+            .or_else(|| read_core_session(&self.data_dir));
+        let response = self.request_with_timeout(HelperCommand::Stop { session }, STOP_TIMEOUT)?;
         match response.into_error() {
             Some(err) => Err(err),
-            None => Ok(()),
+            None => {
+                self.session = None;
+                Ok(())
+            }
         }
     }
 

@@ -528,6 +528,7 @@ export const zh: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "TUN 参数无效",
   "error.tun.config_rejected": "已拒绝不安全的 TUN 配置",
   "error.tun.helper_stale": "辅助组件版本过旧",
+  "error.tun.helper_session_mismatch": "辅助组件的会话和正在运行的核心不一致",
   "error.tun.helper_install_failed": "辅助组件安装失败",
   "error.tun.helper_install_cancelled": "已取消安装辅助组件",
   "error.tun.helper_not_ready": "辅助组件未就绪",

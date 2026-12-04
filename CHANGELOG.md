@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- An installed helper whose core or helper binary does not match the app is
+  refreshed through the normal authorization dialog at launch and again when
+  TUN is enabled. Linux falls back from `pkexec` to `sudo` when no polkit
+  agent is available. Stopping the elevated core requires the session from
+  the start that launched it.
 - Bundle sing-box 1.14.7. Android libbox builds use `.go-version`
   (1.26.11, the toolchain that release was built with). 1.14.7's `go.mod`
   requires Go 1.26.

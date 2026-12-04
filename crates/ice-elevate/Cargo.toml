@@ -7,7 +7,7 @@ description = "macOS AuthorizationServices elevation for the unsigned helper ins
 
 [dependencies]
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "0.2"
 
 [lints]

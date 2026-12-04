@@ -533,6 +533,7 @@ export const en = {
   "error.tun.invalid_argument": "TUN argument is invalid",
   "error.tun.config_rejected": "Rejected an unsafe TUN configuration",
   "error.tun.helper_stale": "Helper component is out of date",
+  "error.tun.helper_session_mismatch": "Helper session does not match the running core",
   "error.tun.helper_install_failed": "Failed to install the helper",
   "error.tun.helper_install_cancelled": "Helper install was cancelled",
   "error.tun.helper_not_ready": "Helper is not ready",

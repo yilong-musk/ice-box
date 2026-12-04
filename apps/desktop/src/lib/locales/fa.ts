@@ -541,6 +541,7 @@ export const fa: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "پارامتر TUN نامعتبر است",
   "error.tun.config_rejected": "پیکربندی ناامن TUN رد شد",
   "error.tun.helper_stale": "نسخه سرویس کمکی قدیمی است",
+  "error.tun.helper_session_mismatch": "نشست سرویس کمکی با هسته در حال اجرا یکی نیست",
   "error.tun.helper_install_failed": "نصب سرویس کمکی ناموفق بود",
   "error.tun.helper_install_cancelled": "نصب سرویس کمکی لغو شد",
   "error.tun.helper_not_ready": "سرویس کمکی آماده نیست",

@@ -542,6 +542,7 @@ export const id: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "Argumen TUN tidak valid",
   "error.tun.config_rejected": "Menolak konfigurasi TUN yang tidak aman",
   "error.tun.helper_stale": "Komponen helper sudah usang",
+  "error.tun.helper_session_mismatch": "Sesi helper tidak cocok dengan inti yang sedang berjalan",
   "error.tun.helper_install_failed": "Gagal memasang helper",
   "error.tun.helper_install_cancelled": "Pemasangan helper dibatalkan",
   "error.tun.helper_not_ready": "Helper belum siap",

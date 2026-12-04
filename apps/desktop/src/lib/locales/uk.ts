@@ -547,6 +547,7 @@ export const uk: Record<MessageKey, string> = {
   "error.tun.invalid_argument": "Некоректний аргумент TUN",
   "error.tun.config_rejected": "Відхилено небезпечну конфігурацію TUN",
   "error.tun.helper_stale": "Компонент помічника застарів",
+  "error.tun.helper_session_mismatch": "Сесія помічника не збігається з запущеним ядром",
   "error.tun.helper_install_failed": "Не вдалося встановити помічник",
   "error.tun.helper_install_cancelled": "Встановлення помічника скасовано",
   "error.tun.helper_not_ready": "Помічник не готовий",

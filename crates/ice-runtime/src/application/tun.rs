@@ -176,8 +176,8 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn ensure_tun_elevation_inner(_app: &impl AppHost, _state: &AppState) -> Result<(), AppError> {
-    Ok(())
+pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Result<(), AppError> {
+    crate::helper_install::refresh_helper_if_stale(app, state)
 }
 
 #[cfg(target_os = "windows")]

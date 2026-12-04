@@ -17,7 +17,7 @@ use ice_types::{ErrorCode, TunError};
 /// Protocol version; the daemon rejects mismatched `v` values. Bumped when
 /// a command is added so an older installed daemon fails with a clear
 /// version mismatch instead of a decode error.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Hard cap for one request or response line (16 KiB).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024;
 /// Socket path constants used by the daemon and the client. The daemon owns
@@ -27,6 +27,20 @@ pub const DEFAULT_SOCKET_PATH: &str = crate::install_paths::SOCKET_PATH;
 /// Hard cap on `SetDns` server count (defence in depth; macOS typically
 /// uses one or two resolvers).
 pub const MAX_DNS_SERVERS: usize = 4;
+/// File name, inside the app data dir, of the session the helper published
+/// for the last successful `Start`. The next process reads it so it can
+/// `Stop` that core. The helper is the only writer. Mode `0600`.
+pub const CORE_SESSION_FILE: &str = "helper-core-session";
+
+/// A core session is 32 lowercase hex characters (16 random bytes). The
+/// helper mints one at `Start` and `Stop` must repeat it while that core is
+/// still running.
+pub fn is_core_session(session: &str) -> bool {
+    session.len() == 32
+        && session
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 /// Commands the helper accepts (`docs/tun.md`: narrow surface, nothing else).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,10 +49,18 @@ pub enum HelperCommand {
     /// Liveness + auth probe; returns the running pid, if any.
     Status,
     /// Start the core with the given config path (must be inside the
-    /// installed data directory). Returns the spawned pid.
+    /// installed data directory). The helper mints a session, publishes it,
+    /// and returns it with the spawned pid.
     Start { config: String },
-    /// Stop the core (TERM→KILL grace), idempotent.
-    Stop,
+    /// Stop the core (TERM→KILL grace). While that core is still running,
+    /// `session` must be the one `Start` stored; a missing or different
+    /// session is rejected and the core stays up. With no live child the
+    /// daemon still reclaims an orphan from the pid file and ignores
+    /// `session`, because a restarted daemon no longer has it.
+    Stop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
     /// Set the system DNS servers of one named network service. An empty
     /// `servers` list clears the per-service DNS override ("Empty"), which
     /// restores the DHCP-assigned resolvers.
@@ -124,6 +146,9 @@ pub struct HelperResponse {
     pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Session stored by a successful `Start`. Absent on every other command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 impl HelperResponse {
@@ -133,6 +158,17 @@ impl HelperResponse {
             pid,
             code: None,
             message: None,
+            session: None,
+        }
+    }
+
+    pub fn started(pid: u32, session: String) -> Self {
+        Self {
+            ok: true,
+            pid: Some(pid),
+            code: None,
+            message: None,
+            session: Some(session),
         }
     }
 
@@ -142,6 +178,7 @@ impl HelperResponse {
             pid: None,
             code: Some(err.code.as_str().to_string()),
             message: Some(err.message.clone()),
+            session: None,
         }
     }
 
@@ -253,6 +290,30 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn core_session_is_32_lowercase_hex() {
+        assert!(is_core_session("0123456789abcdef0123456789abcdef"));
+        assert!(!is_core_session("0123456789ABCDEF0123456789abcdef"));
+        assert!(!is_core_session("0123456789abcdef"));
+        assert!(!is_core_session("0123456789abcdef0123456789abcdef0"));
+        assert!(!is_core_session("gggggggggggggggggggggggggggggggg"));
+    }
+
+    #[test]
+    fn stop_session_roundtrips_present_or_absent() {
+        for session in [None, Some("0123456789abcdef0123456789abcdef".to_string())] {
+            let req = HelperRequest {
+                v: PROTOCOL_VERSION,
+                token: "secret".into(),
+                command: HelperCommand::Stop { session },
+            };
+            let bytes = encode_request(&req).unwrap();
+            let parsed: HelperRequest =
+                serde_json::from_str(&String::from_utf8(bytes).unwrap()).unwrap();
+            assert_eq!(parsed, req);
+        }
     }
 
     #[test]
