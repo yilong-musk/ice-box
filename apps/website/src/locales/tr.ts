@@ -92,6 +92,7 @@ export const tr: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 veya üzeri",
   "download.android.note":
     "Henüz hiçbir uygulama mağazasında değil. Android sorduğunda bu kaynaktan kuruluma izin verin.",
+  "cli.title": "İşlemi tamamen Agent'ınıza bırakın",
   "download.cli.subtitle":
     "macOS, Windows ve Linux için arayüzsüz CLI ve arka plan servisi — ajanlar, sunucular ve betikler için.",
   "download.cli.shellAria": "CLI kurulum komutunu seçin",

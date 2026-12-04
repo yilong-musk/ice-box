@@ -92,6 +92,7 @@ export const fr: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 ou ultérieur",
   "download.android.note":
     "Pas encore sur les boutiques d'applications. Lorsqu'Android vous le demande, autorisez les installations depuis cette source.",
+  "cli.title": "Laissez votre Agent s'en charger entièrement",
   "download.cli.subtitle":
     "CLI et démon sans interface pour macOS, Windows et Linux — conçus pour les agents, serveurs et scripts.",
   "download.cli.shellAria": "Choisir la commande d'installation CLI",

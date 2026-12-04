@@ -92,6 +92,7 @@ export const fa: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 یا جدیدتر",
   "download.android.note":
     "هنوز در فروشگاه‌های برنامه منتشر نشده است. هنگام درخواست Android، نصب از این منبع را مجاز کنید.",
+  "cli.title": "کار را کاملاً به ایجنت بسپارید",
   "download.cli.subtitle":
     "CLI و سرویس بدون رابط گرافیکی برای macOS، Windows و Linux — ساخته شده برای ایجنت‌ها، سرورها و اسکریپت‌ها.",
   "download.cli.shellAria": "انتخاب دستور نصب CLI",

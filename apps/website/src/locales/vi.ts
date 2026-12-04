@@ -92,6 +92,7 @@ export const vi: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 trở lên",
   "download.android.note":
     "Chưa có trên cửa hàng ứng dụng nào. Khi Android hỏi, hãy cho phép cài đặt từ nguồn này.",
+  "cli.title": "Giao toàn bộ thao tác cho Agent",
   "download.cli.subtitle":
     "CLI và daemon không giao diện cho macOS, Windows và Linux — dành cho Agent, máy chủ và script tự động.",
   "download.cli.shellAria": "Chọn lệnh cài đặt CLI",
