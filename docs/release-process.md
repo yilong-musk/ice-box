@@ -451,14 +451,15 @@ GitHub:
   organization"). Leave `creation` out of the ruleset, or keep pushing tags by
   hand. A signed-tag requirement rules out the manual `release` mode, because
   the workflow's tags are unsigned.
-- **Branch protection**: keep the required checks on `main`. The `main`
-  ruleset currently requires ten contexts:
-  `gate (linux)`, `gate + build (macOS dmg)`, `gate + build (Windows nsis)`,
-  `build (Linux x64)`, `build (Linux arm64)`, `build (Android debug apk)`,
-  `cargo deny`, `dependency boundaries (ice-runtime)`,
-  `dependency boundaries (ice-cli)`, and `dependency boundaries (ice-app)`.
-  `scripts/verify-ci-status.sh` reads them from the ruleset, so this list is
-  documentation, not configuration.
+- **Branch protection**: keep the required checks on `main`. Point the
+  ruleset at `gate (linux)`, `ci`, and `audit` (drop the individual Linux,
+  Android, macOS, Windows, cargo deny, and dependency-boundary contexts).
+  `ci` passes only when the packaging jobs that apply to that event succeeded:
+  all of them on a push to `main`, the Linux and Android builds on a
+  docs-only pull request, and none of them on a website-only pull request.
+  `audit` is the same idea for `cargo deny` and the dependency-boundary jobs.
+  `scripts/verify-ci-status.sh` reads the contexts from the ruleset, so a
+  release follows whatever the ruleset still lists.
 - **Secrets**: set `TAURI_SIGNING_PRIVATE_KEY`,
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and

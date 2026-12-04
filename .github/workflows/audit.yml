@@ -14,8 +14,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: audit scope
+    runs-on: ubuntu-latest
+    outputs:
+      website_only: ${{ steps.scope.outputs.website_only }}
+      website_deps: ${{ steps.scope.outputs.website_deps }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/change-scope
+        id: scope
+
   cargo-deny:
     name: cargo deny
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.website_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -25,6 +38,8 @@ jobs:
 
   dependency-boundaries:
     name: dependency boundaries (${{ matrix.crate }})
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.website_only != 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -45,6 +60,11 @@ jobs:
 
   npm-audit:
     name: npm audit (${{ matrix.app }})
+    needs: scope
+    if: >-
+      needs.scope.result == 'success' &&
+      (needs.scope.outputs.website_only != 'true' ||
+        (matrix.app == 'website' && needs.scope.outputs.website_deps == 'true'))
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -183,3 +203,22 @@ jobs:
           }
           console.log("npm audit: OK (no unignored high/critical advisories)");
           JS
+
+  # Required once the main ruleset points at this name. A website-only pull
+  # request skips cargo deny and the dependency boundaries; this job accepts
+  # that skip. Push to main requires both to succeed.
+  audit:
+    name: audit
+    needs: [scope, cargo-deny, dependency-boundaries]
+    if: always() && !cancelled() && needs.scope.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Required audit jobs passed
+        env:
+          MODE: audit
+          WEBSITE_ONLY: ${{ needs.scope.outputs.website_only }}
+          RESULT_SCOPE: ${{ needs.scope.result }}
+          RESULT_DENY: ${{ needs.cargo-deny.result }}
+          RESULT_BOUNDARIES: ${{ needs.dependency-boundaries.result }}
+        run: bash scripts/check-ci-job-results.sh

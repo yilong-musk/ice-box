@@ -34,6 +34,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Documentation-only pull requests skip the macOS and Windows test/build jobs;
   their required aggregate checks still pass, while the required Linux,
   Android, gate, and audit checks keep running.
+- Website-only pull requests run the Linux gate's frontend half. Packaging,
+  cargo deny, and the dependency-boundary jobs stay queued off; `ci` and
+  `audit` record that those skips were expected. A push to `main` still runs
+  the full set.
 
 ## [0.4.3] - 2026-12-03
 

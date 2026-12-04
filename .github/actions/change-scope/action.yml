@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Change scope
+description: Classify a pull request as docs-only or website-only. Pushes are neither.
+
+outputs:
+  docs_only:
+    description: Pull request changes only documentation.
+    value: ${{ steps.flags.outputs.docs_only }}
+  website_only:
+    description: Pull request changes only the website, aside from documentation.
+    value: ${{ steps.flags.outputs.website_only }}
+  website_deps:
+    description: Pull request changes the website manifest or lockfile.
+    value: ${{ steps.flags.outputs.website_deps }}
+
+runs:
+  using: composite
+  steps:
+    - uses: dorny/paths-filter@v4
+      id: filter
+      with:
+        filters: |
+          code:
+            - '**'
+            - '!*.md'
+            - '!**/*.md'
+            - '!docs/**'
+            - '!LICENSE'
+            - '!NOTICE'
+            - '!CHANGELOG.md'
+          website:
+            - 'apps/website/**'
+          website_deps:
+            - 'apps/website/package.json'
+            - 'apps/website/package-lock.json'
+          outside:
+            - '**'
+            - '!apps/website/**'
+            - '!*.md'
+            - '!**/*.md'
+            - '!docs/**'
+            - '!LICENSE'
+            - '!NOTICE'
+            - '!CHANGELOG.md'
+
+    - name: Set scope flags
+      id: flags
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        CODE: ${{ steps.filter.outputs.code }}
+        WEBSITE: ${{ steps.filter.outputs.website }}
+        OUTSIDE: ${{ steps.filter.outputs.outside }}
+        WEBSITE_DEPS: ${{ steps.filter.outputs.website_deps }}
+      run: |
+        docs_only=false
+        website_only=false
+        website_deps=false
+        if [[ "$EVENT_NAME" == "pull_request" ]]; then
+          if [[ "$CODE" == "false" ]]; then
+            docs_only=true
+          fi
+          if [[ "$WEBSITE" == "true" && "$OUTSIDE" == "false" ]]; then
+            website_only=true
+          fi
+          if [[ "$WEBSITE_DEPS" == "true" ]]; then
+            website_deps=true
+          fi
+        fi
+        {
+          echo "docs_only=$docs_only"
+          echo "website_only=$website_only"
+          echo "website_deps=$website_deps"
+        } >> "$GITHUB_OUTPUT"
+        echo "change-scope: docs_only=$docs_only website_only=$website_only website_deps=$website_deps"

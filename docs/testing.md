@@ -72,8 +72,13 @@ and `scripts/test-check-glibc-floor.sh` in the fixture suite). macOS and
 Windows bundles are verified by `scripts/verify-macos-bundle.sh` and
 `scripts/verify-windows-bundle.sh` in both CI and the release workflow.
 Documentation-only pull requests skip the macOS/Windows test and build jobs;
-their required aggregate checks still pass, while the Linux, Android, gate, and
-audit jobs keep running. The release
+their aggregate checks still pass, while the Linux, Android, gate, and audit
+jobs keep running. Website-only pull requests (every change under
+`apps/website/`, documentation alongside it is ignored) run `gate (linux)` with
+`GATE_SCOPE=frontend` and do not queue packaging, cargo deny, or the dependency
+boundary jobs. The `ci` and `audit` jobs accept those skips. A push to `main`
+always runs the full set, and both aggregates fail unless that full set passed.
+The release
 workflow does not re-run the gate: its preflight requires those CI checks to
 have passed on the release commit (`scripts/verify-ci-status.sh`), runs
 `scripts/release-preflight.sh` before any build, and runs
