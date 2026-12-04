@@ -92,6 +92,7 @@ export const id: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 atau lebih baru",
   "download.android.note":
     "Belum tersedia di toko aplikasi mana pun. Saat Android meminta izin, izinkan pemasangan dari sumber ini.",
+  "cli.title": "Serahkan sepenuhnya kepada Agent",
   "download.cli.subtitle":
     "CLI dan daemon tanpa GUI untuk macOS, Windows, dan Linux — dirancang untuk Agent, server, dan skrip.",
   "download.cli.shellAria": "Pilih perintah pemasangan CLI",

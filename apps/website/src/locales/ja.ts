@@ -92,6 +92,7 @@ export const ja: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 以降",
   "download.android.note":
     "アプリストアでは未配信です。インストール時に Android から確認が出たら、この提供元からのインストールを許可してください。",
+  "cli.title": "操作は Agent にすべて任せる",
   "download.cli.subtitle":
     "macOS、Windows、Linux 向けのヘッドレス CLI とデーモン。Agent、サーバー、スクリプト自動化に対応します。",
   "download.cli.shellAria": "CLI インストールコマンドを選択",

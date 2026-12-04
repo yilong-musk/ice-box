@@ -92,6 +92,7 @@ export const ar: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 أو أحدث",
   "download.android.note":
     "غير متوفر في أي متجر تطبيقات بعد. عندما يطلب Android ذلك، اسمح بالتثبيت من هذا المصدر.",
+  "cli.title": "اترك التشغيل بالكامل للوكيل",
   "download.cli.subtitle":
     "واجهة سطر أوامر وخدمة خلفية بلا واجهة رسومية لأنظمة macOS وWindows وLinux — مصممة للوكلاء والخوادم والسكربتات.",
   "download.cli.shellAria": "اختر أمر تثبيت CLI",

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Headless CLI download card. Loaded after style.css so these rules win over
+/* Headless CLI install card. Loaded after style.css so these rules win over
    the shared .button metrics. */
 
 .download-cli-card {
   max-width: 960px;
-  margin: 20px auto 0;
+  margin: 0 auto;
   padding: 26px 32px 24px;
   border-radius: 20px;
   background: var(--card);
@@ -23,21 +23,11 @@
 .download-cli-head {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 14px;
 }
 
-.download-cli-title {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.025em;
-}
-
-.download-cli-subtitle {
-  margin-top: 5px;
-  color: var(--muted);
-  font-size: 14.5px;
-  line-height: 1.5;
+.download-cli-head .download-arch-group {
+  margin-inline-start: auto;
 }
 
 .download-cli-command {

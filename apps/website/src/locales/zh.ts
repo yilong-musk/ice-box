@@ -90,6 +90,7 @@ export const zh: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 或更高",
   "download.android.note":
     "暂未上架应用商店，安装时请按系统提示允许来自此来源的应用。",
+  "cli.title": "完全交由Agent操作",
   "download.cli.subtitle":
     "面向 macOS、Windows 与 Linux 的无头 CLI 与守护进程，适用于 Agent、服务器和自动化脚本。",
   "download.cli.shellAria": "选择 CLI 安装命令",

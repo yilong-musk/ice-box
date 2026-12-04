@@ -91,6 +91,7 @@ export const en = {
   "download.android.requires": "Android 14 or later",
   "download.android.note":
     "Not on any app store yet. When Android asks, allow installs from this source.",
+  "cli.title": "Leave it entirely to your Agent",
   "download.cli.subtitle":
     "Headless CLI and daemon for macOS, Windows, and Linux — built for Agents, servers, and scripts.",
   "download.cli.shellAria": "Choose CLI install command",
