@@ -8,5 +8,13 @@ description = "Host-free Windows TUN scheduled-task pin (sha256, XML render/pars
 [dependencies]
 sha2 = "0.10"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Shell",
+] }
+
 [lints]
 workspace = true

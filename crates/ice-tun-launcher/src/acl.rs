@@ -4,38 +4,65 @@
 //! Directories are wiped before recreate so a pre-created ProgramData owner
 //! cannot keep WRITE_DAC across `std::fs::copy`.
 
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 pub use ice_tun_pin::ProtectedUsersAccess as UsersAccess;
 
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+fn unlink_reparse_point(path: &Path) -> Result<(), ()> {
+    std::fs::remove_dir(path)
+        .or_else(|_| std::fs::remove_file(path))
+        .map_err(|_| ())
+}
+
 pub fn wipe_and_create_dir(path: &Path, users: UsersAccess) -> Result<(), ()> {
-    if path.exists() {
-        let _ = take_ownership(path);
-        // Recursive grant is only to make a pre-existing tree deletable.
-        // The tree that sing-box later reads is locked by [`apply_acl`].
-        let _ = icacls(
-            path,
-            &[
-                "/grant:r".to_string(),
-                format!("{}:(OI)(CI)F", ice_tun_pin::SID_ADMINISTRATORS),
-                "/T".to_string(),
-                "/C".to_string(),
-            ],
-        );
-        std::fs::remove_dir_all(path).map_err(|_| ())?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if is_reparse_point(&meta) {
+            unlink_reparse_point(path)?;
+        } else {
+            let _ = take_ownership(path);
+            // Recursive grant is only to make a pre-existing tree deletable.
+            // The tree that sing-box later reads is locked by [`apply_acl`].
+            let _ = icacls(
+                path,
+                &[
+                    "/grant:r".to_string(),
+                    format!("{}:(OI)(CI)F", ice_tun_pin::SID_ADMINISTRATORS),
+                    "/T".to_string(),
+                    "/C".to_string(),
+                ],
+            );
+            std::fs::remove_dir_all(path).map_err(|_| ())?;
+        }
     }
     std::fs::create_dir_all(path).map_err(|_| ())?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if is_reparse_point(&meta) {
+            return Err(());
+        }
+    }
     take_ownership(path)?;
     apply_acl(path, true, users)?;
     set_owner_administrators(path, true)
 }
 
 pub fn copy_protected_file(src: &Path, dest: &Path, users: UsersAccess) -> Result<(), ()> {
-    let _ = std::fs::remove_file(dest);
+    if let Ok(meta) = std::fs::symlink_metadata(dest) {
+        if is_reparse_point(&meta) {
+            unlink_reparse_point(dest)?;
+        } else {
+            let _ = std::fs::remove_file(dest);
+        }
+    }
     std::fs::copy(src, dest).map_err(|_| ())?;
     apply_acl(dest, false, users)?;
     set_owner_administrators(dest, false)
@@ -69,11 +96,11 @@ fn apply_acl_children(dir: &Path, users: UsersAccess) -> Result<(), ()> {
     for entry in entries {
         let entry = entry.map_err(|_| ())?;
         let child = entry.path();
-        let file_type = entry.file_type().map_err(|_| ())?;
-        if file_type.is_symlink() {
+        let meta = std::fs::symlink_metadata(&child).map_err(|_| ())?;
+        if is_reparse_point(&meta) {
             return Err(());
         }
-        if file_type.is_dir() {
+        if meta.is_dir() {
             apply_acl(&child, true, users)?;
         } else {
             apply_acl_object(&child, false, users)?;
@@ -83,8 +110,10 @@ fn apply_acl_children(dir: &Path, users: UsersAccess) -> Result<(), ()> {
 }
 
 pub fn take_ownership(path: &Path) -> Result<(), ()> {
-    let mut cmd = Command::new("takeown.exe");
-    cmd.args(["/F"]).arg(path).args(["/A", "/R", "/D", "Y"]);
+    let mut cmd = Command::new(ice_tun_pin::system32_tool("takeown.exe"));
+    cmd.args(["/F"])
+        .arg(path)
+        .args(["/A", "/R", "/SKIPSL", "/D", "Y"]);
     match cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -110,7 +139,11 @@ pub fn set_owner_administrators(path: &Path, recursive: bool) -> Result<(), ()> 
 }
 
 pub fn remove_protected_tree(path: &Path) {
-    if !path.exists() {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if is_reparse_point(&meta) {
+        let _ = unlink_reparse_point(path);
         return;
     }
     let _ = take_ownership(path);
@@ -127,8 +160,8 @@ pub fn remove_protected_tree(path: &Path) {
 }
 
 fn icacls(path: &Path, extra: &[String]) -> Result<(), ()> {
-    let mut cmd = Command::new("icacls.exe");
-    cmd.arg(path).args(extra);
+    let mut cmd = Command::new(ice_tun_pin::system32_tool("icacls.exe"));
+    cmd.arg(path).arg("/L").args(extra);
     match cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())

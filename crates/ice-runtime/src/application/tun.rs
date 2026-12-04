@@ -120,9 +120,11 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
             core.display()
         )));
     }
-    // Recreate when the task is missing *or* the stored pin / Command no
-    // longer matches the protected copies (app update, or a replaced binary).
-    if ice_tun_sys::tun_task_exists() && ice_tun_sys::tun_task_pin_matches(&launcher) {
+    // Recreate when the task is missing *or* the stored pin / Command / data_dir
+    // no longer matches the protected copies (app update, or a replaced binary).
+    if ice_tun_sys::tun_task_exists()
+        && ice_tun_sys::tun_task_pin_matches(&launcher, Some(&data_dir))
+    {
         return Ok(());
     }
     let install_args = vec![
@@ -156,7 +158,8 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
     } else {
         run_elevated_launcher(&launcher, &install_args)
     };
-    let pin_ok = ice_tun_sys::tun_task_exists() && ice_tun_sys::tun_task_pin_matches(&launcher);
+    let pin_ok = ice_tun_sys::tun_task_exists()
+        && ice_tun_sys::tun_task_pin_matches(&launcher, Some(&data_dir));
     if let Err(err) = create_result {
         tracing::error!(error = %err.message, "TUN elevation setup failed");
         return Err(err);

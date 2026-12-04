@@ -2060,6 +2060,7 @@ name = "ice-tun-pin"
 version = "0.4.3"
 dependencies = [
  "sha2 0.10.9",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

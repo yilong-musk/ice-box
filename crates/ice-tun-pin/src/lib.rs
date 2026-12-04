@@ -35,11 +35,19 @@ pub const TUN_RUN_SCRIPT_NAME: &str = "ice-tun-run.vbs";
 /// label so a medium-IL client can set it.
 pub const TUN_STOP_EVENT_NAME: &str = r"Global\ice-box-tun-stop";
 
-/// SHA-256 pin of the launcher and the sibling `sing-box.exe`.
+/// Per-user named stop event (`Global\ice-box-tun-stop-<sid>`) so distinct
+/// Windows accounts on the same host cannot squat or signal each other's core.
+pub fn tun_stop_event_name_for_sid(sid: &str) -> String {
+    format!("{TUN_STOP_EVENT_NAME}-{sid}")
+}
+
+/// SHA-256 pin of the launcher, sibling `sing-box.exe`, and optional auxiliary
+/// runtime files (`wintun.dll`, `libcronet.dll`, `ice-tun-run.vbs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunTaskPin {
     pub launcher_sha256: String,
     pub core_sha256: String,
+    pub aux_sha256: Option<String>,
 }
 
 /// argv modes of `ice-tun-launcher.exe`.
@@ -112,15 +120,41 @@ pub fn format_tun_task_pin(launcher_sha256: &str, core_sha256: &str) -> String {
     format!("{TUN_TASK_PIN_PREFIX}{launcher_sha256}:{core_sha256}")
 }
 
+/// Render the full task pin including the auxiliary runtime-files digest
+/// (`wintun.dll`, `libcronet.dll`, `ice-tun-run.vbs`).
+pub fn format_tun_task_pin_full(
+    launcher_sha256: &str,
+    core_sha256: &str,
+    aux_sha256: &str,
+) -> String {
+    format!("{TUN_TASK_PIN_PREFIX}{launcher_sha256}:{core_sha256}:{aux_sha256}")
+}
+
 pub fn parse_tun_task_pin(description: &str) -> Option<TunTaskPin> {
     let rest = description.trim().strip_prefix(TUN_TASK_PIN_PREFIX)?;
-    let (launcher, core) = rest.split_once(':')?;
+    let mut parts = rest.split(':');
+    let launcher = parts.next()?;
+    let core = parts.next()?;
+    let aux = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
     if !is_sha256_hex(launcher) || !is_sha256_hex(core) {
         return None;
     }
+    let aux_sha256 = match aux {
+        Some(value) => {
+            if !is_sha256_hex(value) {
+                return None;
+            }
+            Some(value.to_ascii_lowercase())
+        }
+        None => None,
+    };
     Some(TunTaskPin {
         launcher_sha256: launcher.to_ascii_lowercase(),
         core_sha256: core.to_ascii_lowercase(),
+        aux_sha256,
     })
 }
 
@@ -204,13 +238,93 @@ pub fn parse_data_dir_from_task_args(args: &str) -> Option<PathBuf> {
     None
 }
 
+/// Reject characters that can confuse `WshShell.Run` (`%ENV%` expansion),
+/// `CommandLineToArgvW` quote escaping, or XML/argument parsing.
+pub fn validate_windows_data_dir(data_dir: &Path) -> Result<(), String> {
+    let raw = data_dir
+        .to_str()
+        .ok_or_else(|| "Windows TUN data directory path is not valid UTF-8".to_string())?;
+    if raw.is_empty() {
+        return Err("Windows TUN data directory path is empty".to_string());
+    }
+    if raw
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '"' | '%'))
+    {
+        return Err(
+            "Windows TUN data directory path contains disallowed characters ('\"', '%', or control characters)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Quote a single Windows command-line argument using `CommandLineToArgvW`
+/// rules, always wrapping in `"..."` (matching Task Scheduler XML fixtures) and
+/// doubling backslashes before `"` or the closing quote.
+pub fn quote_windows_arg_always(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..backslashes * 2 + 1 {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 fn split_windows_cmd_args(args: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quote = false;
-    for ch in args.chars() {
+    let mut chars = args.chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
-            '"' => in_quote = !in_quote,
+            '\\' => {
+                let mut count = 1usize;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    count += 1;
+                }
+                if chars.peek() == Some(&'"') {
+                    for _ in 0..count / 2 {
+                        cur.push('\\');
+                    }
+                    if count % 2 == 1 {
+                        chars.next();
+                        cur.push('"');
+                    }
+                } else {
+                    for _ in 0..count {
+                        cur.push('\\');
+                    }
+                }
+            }
+            '"' => {
+                if in_quote && chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quote = !in_quote;
+                }
+            }
             c if c.is_whitespace() && !in_quote => {
                 if !cur.is_empty() {
                     out.push(std::mem::take(&mut cur));
@@ -232,18 +346,70 @@ pub fn command_matches_launcher(command: &str, launcher: &Path) -> bool {
     Path::new(trimmed) == launcher || trimmed.eq_ignore_ascii_case(&launcher.display().to_string())
 }
 
-/// `%ProgramFiles%`, or `C:\Program Files` when the env var is unset.
-pub fn program_files_dir() -> PathBuf {
-    std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+#[cfg(target_os = "windows")]
+fn known_folder_path(folder_id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+
+    let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: `folder_id` is a static Win32 GUID and `raw` receives a CoTaskMem-allocated
+    // NUL-terminated UTF-16 string freed via `CoTaskMemFree` below.
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut raw) };
+    if hr < 0 || raw.is_null() {
+        if !raw.is_null() {
+            // SAFETY: `raw` was allocated by `SHGetKnownFolderPath`.
+            unsafe { CoTaskMemFree(raw.cast()) };
+        }
+        return None;
+    }
+    // SAFETY: `raw` is a valid NUL-terminated UTF-16 buffer returned by Win32.
+    let len = unsafe {
+        let mut n = 0usize;
+        while *raw.add(n) != 0 {
+            n += 1;
+        }
+        n
+    };
+    // SAFETY: `raw` points to `len` valid UTF-16 code units.
+    let path = PathBuf::from(std::ffi::OsString::from_wide(unsafe {
+        std::slice::from_raw_parts(raw, len)
+    }));
+    // SAFETY: `raw` was allocated by `SHGetKnownFolderPath`.
+    unsafe { CoTaskMemFree(raw.cast()) };
+    (!path.as_os_str().is_empty()).then_some(path)
 }
 
-/// `%ProgramData%`, or `C:\ProgramData` when the env var is unset.
+/// System `Program Files` directory. Uses `SHGetKnownFolderPath` on Windows so
+/// an unprivileged process cannot spoof `%ProgramFiles%`.
+pub fn program_files_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("ProgramFiles")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+    }
+}
+
+/// System `ProgramData` directory. Uses `SHGetKnownFolderPath` on Windows so
+/// an unprivileged process cannot spoof `%ProgramData%`.
 pub fn program_data_dir() -> PathBuf {
-    std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+    #[cfg(target_os = "windows")]
+    {
+        known_folder_path(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+    }
 }
 
 /// Protected binaries (`ice-tun-launcher.exe`, `sing-box.exe`, DLLs).
@@ -251,13 +417,26 @@ pub fn protected_bin_dir(program_files: &Path) -> PathBuf {
     program_files.join("ice-box")
 }
 
-/// Admin-owned runtime tree (`run\config.json`, logs, pid).
+/// Admin-owned runtime tree (`run\sing-box.log`, `run\tun-task.pid`, `run\private`).
 pub fn protected_data_dir(program_data: &Path) -> PathBuf {
     program_data.join("ice-box")
 }
 
 pub fn protected_run_dir(program_data: &Path) -> PathBuf {
     protected_data_dir(program_data).join("run")
+}
+
+/// Admin-only subdirectory (`UsersAccess::None`) under `run` holding sanitized
+/// `config.json`, `cache.db`, and staged `rule-sets` so secrets are never
+/// readable via `run`'s `Users:R` inheritance.
+pub fn protected_private_dir(program_data: &Path) -> PathBuf {
+    protected_run_dir(program_data).join("private")
+}
+
+/// Written by the elevated launcher when pre-spawn checks fail in `--data`
+/// mode so the unelevated app fails fast with the real reason.
+pub fn protected_run_error_path(program_data: &Path) -> PathBuf {
+    protected_run_dir(program_data).join("last-run-error.txt")
 }
 
 /// Well-known SIDs used when locking ProgramData copies with `icacls`.
@@ -313,13 +492,44 @@ pub fn protected_run_script_path(program_files: &Path) -> PathBuf {
     protected_bin_dir(program_files).join(TUN_RUN_SCRIPT_NAME)
 }
 
-/// `%SystemRoot%\System32`, or `C:\Windows\System32` when the env var is unset.
+/// System32 directory. Uses `GetSystemDirectoryW` on Windows so an
+/// unprivileged caller cannot hijack `%SystemRoot%` / `%WINDIR%`.
 pub fn windows_system32_dir() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("WINDIR"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("System32")
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+        let mut buf = [0u16; 260];
+        // SAFETY: `buf` is a writable UTF-16 buffer of `buf.len()` elements.
+        let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len > 0 && len < buf.len() {
+            return PathBuf::from(std::ffi::OsString::from_wide(&buf[..len]));
+        }
+        if len >= buf.len() {
+            let mut large = vec![0u16; len + 1];
+            // SAFETY: `large` holds `len + 1` writable UTF-16 code units.
+            let n = unsafe { GetSystemDirectoryW(large.as_mut_ptr(), large.len() as u32) } as usize;
+            if n > 0 && n < large.len() {
+                return PathBuf::from(std::ffi::OsString::from_wide(&large[..n]));
+            }
+        }
+        PathBuf::from(r"C:\Windows\System32")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("WINDIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("System32")
+    }
+}
+
+/// Pinned path to a built-in Windows System32 utility (e.g. `schtasks.exe`,
+/// `icacls.exe`, `takeown.exe`, `taskkill.exe`, `netsh.exe`, `route.exe`).
+pub fn system32_tool(name: &str) -> PathBuf {
+    windows_system32_dir().join(name)
 }
 
 /// GUI-subsystem Microsoft host; no console flash.
@@ -355,10 +565,12 @@ For i = 0 To WScript.Arguments.Count - 1
     End If
   End If
 Next
-If Len(dataDir) = 0 Then
+If Len(dataDir) = 0 Or InStr(dataDir, "%") > 0 Or InStr(dataDir, Chr(34)) > 0 Then
   WScript.Quit 2
 End If
-dataDir = Replace(dataDir, Chr(34), Chr(34) & Chr(34))
+Do While Len(dataDir) > 3 And Right(dataDir, 1) = "\"
+  dataDir = Left(dataDir, Len(dataDir) - 1)
+Loop
 Set sh = CreateObject("WScript.Shell")
 cmd = Chr(34) & launcher & Chr(34) & " --data " & Chr(34) & dataDir & Chr(34)
 WScript.Quit sh.Run(cmd, 0, True)
@@ -373,9 +585,9 @@ fn vbs_string_literal(value: &str) -> String {
 /// `wscript.exe //B "<script>" --data "<dir>"`.
 pub fn wscript_task_arguments(script: &Path, data_dir: &Path) -> String {
     format!(
-        "//B \"{}\" --data \"{}\"",
-        script.display(),
-        data_dir.display()
+        "//B {} --data {}",
+        quote_windows_arg_always(&script.display().to_string()),
+        quote_windows_arg_always(&data_dir.display().to_string())
     )
 }
 
@@ -470,16 +682,31 @@ pub fn path_is_protected_launcher(exe: &Path, program_files: &Path) -> bool {
     )
 }
 
+fn count_xml_open_tags(xml: &str, tag: &str) -> usize {
+    let exact = format!("<{tag}>");
+    let attr = format!("<{tag} ");
+    xml.matches(&exact).count() + xml.matches(&attr).count()
+}
+
 /// `Command` must be the protected launcher, or a Microsoft-signed host
 /// whose Arguments are exactly the installer template (Windows 11 Task
 /// Scheduler rejects some unsigned Exec images with `0x80004005`).
 pub fn verify_task_command(xml: &str, expected_launcher: &Path) -> Result<(), String> {
+    if count_xml_open_tags(xml, "Exec") != 1 || count_xml_open_tags(xml, "Command") != 1 {
+        return Err(
+            "scheduled-task XML must contain exactly one Exec/Command action; re-run elevation setup"
+                .into(),
+        );
+    }
     let command = extract_tun_task_command_from_xml(xml)
         .ok_or_else(|| "scheduled-task XML is missing Exec/Command".to_string())?;
+    let args = extract_tun_task_args_from_xml(xml).unwrap_or_default();
+    if let Some(data_dir) = parse_data_dir_from_task_args(&args) {
+        validate_windows_data_dir(&data_dir)?;
+    }
     if command_matches_launcher(&command, expected_launcher) {
         return Ok(());
     }
-    let args = extract_tun_task_args_from_xml(xml).unwrap_or_default();
     if command_matches_launcher(&command, &wscript_exe()) {
         let script = windows_path_sibling(expected_launcher, TUN_RUN_SCRIPT_NAME)
             .ok_or_else(|| "protected launcher path has no parent".to_string())?;
@@ -572,7 +799,10 @@ fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
 pub fn render_tun_task_xml(launcher: &Path, data_dir: &Path, pin: &str, user_sid: &str) -> String {
     render_tun_task_xml_exec(
         launcher,
-        &format!("--data \"{}\"", data_dir.display()),
+        &format!(
+            "--data {}",
+            quote_windows_arg_always(&data_dir.display().to_string())
+        ),
         pin,
         user_sid,
     )
@@ -750,11 +980,73 @@ pub fn core_beside_launcher(launcher: &Path) -> Option<PathBuf> {
     Some(launcher.parent()?.join("sing-box.exe"))
 }
 
-/// Whether both on-disk binaries match the scheduled-task pin.
+/// Auxiliary files pinned alongside `ice-tun-launcher.exe` and `sing-box.exe`
+/// when present in the directory.
+const PINNED_AUX_FILES: &[&str] = &[TUN_RUN_SCRIPT_NAME, "libcronet.dll", "wintun.dll"];
+
+/// Deterministic SHA-256 summary over the auxiliary runtime files present in
+/// `bin_dir` (`ice-tun-run.vbs`, `libcronet.dll`, `wintun.dll`). Passing
+/// `include_run_script = false` excludes `ice-tun-run.vbs` (for comparing the
+/// bundled app dir, which never contains the generated VBS wrapper).
+pub fn compute_aux_pin(bin_dir: &Path, include_run_script: bool) -> Result<String, String> {
+    let mut hasher = Sha256::new();
+    for name in PINNED_AUX_FILES {
+        if !include_run_script && *name == TUN_RUN_SCRIPT_NAME {
+            continue;
+        }
+        let path = bin_dir.join(name);
+        if path.is_file() {
+            let digest = sha256_of_file(&path)?;
+            hasher.update(name.as_bytes());
+            hasher.update(b"=");
+            hasher.update(digest.as_bytes());
+            hasher.update(b"\n");
+        }
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Whether both on-disk binaries (and optional auxiliary files when `pin.aux_sha256`
+/// is present) match the scheduled-task pin.
 pub fn pin_matches_files(pin: &TunTaskPin, launcher: &Path, core: &Path) -> Result<bool, String> {
     let launcher_sha = sha256_of_file(launcher)?;
     let core_sha = sha256_of_file(core)?;
-    Ok(launcher_sha == pin.launcher_sha256 && core_sha == pin.core_sha256)
+    if launcher_sha != pin.launcher_sha256 || core_sha != pin.core_sha256 {
+        return Ok(false);
+    }
+    if let Some(ref expected_aux) = pin.aux_sha256 {
+        if let Some(dir) = launcher.parent() {
+            let actual_aux = compute_aux_pin(dir, true)?;
+            if &actual_aux != expected_aux {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Compare bundled binaries (which lack the generated `ice-tun-run.vbs`) against
+/// the task pin: verifies launcher, core, and any sibling DLLs match the
+/// protected copies.
+pub fn pin_matches_bundled_binaries(
+    pin: &TunTaskPin,
+    launcher: &Path,
+    core: &Path,
+    protected_dir: &Path,
+) -> Result<bool, String> {
+    let launcher_sha = sha256_of_file(launcher)?;
+    let core_sha = sha256_of_file(core)?;
+    if launcher_sha != pin.launcher_sha256 || core_sha != pin.core_sha256 {
+        return Ok(false);
+    }
+    if let Some(bundled_dir) = launcher.parent() {
+        let bundled_dlls = compute_aux_pin(bundled_dir, false)?;
+        let protected_dlls = compute_aux_pin(protected_dir, false)?;
+        if bundled_dlls != protected_dlls {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -909,6 +1201,7 @@ mod tests {
         let pin = TunTaskPin {
             launcher_sha256: sha256_of_file(&launcher).unwrap(),
             core_sha256: sha256_of_file(&core).unwrap(),
+            aux_sha256: None,
         };
         assert!(pin_matches_files(&pin, &launcher, &core).expect("match"));
         std::fs::write(&core, b"core-replaced").unwrap();
@@ -1252,5 +1545,56 @@ mod tests {
             none.iter().all(|a| !a.contains(SID_USERS)),
             "UsersAccess::None must omit Users: {none:?}"
         );
+    }
+
+    #[test]
+    fn verify_task_command_rejects_multiple_exec_and_percent_data_dir() {
+        let launcher = Path::new(r"C:\Program Files\ice-box\ice-tun-launcher.exe");
+        let multi = format!(
+            "<Task><Actions><Exec><Command>{}</Command><Arguments>--data \"C:\\data\"</Arguments></Exec><Exec><Command>C:\\evil.exe</Command></Exec></Actions></Task>",
+            launcher.display()
+        );
+        assert!(verify_task_command(&multi, launcher).is_err());
+
+        let pct = render_tun_task_xml(
+            launcher,
+            Path::new(r"C:\Users\%TEMP%\icebox"),
+            "ice-box-pin:aa:bb",
+            USER_SID,
+        );
+        assert!(verify_task_command(&pct, launcher).is_err());
+    }
+
+    #[test]
+    fn full_pin_covers_aux_dlls_and_run_script() {
+        let dir = std::env::temp_dir().join(format!(
+            "ice-tun-pin-aux-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let launcher = dir.join("ice-tun-launcher.exe");
+        let core = dir.join("sing-box.exe");
+        let vbs = dir.join(TUN_RUN_SCRIPT_NAME);
+        let dll = dir.join("wintun.dll");
+        std::fs::write(&launcher, b"l").unwrap();
+        std::fs::write(&core, b"c").unwrap();
+        std::fs::write(&vbs, b"v").unwrap();
+        std::fs::write(&dll, b"d").unwrap();
+
+        let rendered = format_tun_task_pin_full(
+            &sha256_of_file(&launcher).unwrap(),
+            &sha256_of_file(&core).unwrap(),
+            &compute_aux_pin(&dir, true).unwrap(),
+        );
+        let parsed = parse_tun_task_pin(&rendered).expect("full pin");
+        assert!(parsed.aux_sha256.is_some());
+        assert!(pin_matches_files(&parsed, &launcher, &core).unwrap());
+
+        std::fs::write(&vbs, b"tampered").unwrap();
+        assert!(!pin_matches_files(&parsed, &launcher, &core).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

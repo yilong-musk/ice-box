@@ -24,6 +24,10 @@ use crate::routes;
 mod netsh_locale;
 
 pub const DEFAULT_WINTUN_NAME: &str = "Wintun";
+/// Non-excluded public CIDRs probed to verify Windows auto-route capture
+/// (RFC1918, CGNAT, and ULA are in `route_exclude_address`).
+pub const WINDOWS_OWNED_ROUTE_PROBES: &[&str] =
+    &["1.0.0.0/8", "8.8.8.0/24", "128.0.0.0/1", "2000::/3"];
 /// `wintun.h`'s `WINTUN_MAX_ADAPTER_NAME`.
 const ADAPTER_NAME_MAX: usize = 128;
 /// Bounded wait for the adapter to appear after the elevated core starts.
@@ -102,7 +106,65 @@ pub trait WindowsHost {
 #[derive(Debug, Default)]
 pub struct ProcessWindowsHost;
 
+#[cfg(target_os = "windows")]
+fn decode_windows_console_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    decode_oem_bytes(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn decode_oem_bytes(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetOEMCP, MultiByteToWideChar};
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    // SAFETY: `GetOEMCP` takes no arguments and cannot fail.
+    let code_page = unsafe { GetOEMCP() };
+    // SAFETY: `bytes` outlives the call and a null destination queries required length.
+    let needed = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `wide` holds `needed` writable UTF-16 code units.
+    let n = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            wide.as_mut_ptr(),
+            needed,
+        )
+    };
+    if n <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&wide[..n as usize]))
+}
+
 fn run_command(program: &str, args: &[&str]) -> Result<CommandOutput, TunError> {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let exe_name = if program.ends_with(".exe") {
+            program.to_string()
+        } else {
+            format!("{program}.exe")
+        };
+        Command::new(ice_tun_pin::system32_tool(&exe_name))
+    };
+    #[cfg(not(target_os = "windows"))]
     let mut command = Command::new(program);
     command.args(args);
     #[cfg(target_os = "windows")]
@@ -119,10 +181,20 @@ fn run_command(program: &str, args: &[&str]) -> Result<CommandOutput, TunError> 
             format!("run {program}: {err}"),
         )
     })?;
+    #[cfg(target_os = "windows")]
+    let (stdout, stderr) = (
+        decode_windows_console_output(&output.stdout),
+        decode_windows_console_output(&output.stderr),
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    );
     Ok(CommandOutput {
         status: output.status.code(),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stdout,
+        stderr,
     })
 }
 
@@ -214,7 +286,6 @@ impl WindowsHost for ProcessWindowsHost {
 
     fn interface_state(&self, name: &str) -> Result<Option<WindowsInterfaceState>, TunError> {
         let listing = self.ipv4_interface_listing()?;
-        let names: Vec<String> = listing.iter().map(|row| row.name.clone()).collect();
         let Some(row) = listing.into_iter().find(|row| row.name == name) else {
             return Ok(None);
         };
@@ -231,14 +302,13 @@ impl WindowsHost for ProcessWindowsHost {
         )?;
         let mut addresses = if v4_out.status == Some(0) {
             parse_netsh_ipv4_addresses(&v4_out.stdout, name)
-        } else if probe_means_interface_gone(
-            &v4_out.stderr,
-            &v4_out.stdout,
-            Some(names.clone()),
-            name,
-        ) {
-            return Ok(None);
         } else {
+            // Re-query the listing after the failed probe so an interface that
+            // disappeared mid-probe is verified gone even on localized Windows.
+            let fresh_names = self.list_interface_names().ok();
+            if probe_means_interface_gone(&v4_out.stderr, &v4_out.stdout, fresh_names, name) {
+                return Ok(None);
+            }
             return Err(probe_error("netsh interface ipv4 show addresses", &v4_out));
         };
 
@@ -256,10 +326,26 @@ impl WindowsHost for ProcessWindowsHost {
         )?;
         if v6_out.status == Some(0) {
             addresses.extend(parse_netsh_ipv6_addresses(&v6_out.stdout, name));
-        } else if probe_means_interface_gone(&v6_out.stderr, &v6_out.stdout, Some(names), name) {
-            return Ok(None);
         } else {
-            return Err(probe_error("netsh interface ipv6 show addresses", &v6_out));
+            let fresh_names = self.list_interface_names().ok();
+            let still_present = fresh_names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|existing| existing == name));
+            if still_present {
+                // An IPv4-only physical NIC (with IPv6 unbound) exits non-zero
+                // on `netsh interface ipv6 show addresses`; keep its IPv4 state
+                // with empty IPv6 addresses so dual-stack locks see missing IPv6
+                // on Wintun while physical NIC discovery still succeeds.
+                tracing::debug!(
+                    interface = name,
+                    "netsh ipv6 show addresses failed for live IPv4 interface; treating IPv6 addresses as empty"
+                );
+            } else if probe_means_interface_gone(&v6_out.stderr, &v6_out.stdout, fresh_names, name)
+            {
+                return Ok(None);
+            } else {
+                return Err(probe_error("netsh interface ipv6 show addresses", &v6_out));
+            }
         }
 
         Ok(Some(WindowsInterfaceState {
@@ -553,26 +639,26 @@ pub fn parse_route_print_v4(output: &str, probe: &str) -> Option<String> {
 }
 
 fn v4_interface_for_probe(rows: &[RoutePrintV4Row], probe: &str) -> Option<String> {
-    let table: Vec<(String, u32)> = rows
+    let table: Vec<(String, u32, u32)> = rows
         .iter()
-        .map(|row| (row.network.clone(), row.netmask_bits))
+        .map(|row| (row.network.clone(), row.netmask_bits, row.metric))
         .collect();
-    let index = routes::longest_prefix_route(&table, probe)?;
+    let index = routes::longest_prefix_route_with_metric(&table, probe)?;
     Some(rows[index].interface_ip.clone())
 }
 
 /// `route print -6` → for the probe address, the `If` column (interface
-/// index) of the most specific matching route.
+/// index) of the most specific matching route (ties broken by lowest metric).
 pub fn parse_route_print_v6(output: &str, probe: &str) -> Option<u32> {
     v6_interface_for_probe(&route_print_v6_rows(output), probe)
 }
 
 fn v6_interface_for_probe(rows: &[RoutePrintV6Row], probe: &str) -> Option<u32> {
-    let table: Vec<(String, u32)> = rows
+    let table: Vec<(String, u32, u32)> = rows
         .iter()
-        .map(|row| (row.destination.clone(), row.prefix_bits))
+        .map(|row| (row.destination.clone(), row.prefix_bits, row.metric))
         .collect();
-    let index = routes::longest_prefix_route(&table, probe)?;
+    let index = routes::longest_prefix_route_with_metric(&table, probe)?;
     Some(rows[index].if_index)
 }
 
@@ -583,6 +669,7 @@ pub struct RoutePrintV4Row {
     pub netmask_bits: u32,
     pub gateway: String,
     pub interface_ip: String,
+    pub metric: u32,
 }
 
 /// Parse the `Active Routes:` section of `route print -4`.
@@ -590,9 +677,10 @@ pub struct RoutePrintV4Row {
 /// Locale-proof: the section markers (`Active Routes:` / `活动路由:`) are
 /// localized, so the table is located structurally — the `=====`-delimited
 /// blocks; the active table is the first block containing valid rows. Row
-/// validity is decided by the dotted netmask token (column 2), which is
-/// locale-independent; the interface-list block and the `Persistent Routes:`
-/// block (English `Persistent Routes:` / zh-CN `永久路由:`) never match.
+/// validity is decided by the dotted netmask token (column 2), and the trailing
+/// `(interface_ip, metric)` pair is anchored from the right so multi-word
+/// localized `"On-link"` gateways (e.g. `"En vínculo"`, `"На связи"`) parse
+/// cleanly.
 pub fn route_print_v4_rows(output: &str) -> Vec<RoutePrintV4Row> {
     for block in route_print_blocks(output) {
         let mut rows = Vec::new();
@@ -604,11 +692,20 @@ pub fn route_print_v4_rows(output: &str) -> Vec<RoutePrintV4Row> {
             let Some(netmask_bits) = routes::dotted_netmask_to_prefix(tokens[1]) else {
                 continue;
             };
+            let Ok(metric) = tokens[tokens.len() - 1].parse::<u32>() else {
+                continue;
+            };
+            let interface_ip = tokens[tokens.len() - 2];
+            if interface_ip.parse::<std::net::Ipv4Addr>().is_err() {
+                continue;
+            }
+            let gateway = tokens[2..tokens.len() - 2].join(" ");
             rows.push(RoutePrintV4Row {
                 network: tokens[0].to_string(),
                 netmask_bits,
-                gateway: tokens[2].to_string(),
-                interface_ip: tokens[3].to_string(),
+                gateway,
+                interface_ip: interface_ip.to_string(),
+                metric,
             });
         }
         if !rows.is_empty() {
@@ -797,9 +894,9 @@ impl WindowsTunBackend {
     fn wait_physical_default_interface(&self) -> Result<String, TunError> {
         let mut last = String::from("no default route");
         for _ in 0..DEFAULT_ROUTE_TRIES {
-            match self.observe_physical_default_interface()? {
-                Some(name) => return Ok(name),
-                None => last = self.default_route_wait_detail()?,
+            match self.inspect_default_interface()? {
+                Ok(name) => return Ok(name),
+                Err(detail) => last = detail,
             }
             std::thread::sleep(Duration::from_millis(DEFAULT_ROUTE_DELAY_MS));
         }
@@ -809,9 +906,9 @@ impl WindowsTunBackend {
         ))
     }
 
-    fn observe_physical_default_interface(&self) -> Result<Option<String>, TunError> {
+    fn inspect_default_interface(&self) -> Result<Result<String, String>, TunError> {
         let Some(identity) = self.host.route_interface("0.0.0.0")? else {
-            return Ok(None);
+            return Ok(Err("no default route".into()));
         };
         let names = self.host.list_interface_names()?;
         for name in names {
@@ -826,33 +923,13 @@ impl WindowsTunBackend {
                 continue;
             }
             if windows_outbound_interface_is_safe(&name) {
-                return Ok(Some(name));
+                return Ok(Ok(name));
             }
-            return Ok(None);
+            return Ok(Err(format!("default route still on {name}")));
         }
-        Ok(None)
-    }
-
-    fn default_route_wait_detail(&self) -> Result<String, TunError> {
-        let Some(identity) = self.host.route_interface("0.0.0.0")? else {
-            return Ok("no default route".into());
-        };
-        let names = self.host.list_interface_names()?;
-        for name in names {
-            let Some(state) = self.host.interface_state(&name)? else {
-                continue;
-            };
-            let owns = state
-                .addresses
-                .iter()
-                .any(|addr| routes::address_key(addr) == identity);
-            if owns {
-                return Ok(format!("default route still on {name}"));
-            }
-        }
-        Ok(format!(
+        Ok(Err(format!(
             "default route identity {identity} is not on a live interface"
-        ))
+        )))
     }
 
     /// Resolve the adapter name: the requested name when free, else a
@@ -974,27 +1051,19 @@ impl WindowsTunBackend {
     }
 
     /// Observe the routes the route table actually resolves to the adapter
-    /// after convergence. Windows auto-route does not use the macOS sub-range
-    /// trick, so the owned set is observed rather than derived from a locked
-    /// constant. Probes a conservative sample of the
-    /// RFC1918 / CGNAT / ULA space; routes that resolve to this adapter's
-    /// addresses (v4) or index (v6) are owned.
+    /// after convergence. Probes non-excluded public IPv4/IPv6 destinations;
+    /// routes that resolve to this adapter's addresses (v4) or index (v6) are
+    /// recorded as owned.
     fn observe_owned_routes(
         &self,
         _name: &str,
         expected_v4: &[String],
         interface_id: &str,
     ) -> Result<Vec<RouteRecord>, TunError> {
-        let destinations = [
-            "10.0.0.0/8",
-            "172.16.0.0/12",
-            "192.168.0.0/16",
-            "100.64.0.0/10",
-            "fdfe:dcba:9876::/126",
-        ];
-        let identities = self.host.route_interfaces(&destinations)?;
+        let destinations = WINDOWS_OWNED_ROUTE_PROBES;
+        let identities = self.host.route_interfaces(destinations)?;
         let mut owned = Vec::new();
-        for (destination, identity) in destinations.into_iter().zip(identities) {
+        for (destination, identity) in destinations.iter().copied().zip(identities) {
             let Some(identity) = identity else {
                 continue;
             };
@@ -1291,7 +1360,38 @@ impl TunBackend for WindowsTunBackend {
                 .all(|address| routes::address_key(address) != identity)
         });
         let interface_gone = state.is_none();
-        let owned_routes_remain = self.owned_routes_remain(applied)?;
+        // Reuse the single `route_interfaces` snapshot above when `applied.routes`
+        // is already covered by `applied.expected_routes` (or when `interface_gone`
+        // is false, where `nothing_owned` is already false).
+        let owned_routes_remain = if !interface_gone {
+            true
+        } else {
+            let owned_dests: Vec<&str> = applied
+                .routes
+                .iter()
+                .filter(|r| r.owned)
+                .map(|r| r.destination.as_str())
+                .collect();
+            if owned_dests.is_empty() {
+                false
+            } else if owned_dests
+                .iter()
+                .all(|d| applied.expected_routes.iter().any(|e| e == d))
+            {
+                applied
+                    .expected_routes
+                    .iter()
+                    .zip(identities.iter())
+                    .any(|(dest, id)| {
+                        owned_dests.contains(&dest.as_str())
+                            && id
+                                .as_deref()
+                                .is_some_and(|ident| Self::identity_is_ours(dest, ident, applied))
+                    })
+            } else {
+                self.owned_routes_remain(applied)?
+            }
+        };
         let nothing_owned = interface_gone && !owned_routes_remain;
         // DNS lock: nothing changed since apply AND the TUN adapter still
         // carries DNS servers (the peers). A probe failure fails closed.
@@ -1427,6 +1527,10 @@ impl TunBackend for WindowsTunBackend {
         } else {
             Ok(RecoveryOutcome::RecoveryRequired)
         }
+    }
+
+    fn stop_elevated_core(&mut self) -> Result<(), TunError> {
+        self.coordinator.stop()
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
