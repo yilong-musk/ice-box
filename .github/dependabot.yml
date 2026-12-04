@@ -1,6 +1,17 @@
 version: 2
 updates:
+  # Actions are pinned to commit SHAs with the release in a trailing comment;
+  # Dependabot bumps both. The exception is dtolnay/rust-toolchain, which
+  # publishes no release tags: its `# stable` pin is a branch commit that
+  # Dependabot does not track, so bump it by hand (the Rust version itself is
+  # the `toolchain:` input). Local composite actions live outside the workflow
+  # directory, so list them too.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
+    # Let a compromised release be noticed and pulled before it is proposed.
+    cooldown:
+      default-days: 7

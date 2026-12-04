@@ -183,6 +183,7 @@ Release $TAG.
 
 After merge and a green CI run on main:
 \`gh workflow run release.yml -f tag=$TAG -f mode=release\`
+(add \`-f sha=<merge commit>\` if other PRs landed after this one)
 EOF
 )"
 

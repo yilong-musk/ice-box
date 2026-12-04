@@ -4,6 +4,10 @@ name: Release failure notice
 # A cancelled Release run cannot reliably start a cleanup job that is still
 # queued inside the same run. workflow_run fires after the run completes,
 # including cancellation, so the notice cannot be lost with the release run.
+#
+# One open issue per release tag, one per preflight tag, and one rolling issue
+# for rehearsals, so repeated failures of the same kind do not open new
+# issues. A later successful run of the same kind closes its issue.
 on:
   workflow_run:
     workflows: ["Release"]
@@ -16,12 +20,13 @@ permissions:
 
 jobs:
   notify:
-    name: Open or update the release failure issue
-    if: github.event.workflow_run.conclusion != 'success'
+    name: Track the release failure issue
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
+      # The close path runs without a checkout, so gh cannot infer the repo.
+      GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       RUN_URL: ${{ github.event.workflow_run.html_url }}
       RUN_EVENT: ${{ github.event.workflow_run.event }}
@@ -30,26 +35,56 @@ jobs:
       RUN_TITLE: ${{ github.event.workflow_run.display_title }}
       RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Build the failure report
+      - name: Classify the run
+        id: run
         run: |
           set -euo pipefail
-
           mode="$(sed -nE 's/^Release \(([^)]+)\).*/\1/p' <<<"$RUN_TITLE")"
           [[ -n "$mode" ]] || mode=release
           tag="$(sed -nE 's/.* (v[0-9][0-9A-Za-z.-]*)$/\1/p' <<<"$RUN_TITLE")"
+          case "$mode" in
+          release) title="Release failure: ${tag:-run $RUN_ID}" ;;
+          rehearse)
+            # A rehearsal ignores the tag input; it never touches that release.
+            tag=""
+            title="Release rehearse failure"
+            ;;
+          *) title="Release $mode failure${tag:+: $tag}" ;;
+          esac
+          case "$RUN_CONCLUSION" in
+          success) action=close ;;
+          failure | cancelled | timed_out | startup_failure) action=report ;;
+          *) action=none ;;
+          esac
+          {
+            echo "mode=$mode"
+            echo "tag=$tag"
+            echo "title=$title"
+            echo "action=$action"
+          } >>"$GITHUB_OUTPUT"
+          echo "$mode run $RUN_ID concluded $RUN_CONCLUSION: $action '$title'"
 
-          if [[ -n "$tag" ]]; then
-            label="$tag"
-            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.run.outputs.action == 'report'
+        with:
+          persist-credentials: false
+
+      - name: Build the failure report
+        if: steps.run.outputs.action == 'report'
+        env:
+          MODE: ${{ steps.run.outputs.mode }}
+          TAG: ${{ steps.run.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ -n "$TAG" ]]; then
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
               tag_state=exists
             else
               tag_state=missing
             fi
-            release_state="$(bash scripts/gh-release-state.sh --kind "$tag" 2>/dev/null || echo unknown)"
+            release_state="$(bash scripts/gh-release-state.sh --kind "$TAG" 2>/dev/null || echo unknown)"
           else
-            label="$mode run $RUN_ID"
             tag_state=n/a
             release_state=n/a
           fi
@@ -67,13 +102,13 @@ jobs:
             ;;
           missing)
             if [[ "$tag_state" == "exists" ]]; then
-              guidance="The tag exists but no release was published. Rerun the Release workflow for $tag; it resumes the tag commit. Do not move the tag: if the commit is wrong, cut a new patch."
+              guidance="The tag exists but no release was published. Rerun the Release workflow for $TAG; it resumes the tag commit. Do not move the tag: if the commit is wrong, cut a new patch."
             else
               guidance="No tag or release exists. Fix the failing step and dispatch the Release workflow again. If preflight rejected a non-empty [Unreleased] section, roll those entries into the version section first."
             fi
             ;;
           n/a)
-            guidance="This was a rehearsal. Check for a leftover rehearsal draft before the next run; the next rehearsal uses a new draft name."
+            guidance="This was a $MODE run without a release. Check for a leftover rehearsal draft before the next rehearsal; the next run uses a new draft name."
             ;;
           *)
             guidance="Inspect the failing job in the run log before retrying."
@@ -86,8 +121,8 @@ jobs:
           - Run: $RUN_URL
           - Result: \`$RUN_CONCLUSION\` (attempt $RUN_ATTEMPT)
           - Trigger: \`$RUN_EVENT\`
-          - Mode: \`$mode\`
-          - Tag: \`${tag:-none}\` (tag state: $tag_state)
+          - Mode: \`$MODE\`
+          - Tag: \`${TAG:-none}\` (tag state: $tag_state)
           - Commit: \`$RUN_SHA\`
           - Release state: $release_state
 
@@ -103,9 +138,11 @@ jobs:
           EOF
 
           cat "$RUNNER_TEMP/release-failure.md" >>"$GITHUB_STEP_SUMMARY"
-          echo "TITLE=Release failure: $label" >>"$GITHUB_ENV"
 
       - name: Open or update the issue
+        if: steps.run.outputs.action == 'report'
+        env:
+          TITLE: ${{ steps.run.outputs.title }}
         run: |
           set -euo pipefail
           body="$RUNNER_TEMP/release-failure.md"
@@ -123,3 +160,21 @@ jobs:
           else
             gh issue create --title "$TITLE" --body-file "$body"
           fi
+
+      - name: Close the resolved issue
+        if: steps.run.outputs.action == 'close'
+        env:
+          TITLE: ${{ steps.run.outputs.title }}
+        run: |
+          set -euo pipefail
+          existing="$(gh issue list --state open --limit 200 --json number,title |
+            jq -r --arg title "$TITLE" '.[] | select(.title == $title) | .number')"
+          if [[ -z "$existing" ]]; then
+            echo "no open issue titled '$TITLE'"
+            exit 0
+          fi
+          while IFS= read -r number; do
+            gh issue close "$number" --reason completed \
+              --comment "Resolved: run $RUN_URL (attempt $RUN_ATTEMPT) succeeded."
+            echo "closed issue #$number"
+          done <<<"$existing"

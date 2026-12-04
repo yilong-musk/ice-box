@@ -33,8 +33,9 @@
 #   fixtures  `bash -n` and shellcheck on changed scripts plus all release/updater/signing/
 #             Android/gate-local fixture suites in parallel
 #
-# `cargo fmt --check`, the Rust and Go toolchain pin checks, and the
-# documentation version check run on every invocation. Docs-only changes run
+# `cargo fmt --check`, the Rust toolchain, runner image, and Go pin checks, the
+# documentation version check, and the workflow lint (when actionlint and
+# zizmor are installed) run on every invocation. Docs-only changes run
 # nothing else.
 # A path that matches no bucket, a change to this script, or a missing merge
 # base (in branch mode) falls back to --full.
@@ -465,7 +466,7 @@ if [[ "$run_any_frontend" == 1 ]]; then
 fi
 [[ "$run_fixtures" == 1 ]] && scope+=(fixtures)
 
-scope_label="${scope[*]:-fmt, toolchain pins, go pin, doc versions, NSIS identity only}"
+scope_label="${scope[*]:-fmt, toolchain pins, runner pins, go pin, doc versions, NSIS identity, workflow lint only}"
 [[ "$full" == 1 ]] && scope_label+=" (full)"
 echo "gate-local: diff = $diff_label"
 echo "gate-local: scope = $scope_label"
@@ -778,6 +779,15 @@ run_bash_syntax_checks() {
   fi
 }
 
+run_workflow_lint() {
+  if command -v actionlint >/dev/null 2>&1 && command -v zizmor >/dev/null 2>&1 &&
+    command -v shellcheck >/dev/null 2>&1; then
+    bash "$ROOT/scripts/check-workflows.sh"
+  else
+    echo "gate-local: actionlint, zizmor, or shellcheck not installed (scripts/install-workflow-linters.sh); CI runs them"
+  fi
+}
+
 run_fixtures_bucket() {
   batch_reset
   if [[ "${#changed_scripts[@]}" -gt 0 ]]; then
@@ -827,10 +837,12 @@ gate_start="$SECONDS"
 batch_reset
 batch_add "cargo fmt --check" cargo fmt --check
 batch_add "rust toolchain pins" bash "$ROOT/scripts/check-toolchain-pins.sh"
+batch_add "runner image pins" bash "$ROOT/scripts/check-runner-pins.sh"
 batch_add "go toolchain pin" bash "$ROOT/scripts/check-go-version.sh"
 batch_add "documentation versions" bash "$ROOT/scripts/check-doc-versions.sh"
 batch_add "NSIS languages" bash "$ROOT/scripts/check-nsis-languages.sh"
 batch_add "NSIS install identity" bash "$ROOT/scripts/check-nsis-install-identity.sh"
+batch_add "workflow lint" run_workflow_lint
 batch_wait
 
 # Phase 1: independent buckets run in parallel.

@@ -10,19 +10,19 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       if: inputs.scope != 'frontend'
       with:
         toolchain: "1.94.1"
         components: rustfmt, clippy
 
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: inputs.scope != 'frontend'
       with:
         shared-key: ice-box-${{ runner.os }}
         cache-on-failure: true
 
-    - uses: actions/setup-node@v7
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: "22"
         cache: npm
@@ -50,7 +50,7 @@ runs:
         echo "os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
         echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.apt-cache-dir.outputs.dir }}
         # A new runner image, package list or Playwright version (whose
@@ -72,7 +72,7 @@ runs:
     - name: Install frontend deps
       shell: bash
       working-directory: apps/desktop
-      run: npm ci
+      run: npm ci --ignore-scripts
 
     - name: Install website deps
       shell: bash
@@ -85,7 +85,7 @@ runs:
       working-directory: apps/website
       run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
 
-    - uses: actions/cache@v6
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
         key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
@@ -100,14 +100,22 @@ runs:
 
     - name: Prepare apt archives for caching
       shell: bash
+      env:
+        APT_ARCHIVES: ${{ steps.apt-cache-dir.outputs.dir }}
       run: |
         # Drop packages superseded upstream so the cache does not keep growing,
         # and hand the directory to the runner user so the cache can save it.
         sudo apt-get autoclean
-        sudo chown -R "$(id -u):$(id -g)" "${{ steps.apt-cache-dir.outputs.dir }}"
+        sudo chown -R "$(id -u):$(id -g)" "$APT_ARCHIVES"
+
+    # gate.sh lints the workflows in its frontend half.
+    - name: Install workflow linters
+      if: inputs.scope != 'rust'
+      shell: bash
+      run: bash scripts/install-workflow-linters.sh "$RUNNER_TEMP/workflow-linters"
 
     - name: Workspace gate
       shell: bash
       env:
         GATE_SCOPE: ${{ inputs.scope }}
-      run: bash scripts/gate.sh
+      run: PATH="$RUNNER_TEMP/workflow-linters:$PATH" bash scripts/gate.sh

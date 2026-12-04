@@ -8,6 +8,10 @@
 # that only allow `v*` tags would reject the publish job after every build
 # finished; this turns that into a preflight failure with the fix in it.
 #
+# It also warns when the environment has no required reviewers: main needs no
+# approving review and admins may bypass it, so the reviewers are the only
+# human check before a release is published.
+#
 # Usage: scripts/verify-release-environment.sh <ref> [environment]
 #   <ref>  the run's GITHUB_REF, e.g. refs/heads/main or refs/tags/v0.2.8
 # Needs GH_TOKEN with `actions: read` and GITHUB_REPOSITORY (owner/repo).
@@ -32,21 +36,31 @@ reject() {
   exit 1
 }
 
+warn_no_reviewers() {
+  echo "::warning title=No release approval::the '$ENVIRONMENT' environment has no required reviewers, so a release publishes without a human approval (docs/release-process.md)"
+}
+
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
+# shellcheck disable=SC2016 # $reviewers is a jq variable.
 if ! policy="$(gh api "repos/$REPO/environments/$ENVIRONMENT" \
-  --jq '.deployment_branch_policy // {} |
-    "\(.protected_branches // false) \(.custom_branch_policies // false)"' 2>"$err")"; then
+  --jq '([.protection_rules[]? | select(.type == "required_reviewers")] | length) as $reviewers |
+    .deployment_branch_policy // {} |
+    "\(.protected_branches // false) \(.custom_branch_policies // false) \($reviewers)"' 2>"$err")"; then
   if grep -q 'HTTP 404' "$err"; then
     # GitHub creates a missing environment on first use, without any rules.
     echo "verify-release-environment: '$ENVIRONMENT' does not exist yet; no deployment rules"
+    warn_no_reviewers
     exit 0
   fi
   cat "$err" >&2
   exit 1
 fi
 
-read -r protected_only custom <<<"$policy"
+read -r protected_only custom reviewers <<<"$policy"
+if [[ "${reviewers:-0}" == 0 ]]; then
+  warn_no_reviewers
+fi
 if [[ "$protected_only" == true ]]; then
   # "Protected branches only" admits no tags, and only protected branches.
   [[ "$kind" == branch ]] || reject "only protected branches may deploy"

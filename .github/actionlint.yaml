@@ -1,0 +1,6 @@
+# actionlint configuration; scripts/check-workflows.sh runs it in the gate.
+self-hosted-runner:
+  # GitHub-hosted labels newer than the pinned actionlint release. Drop an
+  # entry once scripts/install-workflow-linters.sh pins a release that knows it.
+  labels:
+    - ubuntu-26.04
