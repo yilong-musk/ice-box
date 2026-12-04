@@ -125,6 +125,9 @@ struct CaptureInner {
     transition_id: Option<String>,
     tun_interface: Option<String>,
     tun_error: Option<AppError>,
+    /// Probed DoT pair pinned for the currently active TUN session so live
+    /// config rewrites never re-probe through active TUN routes.
+    active_tun_dot: Option<ice_config::SelectedDot>,
     /// Whether the helper has run the elevated core at least once this app
     /// session; latched, never cleared, so the log view keeps merging the
     /// helper core log after TUN capture stops.
@@ -284,6 +287,7 @@ impl CaptureController {
                 transition_id: None,
                 tun_interface: None,
                 tun_error: None,
+                active_tun_dot: None,
                 helper_core_used: false,
             }),
             profile_cache,
@@ -340,6 +344,7 @@ impl CaptureController {
                 transition_id: None,
                 tun_interface: None,
                 tun_error: None,
+                active_tun_dot: None,
                 helper_core_used: false,
             }),
             profile_cache: Arc::new(ProfileCache::new()),
@@ -449,6 +454,12 @@ impl CaptureController {
             TrafficCapture::Tun => CaptureIntent::Tun,
             _ => CaptureIntent::Diagnostic,
         }
+    }
+
+    /// The DoT resolver pair pinned for the currently active TUN session, if any.
+    pub(crate) fn active_tun_dot(&self) -> Option<ice_config::SelectedDot> {
+        let inner = self.inner.lock().ok()?;
+        (inner.active == TrafficCapture::Tun).then_some(inner.active_tun_dot)?
     }
 
     /// Report capture state; never fails (status polls must not error). The

@@ -872,20 +872,22 @@ pub fn select_node(state: &AppState, tag: &str) -> Result<(), AppError> {
     let persist_result = match &selector_tag {
         Some(sel) => match patch_selected_tag_default(&state.paths, sel, tag) {
             Ok(true) => Ok(()),
-            Ok(false) => generate_config_with_cache(
+            Ok(false) => crate::orchestrate::generate_config_with_dot(
                 &state.paths,
                 &settings,
                 state.capture.apply_intent(),
                 Some(state.profile_parse_cache.as_ref()),
+                state.capture.active_tun_dot(),
             )
             .map(|_| ()),
             Err(err) => Err(err),
         },
-        None => generate_config_with_cache(
+        None => crate::orchestrate::generate_config_with_dot(
             &state.paths,
             &settings,
             state.capture.apply_intent(),
             Some(state.profile_parse_cache.as_ref()),
+            state.capture.active_tun_dot(),
         )
         .map(|_| ()),
     };
@@ -908,11 +910,12 @@ pub fn select_node(state: &AppState, tag: &str) -> Result<(), AppError> {
         if let Err(err) = result {
             let _ = persist_settings(&state.paths.settings(), &previous, host_platform());
             rollback_group_selection(state, &previous_selection);
-            let _ = generate_config_with_cache(
+            let _ = crate::orchestrate::generate_config_with_dot(
                 &state.paths,
                 &previous,
                 state.capture.apply_intent(),
                 Some(state.profile_parse_cache.as_ref()),
+                state.capture.active_tun_dot(),
             );
             return Err(AppError::from(err));
         }
@@ -1011,11 +1014,12 @@ pub fn select_group_member(
     } else {
         let patched = patch_selected_tag_default(&state.paths, group, member).map_err(rollback)?;
         if !patched {
-            generate_config_with_cache(
+            crate::orchestrate::generate_config_with_dot(
                 &state.paths,
                 &settings,
                 state.capture.apply_intent(),
                 Some(state.profile_parse_cache.as_ref()),
+                state.capture.active_tun_dot(),
             )
             .map_err(rollback)?;
         }

@@ -49,13 +49,20 @@ enum Attempt {
 }
 
 #[cfg(not(test))]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(test))]
 static CACHED: Mutex<Option<(SelectedDot, Instant)>> = Mutex::new(None);
+#[cfg(not(test))]
+static CACHE_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Clear the cached DoT resolver pair (called on wake/network change or TUN stop).
 pub(crate) fn invalidate_cache() {
     #[cfg(not(test))]
-    if let Ok(mut guard) = CACHED.lock() {
-        *guard = None;
+    {
+        CACHE_GEN.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = CACHED.lock() {
+            *guard = None;
+        }
     }
 }
 
@@ -127,10 +134,15 @@ fn probe_and_cache() -> DotProbeStatus {
             return DotProbeStatus::Reached(cached);
         }
     }
+    let gen_before = CACHE_GEN.load(Ordering::SeqCst);
     let status = probe_dot_resolvers();
     if let DotProbeStatus::Reached(selected) = status {
-        if let Ok(mut guard) = CACHED.lock() {
-            *guard = Some((selected, Instant::now()));
+        if CACHE_GEN.load(Ordering::SeqCst) == gen_before {
+            if let Ok(mut guard) = CACHED.lock() {
+                if CACHE_GEN.load(Ordering::SeqCst) == gen_before {
+                    *guard = Some((selected, Instant::now()));
+                }
+            }
         }
         tracing::info!(
             primary = selected.primary.address,

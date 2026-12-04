@@ -4784,3 +4784,67 @@ fn dangling_dns_refs_are_pruned_when_disallowed_server_types_are_stripped() {
     assert!(rules.iter().all(|r| r["server"] != "hosts-dns"));
     assert_eq!(cfg["route"]["default_domain_resolver"], "dot");
 }
+
+#[test]
+fn strip_fakeip_aaaa_wraps_inverted_and_mixed_or_rules_outside_negation() {
+    let mut dns = json!({
+        "servers": [
+            { "type": "fakeip", "tag": "fake", "inet4_range": "198.18.0.0/15" },
+            { "type": "tls", "tag": "remote", "server": "1.1.1.1" }
+        ],
+        "rules": [
+            { "domain_suffix": ["cn"], "invert": true, "server": "fake" },
+            {
+                "type": "logical",
+                "mode": "and",
+                "invert": true,
+                "rules": [{ "domain_suffix": ["cn"] }],
+                "server": "fake"
+            },
+            {
+                "type": "logical",
+                "mode": "or",
+                "rules": [
+                    { "domain_suffix": ["a.com"], "query_type": ["A", "AAAA"] },
+                    { "domain_suffix": ["b.com"] }
+                ],
+                "server": "fake"
+            }
+        ],
+        "final": "remote"
+    });
+    strip_fakeip_aaaa(&mut dns);
+    let rules = dns["rules"].as_array().unwrap();
+    for rule in rules {
+        assert_eq!(rule["type"], "logical");
+        assert_eq!(rule["mode"], "and");
+        assert!(rule.get("invert").is_none());
+        let inner = rule["rules"].as_array().unwrap();
+        assert_eq!(inner[0], json!({ "query_type": ["A"] }));
+    }
+}
+
+#[test]
+fn default_domain_resolver_skips_unbootstrapped_domain_server_and_fakeip_final() {
+    let dns = json!({
+        "servers": [
+            { "type": "https", "tag": "doh", "server": "dns.google" },
+            { "type": "tls", "tag": "ip-dot", "server": "9.9.9.9" }
+        ],
+        "final": "doh"
+    });
+    assert_eq!(
+        select_default_domain_resolver(&dns).as_deref(),
+        Some("ip-dot")
+    );
+
+    let mut parsed_stripped = json!({
+        "servers": [
+            { "type": "fakeip", "tag": "fake", "inet4_range": "198.18.0.0/15" },
+            { "type": "tls", "tag": "ip-dot", "server": "9.9.9.9" }
+        ],
+        "final": "hosts-dns"
+    });
+    prune_dangling_dns_refs(&mut parsed_stripped);
+    assert_eq!(parsed_stripped["final"], "ip-dot");
+}

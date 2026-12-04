@@ -270,16 +270,8 @@ fn rewrite_linux_tun_local_dns(dns: &mut Value, dot: SelectedDot) {
         if server.get("type").and_then(Value::as_str) != Some("local") {
             continue;
         }
-        let Some(tag) = server
-            .get("tag")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        *server = json!({
+        let mut replacement = json!({
             "type": "tls",
-            "tag": tag,
             "server": dot.primary.address,
             "server_port": 853,
             "tls": {
@@ -287,6 +279,12 @@ fn rewrite_linux_tun_local_dns(dns: &mut Value, dot: SelectedDot) {
                 "server_name": dot.primary.server_name,
             },
         });
+        if let Some(tag) = server.get("tag").and_then(Value::as_str) {
+            if let Some(obj) = replacement.as_object_mut() {
+                obj.insert("tag".into(), json!(tag));
+            }
+        }
+        *server = replacement;
     }
 }
 
@@ -444,7 +442,55 @@ fn strip_aaaa_from_rule_query_type(obj: &mut serde_json::Map<String, Value>) -> 
     })
 }
 
+fn is_rule_inverted(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.get("invert").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_dns_rule_action_key(key: &str) -> bool {
+    matches!(
+        key,
+        "action"
+            | "server"
+            | "strategy"
+            | "disable_cache"
+            | "rewrite_ttl"
+            | "client_subnet"
+            | "rcode"
+            | "answer"
+            | "ns"
+            | "extra"
+            | "method"
+            | "no_drop"
+    )
+}
+
+/// Wrap the matcher portion of `obj` inside `logical and([query_type=A, old_matcher])`
+/// so `invert: true` and unconstrained `or` branches never match AAAA.
+fn wrap_rule_matcher_with_query_type_a(obj: &mut serde_json::Map<String, Value>) {
+    let matcher_keys: Vec<String> = obj
+        .keys()
+        .filter(|k| !is_dns_rule_action_key(k))
+        .cloned()
+        .collect();
+    let mut inner = serde_json::Map::new();
+    for key in matcher_keys {
+        if let Some(val) = obj.remove(&key) {
+            inner.insert(key, val);
+        }
+    }
+    obj.insert("type".into(), json!("logical"));
+    obj.insert("mode".into(), json!("and"));
+    obj.insert(
+        "rules".into(),
+        json!([{ "query_type": ["A"] }, Value::Object(inner)]),
+    );
+}
+
 fn strip_fakeip_aaaa_logical(obj: &mut serde_json::Map<String, Value>) -> bool {
+    if is_rule_inverted(obj) {
+        wrap_rule_matcher_with_query_type_a(obj);
+        return true;
+    }
     let is_or = obj
         .get("mode")
         .and_then(Value::as_str)
@@ -452,51 +498,48 @@ fn strip_fakeip_aaaa_logical(obj: &mut serde_json::Map<String, Value>) -> bool {
     let Some(sub_rules) = obj.get_mut("rules").and_then(Value::as_array_mut) else {
         return true;
     };
-    let mut had_query_type = false;
+    let mut any_excludes_aaaa = false;
+    let mut all_exclude_aaaa = true;
     let mut drop_whole = false;
     sub_rules.retain_mut(|sub| {
         let Some(sub_obj) = sub.as_object_mut() else {
+            all_exclude_aaaa = false;
             return true;
         };
+        if is_rule_inverted(sub_obj) {
+            // Never mutate inside a negated sub-rule; constrain outside instead.
+            all_exclude_aaaa = false;
+            return true;
+        }
         if sub_obj.get("type").and_then(Value::as_str) == Some("logical") {
             let keep = strip_fakeip_aaaa_logical(sub_obj);
-            if !keep && !is_or {
+            if keep {
+                any_excludes_aaaa = true;
+            } else if !is_or {
                 drop_whole = true;
             }
             return keep;
         }
         if let Some(keep) = strip_aaaa_from_rule_query_type(sub_obj) {
-            had_query_type = true;
-            if !keep && !is_or {
+            if keep {
+                any_excludes_aaaa = true;
+            } else if !is_or {
                 drop_whole = true;
             }
             return keep;
         }
+        all_exclude_aaaa = false;
         true
     });
     if drop_whole || sub_rules.is_empty() {
         return false;
     }
-    if !had_query_type {
-        if is_or {
-            // Wrap `or` inside `and([query_type=A, old_or])` so AAAA falls through.
-            let mut inner = serde_json::Map::new();
-            inner.insert("type".into(), json!("logical"));
-            inner.insert("mode".into(), json!("or"));
-            if let Some(rules) = obj.remove("rules") {
-                inner.insert("rules".into(), rules);
-            }
-            if let Some(invert) = obj.remove("invert") {
-                inner.insert("invert".into(), invert);
-            }
-            obj.insert("mode".into(), json!("and"));
-            obj.insert(
-                "rules".into(),
-                json!([{ "query_type": ["A"] }, Value::Object(inner)]),
-            );
-        } else {
-            sub_rules.push(json!({ "query_type": ["A"] }));
+    if is_or {
+        if !all_exclude_aaaa {
+            wrap_rule_matcher_with_query_type_a(obj);
         }
+    } else if !any_excludes_aaaa {
+        sub_rules.push(json!({ "query_type": ["A"] }));
     }
     true
 }
@@ -539,6 +582,10 @@ fn strip_fakeip_aaaa(dns: &mut Value) {
         let Some(obj) = rule.as_object_mut() else {
             return true;
         };
+        if is_rule_inverted(obj) {
+            wrap_rule_matcher_with_query_type_a(obj);
+            return true;
+        }
         if obj.get("type").and_then(Value::as_str) == Some("logical") {
             return strip_fakeip_aaaa_logical(obj);
         }
@@ -615,6 +662,31 @@ fn dns_server_resolves_upstream(server: &Value) -> bool {
     )
 }
 
+fn domain_resolver_tag(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .or_else(|| value.get("server").and_then(Value::as_str))
+}
+
+fn server_can_back_default_domain_resolver(server: &Value) -> bool {
+    if !dns_server_resolves_upstream(server)
+        || dns_server_has_proxy_dependency(server)
+        || server_needs_bootstrap(server)
+    {
+        return false;
+    }
+    // Reject self-referencing `domain_resolver` which triggers a sing-box cycle FATAL.
+    if let (Some(tag), Some(dr)) = (
+        server.get("tag").and_then(Value::as_str),
+        server.get("domain_resolver").and_then(domain_resolver_tag),
+    ) {
+        if tag == dr {
+            return false;
+        }
+    }
+    true
+}
+
 /// Select a directly-dialable `route.default_domain_resolver` tag when `local`
 /// is absent or avoided (Windows/Linux TUN, or custom sing-box/Clash DNS blocks).
 fn select_default_domain_resolver(dns: &Value) -> Option<String> {
@@ -626,9 +698,7 @@ fn select_default_domain_resolver(dns: &Value) -> Option<String> {
         let final_server = servers.iter().find(|s| dns_server_has_tag(s, &final_tag));
         let final_is_usable = match final_server {
             None => true,
-            Some(server) => {
-                dns_server_resolves_upstream(server) && !dns_server_has_proxy_dependency(server)
-            }
+            Some(server) => server_can_back_default_domain_resolver(server),
         };
         if final_is_usable {
             return Some(final_tag);
@@ -637,7 +707,7 @@ fn select_default_domain_resolver(dns: &Value) -> Option<String> {
     let servers = servers?;
     let direct_tag = servers.iter().find_map(|s| {
         let tag = s.get("tag").and_then(Value::as_str)?;
-        (dns_server_resolves_upstream(s) && !dns_server_has_proxy_dependency(s)).then_some(tag)
+        server_can_back_default_domain_resolver(s).then_some(tag)
     });
     match direct_tag {
         Some(tag) => Some(tag.to_string()),
@@ -664,26 +734,11 @@ fn dns_server_tags(dns: &Value) -> HashSet<String> {
 }
 
 /// Drop rules and rewire `domain_resolver` / `final` references pointing at DNS
-/// server tags that were stripped (e.g., `hosts` / `dhcp` / `resolved` / `tailscale`).
-fn prune_dangling_dns_refs(dns: &mut Value, removed_tags: &HashSet<String>) {
+/// server tags that were stripped (at parse time or build time).
+fn prune_dangling_dns_refs(dns: &mut Value) {
     let valid_tags = dns_server_tags(dns);
     if valid_tags.is_empty() {
         return;
-    }
-    if let Some(final_tag) = dns_final_tag(dns) {
-        if removed_tags.contains(&final_tag) && !valid_tags.contains(&final_tag) {
-            let replacement = dns
-                .get("servers")
-                .and_then(Value::as_array)
-                .and_then(|servers| {
-                    servers
-                        .iter()
-                        .find_map(|s| s.get("tag").and_then(Value::as_str).map(str::to_string))
-                });
-            if let (Some(obj), Some(new_final)) = (dns.as_object_mut(), replacement) {
-                obj.insert("final".into(), json!(new_final));
-            }
-        }
     }
     let fallback_bootstrap: Option<String> = if valid_tags.contains("local") {
         Some("local".to_string())
@@ -697,7 +752,10 @@ fn prune_dangling_dns_refs(dns: &mut Value, removed_tags: &HashSet<String>) {
                         .get("server")
                         .and_then(Value::as_str)
                         .is_some_and(|h| h.parse::<std::net::IpAddr>().is_ok());
-                    (ip_hosted && dns_server_resolves_upstream(s)).then_some(tag.to_string())
+                    (ip_hosted
+                        && dns_server_resolves_upstream(s)
+                        && !dns_server_has_proxy_dependency(s))
+                    .then_some(tag.to_string())
                 })
             })
     };
@@ -705,16 +763,61 @@ fn prune_dangling_dns_refs(dns: &mut Value, removed_tags: &HashSet<String>) {
         for server in servers.iter_mut() {
             let dangling = server
                 .get("domain_resolver")
-                .and_then(Value::as_str)
+                .and_then(domain_resolver_tag)
                 .is_some_and(|tag| !valid_tags.contains(tag));
-            if dangling {
-                if let Some(obj) = server.as_object_mut() {
-                    if let Some(ref fb) = fallback_bootstrap {
+            if !dangling {
+                continue;
+            }
+            let self_tag = server
+                .get("tag")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let ip_hosted = server
+                .get("server")
+                .and_then(Value::as_str)
+                .is_some_and(|h| h.parse::<std::net::IpAddr>().is_ok());
+            let replacement = if ip_hosted {
+                None
+            } else {
+                fallback_bootstrap
+                    .as_deref()
+                    .filter(|fb| self_tag.as_deref() != Some(*fb))
+            };
+            if let Some(obj) = server.as_object_mut() {
+                match (replacement, obj.get_mut("domain_resolver")) {
+                    (Some(fb), Some(Value::Object(dr_obj))) => {
+                        dr_obj.insert("server".into(), json!(fb));
+                    }
+                    (Some(fb), _) => {
                         obj.insert("domain_resolver".into(), json!(fb));
-                    } else {
+                    }
+                    (None, _) => {
                         obj.remove("domain_resolver");
                     }
                 }
+            }
+        }
+    }
+    if let Some(final_tag) = dns_final_tag(dns) {
+        if !valid_tags.contains(&final_tag) {
+            let replacement = dns
+                .get("servers")
+                .and_then(Value::as_array)
+                .and_then(|servers| {
+                    servers
+                        .iter()
+                        .find(|s| server_can_back_default_domain_resolver(s))
+                        .or_else(|| {
+                            servers.iter().find(|s| {
+                                dns_server_resolves_upstream(s)
+                                    && !dns_server_has_proxy_dependency(s)
+                            })
+                        })
+                        .or_else(|| servers.iter().find(|s| dns_server_resolves_upstream(s)))
+                        .and_then(|s| s.get("tag").and_then(Value::as_str).map(str::to_string))
+                });
+            if let (Some(obj), Some(new_final)) = (dns.as_object_mut(), replacement) {
+                obj.insert("final".into(), json!(new_final));
             }
         }
     }
@@ -1177,14 +1280,8 @@ pub fn build_runtime_config_with_dot(
     if let Some(dns_obj) = dns.as_object_mut() {
         dns_obj.remove("__ice_dns_listen");
     }
-    let dns_tags_before = dns_server_tags(&dns);
     ice_config_guard::retain_allowed_dns_servers(&mut dns);
-    let dns_tags_after = dns_server_tags(&dns);
-    let removed_dns_tags: HashSet<String> = dns_tags_before
-        .difference(&dns_tags_after)
-        .cloned()
-        .collect();
-    prune_dangling_dns_refs(&mut dns, &removed_dns_tags);
+    prune_dangling_dns_refs(&mut dns);
     if !dns_block_is_usable(&dns) {
         dns = minimal_dns_block_for(input.platform, input.capture_intent, dot);
     }
@@ -1344,7 +1441,7 @@ fn prepend_capture_rules(
 ///
 /// Sniff runs first so later domain rules see a domain. Android sets the
 /// system resolver to the next IPv4 address on the TUN prefix (`172.19.0.1/30`
-/// becomes `10.0.0.2`). That address is private, so it has to be hijacked
+/// becomes `172.19.0.2`). That address is private, so it has to be hijacked
 /// before the private-network bypass; otherwise those queries are forwarded
 /// to a host that does not exist and every lookup fails. Other private,
 /// link-local, and multicast destinations stay on the physical network, so a
@@ -1932,10 +2029,6 @@ fn rule_set_format(set: &Value, file_name: Option<&str>) -> Option<&'static str>
     }
 }
 
-/// Inspect a source-format local rule-set for `ip_cidr`-only contents.
-///
-/// Returns `None` when the file cannot be read or parsed, so the caller can
-/// fall back to the name heuristic.
 fn collect_dns_rule_set_refs(dns: &Value) -> HashSet<String> {
     fn walk(rules: Option<&Value>, out: &mut HashSet<String>) {
         let Some(rules) = rules.and_then(Value::as_array) else {
@@ -1966,6 +2059,10 @@ fn collect_dns_rule_set_refs(dns: &Value) -> HashSet<String> {
     out
 }
 
+/// Inspect a source-format local rule-set for `ip_cidr`-only contents.
+///
+/// Returns `None` when the file cannot be read or parsed, so the caller can
+/// fall back to the name heuristic.
 fn source_rule_set_is_pure_ip(path: &Path) -> Option<bool> {
     let raw = ice_config_guard::read_rule_set_file(path).ok()?;
     let doc: Value = serde_json::from_slice(&raw).ok()?;

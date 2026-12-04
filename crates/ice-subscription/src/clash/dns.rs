@@ -258,20 +258,38 @@ pub fn normalize_dns_on(profile: &mut NormalizedProfile, windows: bool) {
                 Some("fakeip" | "local")
             )
         });
+        for server in servers.iter() {
+            if let Some(tag) = server.get("tag").and_then(|v| v.as_str()) {
+                dropped_fakeip_tags.remove(tag);
+                dropped_local_tags.remove(tag);
+            }
+        }
 
         // UDP-based upstreams (`udp`, `quic`, `h3`) are captured or rejected
         // on Windows TUN; rewrite to TCP equivalents (`tls` / `https`).
         for server in servers.iter_mut() {
-            match server.get("type").and_then(|v| v.as_str()) {
+            let kind = server
+                .get("type")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            match kind.as_deref() {
                 Some("udp" | "quic") => {
                     if let Some(obj) = server.as_object_mut() {
                         obj.insert("type".into(), json!("tls"));
                         obj.insert("server_port".into(), json!(853));
+                        if kind.as_deref() == Some("quic") {
+                            if let Some(tls) = obj.get_mut("tls").and_then(Value::as_object_mut) {
+                                tls.remove("alpn");
+                            }
+                        }
                     }
                 }
                 Some("h3") => {
                     if let Some(obj) = server.as_object_mut() {
                         obj.insert("type".into(), json!("https"));
+                        if let Some(tls) = obj.get_mut("tls").and_then(Value::as_object_mut) {
+                            tls.remove("alpn");
+                        }
                     }
                 }
                 _ => {}
@@ -691,5 +709,43 @@ mod tests {
         assert_eq!(dns["final"], "dns-remote-anchor");
         assert_eq!(dns["servers"][0]["server"], "1.1.1.1");
         assert_eq!(dns["servers"][0]["type"], "tls");
+    }
+
+    #[test]
+    fn normalize_dns_on_preserves_non_local_tagged_local_and_clears_alpn() {
+        let mut profile = NormalizedProfile::from_nodes_only(vec![]);
+        profile.dns = Some(json!({
+            "servers": [
+                { "type": "https", "tag": "local", "server": "223.5.5.5" },
+                {
+                    "type": "quic",
+                    "tag": "doq",
+                    "server": "9.9.9.9",
+                    "tls": { "enabled": true, "alpn": ["doq"] }
+                },
+                {
+                    "type": "h3",
+                    "tag": "doh3",
+                    "server": "dns.google",
+                    "domain_resolver": "local",
+                    "tls": { "enabled": true, "alpn": ["h3"] }
+                }
+            ],
+            "rules": [
+                { "domain_suffix": ["cn"], "server": "local" }
+            ],
+            "final": "doq",
+        }));
+        normalize_dns_on(&mut profile, true);
+        let dns = profile.dns.expect("dns block");
+        let servers = dns["servers"].as_array().unwrap();
+        let doq = servers.iter().find(|s| s["tag"] == "doq").unwrap();
+        assert_eq!(doq["type"], "tls");
+        assert!(doq["tls"].get("alpn").is_none());
+        let doh3 = servers.iter().find(|s| s["tag"] == "doh3").unwrap();
+        assert_eq!(doh3["type"], "https");
+        assert!(doh3["tls"].get("alpn").is_none());
+        assert_eq!(doh3["domain_resolver"], "local");
+        assert_eq!(dns["rules"][0]["server"], "local");
     }
 }

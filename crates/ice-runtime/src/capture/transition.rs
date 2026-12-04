@@ -15,6 +15,7 @@ impl CaptureController {
         inner.tun_error = None;
         inner.transition_id = None;
         inner.tun_interface = None;
+        inner.active_tun_dot = None;
         Ok(())
     }
 
@@ -31,6 +32,7 @@ impl CaptureController {
             inner.tun_error = None;
             inner.transition_id = None;
             inner.tun_interface = None;
+            inner.active_tun_dot = None;
         }
         Ok(())
     }
@@ -137,6 +139,9 @@ impl CaptureController {
         inner.tun_error = None;
         inner.transition_id = None;
         inner.tun_interface = tun_interface;
+        if active != TrafficCapture::Tun {
+            inner.active_tun_dot = None;
+        }
         // A successful TUN transition outside the dev `sudo` runner means the
         // elevated core wrote to the helper log (macOS) or the ProgramData
         // run-dir log (Windows scheduled task). Latch so the log view keeps
@@ -162,6 +167,7 @@ impl CaptureController {
         inner.tun_error = Some(err.clone());
         inner.transition_id = None;
         inner.tun_interface = None;
+        inner.active_tun_dot = None;
         Ok(())
     }
 
@@ -372,8 +378,11 @@ impl CaptureController {
 
         let result = self.enable_tun_inner(settings, core, binary.clone(), &mut **backend);
         match result {
-            Ok(interface) => {
+            Ok((interface, selected_dot)) => {
                 self.finish_transition(TrafficCapture::Tun, TunStatus::Enabled, interface.clone())?;
+                if let Ok(mut inner) = self.inner.lock() {
+                    inner.active_tun_dot = selected_dot;
+                }
                 Ok(interface)
             }
             Err(err) => {
@@ -417,7 +426,7 @@ impl CaptureController {
         core: &mut dyn CoreHandle,
         binary: PathBuf,
         backend: &mut dyn TunBackend,
-    ) -> Result<Option<String>, AppError> {
+    ) -> Result<(Option<String>, Option<ice_config::SelectedDot>), AppError> {
         let journal = TunJournal::new(
             self.inner
                 .lock()
@@ -581,7 +590,7 @@ impl CaptureController {
         // commits `settings.json` only after the transition is healthy
         // (`docs/tun.md` commit-after-health), so a later commit failure cannot
         // leave a half-committed settings file.
-        Ok(resolved_name)
+        Ok((resolved_name, selected))
     }
 
     /// Release fail-closed after `backend.apply` succeeded but a subsequent
