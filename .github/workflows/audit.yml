@@ -61,14 +61,17 @@ jobs:
   npm-audit:
     name: npm audit (${{ matrix.app }})
     needs: scope
+    # `matrix` is not available in a job-level if. Skip the whole job when a
+    # website-only pull request did not touch the lockfile; otherwise narrow
+    # the matrix to the website app.
     if: >-
       needs.scope.result == 'success' &&
       (needs.scope.outputs.website_only != 'true' ||
-        (matrix.app == 'website' && needs.scope.outputs.website_deps == 'true'))
+        needs.scope.outputs.website_deps == 'true')
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        app: [desktop, website]
+        app: ${{ fromJSON(needs.scope.outputs.website_only == 'true' && '["website"]' || '["desktop","website"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
