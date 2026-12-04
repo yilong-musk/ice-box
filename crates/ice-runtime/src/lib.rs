@@ -35,7 +35,7 @@ pub mod workers;
 use crate::capture::CaptureController;
 use crate::core_snapshot::{wrap_core, CoreSnapshotHub};
 use crate::runtime::init_logging;
-use ice_config::{load_settings_detailed, AppPaths, ErrorCode};
+use ice_config::{load_settings_detailed_for, AppPaths, ErrorCode};
 use ice_core::{purge_invalid_pid_file, CoreController, CoreHandle, TrafficMonitor};
 use ice_proxy_sys::{create_system_proxy, ProxyEndpoints, SystemProxy};
 use std::io::Write;
@@ -189,7 +189,7 @@ impl AppState {
         let core = bootstrap_data_dir(&paths, shutdown_requested.clone())?;
         let (core, core_snapshot) = wrap_core(core);
         let settings_reset_warning: Vec<ice_config::UiMessage> =
-            load_settings_detailed(&paths.settings())
+            load_settings_detailed_for(&paths.settings(), ice_engine::host_platform())
                 .reset_reason
                 .map(|reason| ErrorCode::SettingsReset.ui_message_detail(reason))
                 .into_iter()

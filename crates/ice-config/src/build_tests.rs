@@ -1895,7 +1895,7 @@ fn windows_resolver_keeps_a_direct_final_tag() {
         "final": "dns-remote-0",
     });
     assert_eq!(
-        windows_default_domain_resolver(&dns).as_deref(),
+        select_default_domain_resolver(&dns).as_deref(),
         Some("dns-remote-0")
     );
 
@@ -1908,7 +1908,7 @@ fn windows_resolver_keeps_a_direct_final_tag() {
         "final": "edge-dns",
     });
     assert_eq!(
-        windows_default_domain_resolver(&explicit_direct).as_deref(),
+        select_default_domain_resolver(&explicit_direct).as_deref(),
         Some("edge-dns")
     );
 
@@ -1919,7 +1919,7 @@ fn windows_resolver_keeps_a_direct_final_tag() {
         "final": "missing",
     });
     assert_eq!(
-        windows_default_domain_resolver(&dangling_final).as_deref(),
+        select_default_domain_resolver(&dangling_final).as_deref(),
         Some("missing")
     );
 }
@@ -1943,7 +1943,7 @@ fn windows_resolver_skips_a_detoured_final_tag() {
         "final": "remote-dns",
     });
     assert_eq!(
-        windows_default_domain_resolver(&dns).as_deref(),
+        select_default_domain_resolver(&dns).as_deref(),
         Some("edge-dns")
     );
 
@@ -1957,7 +1957,7 @@ fn windows_resolver_skips_a_detoured_final_tag() {
         "final": "remote-dns",
     });
     assert_eq!(
-        windows_default_domain_resolver(&untagged_first).as_deref(),
+        select_default_domain_resolver(&untagged_first).as_deref(),
         Some("edge-dns")
     );
 }
@@ -1978,7 +1978,7 @@ fn windows_resolver_skips_direct_servers_that_cannot_resolve_upstreams() {
         "final": "remote-dns",
     });
     assert_eq!(
-        windows_default_domain_resolver(&dns).as_deref(),
+        select_default_domain_resolver(&dns).as_deref(),
         Some("edge-dns")
     );
 }
@@ -1996,7 +1996,7 @@ fn windows_resolver_stays_unset_without_a_direct_upstream_resolver() {
         ],
         "final": "remote-dns",
     });
-    assert_eq!(windows_default_domain_resolver(&dns), None);
+    assert_eq!(select_default_domain_resolver(&dns), None);
 }
 
 #[test]
@@ -2011,15 +2011,24 @@ fn windows_resolver_stays_unset_when_every_server_is_detoured() {
         ],
         "final": "remote-dns",
     });
-    assert_eq!(windows_default_domain_resolver(&dns), None);
+    assert_eq!(select_default_domain_resolver(&dns), None);
 }
 
 #[test]
-fn windows_resolver_is_none_without_a_final_tag() {
+fn select_resolver_falls_back_without_a_final_tag_and_skips_fakeip() {
     let dns = json!({
         "servers": [{ "type": "tls", "tag": "edge-dns", "server": "9.9.9.9" }],
     });
-    assert_eq!(windows_default_domain_resolver(&dns), None);
+    assert_eq!(
+        select_default_domain_resolver(&dns).as_deref(),
+        Some("edge-dns")
+    );
+
+    let fakeip_only = json!({
+        "servers": [{ "type": "fakeip", "tag": "fakeip" }],
+        "final": "fakeip",
+    });
+    assert_eq!(select_default_domain_resolver(&fakeip_only), None);
 }
 
 #[test]
@@ -2636,7 +2645,7 @@ fn tun_config_has_both_inbounds_and_locked_shape() {
     assert_eq!(tun["type"], "tun");
     assert_eq!(tun["tag"], "tun-in");
     assert_eq!(tun["interface_name"], "utun420");
-    assert_eq!(tun["address"][0], "10.0.0.1/30");
+    assert_eq!(tun["address"][0], "172.19.0.1/30");
     assert_eq!(tun["address"][1], "fdfe:dcba:9876::1/126");
     assert_eq!(tun["mtu"], 9000);
     assert_eq!(
@@ -2658,11 +2667,15 @@ fn tun_config_has_both_inbounds_and_locked_shape() {
             "192.168.0.0/16",
             "10.0.0.0/8",
             "172.16.0.0/12",
+            "100.64.0.0/10",
             "127.0.0.0/8",
             "169.254.0.0/16",
             "224.0.0.0/4",
+            "255.255.255.255/32",
+            "::1/128",
             "fe80::/10",
-            "fc00::/7"
+            "fc00::/7",
+            "ff00::/8",
         ],
         "route_exclude_address must match the locked T0 shape"
     );
@@ -2891,15 +2904,15 @@ fn windows_reserved_rules_put_port_53_hijack_first_and_reject_the_tun_peer() {
         win_procs.contains(&"ice-box.exe") && win_procs.contains(&"sing-box.exe"),
         "Windows process bypass must match .exe executable names: {win_procs:?}"
     );
+    assert_eq!(rules[1]["inbound"], json!(["tun-in"]));
     assert_eq!(rules[1]["outbound"], "direct");
-    assert_eq!(rules[2]["action"], "sniff");
     assert!(
         rules
             .iter()
             .all(|r| r.get("protocol") != Some(&json!("dns"))),
         "post-sniff protocol-dns hijack must not be emitted: {rules:?}"
     );
-    let reject = &rules[3];
+    let reject = &rules[2];
     assert_eq!(reject["action"], "reject");
     assert_eq!(reject["method"], "drop");
     let cidrs: Vec<&str> = reject["ip_cidr"]
@@ -2910,10 +2923,10 @@ fn windows_reserved_rules_put_port_53_hijack_first_and_reject_the_tun_peer() {
         .collect();
     assert_eq!(
         cidrs,
-        vec!["10.0.0.0/30", "fdfe:dcba:9876::/126"],
+        vec!["172.19.0.0/30", "fdfe:dcba:9876::/126"],
         "peer-reject covers the TUN sub-ranges derived from the addresses"
     );
-    let quic = &rules[4];
+    let quic = &rules[3];
     assert_eq!(quic["network"], "udp");
     assert_eq!(quic["port"][0], 443);
     assert_eq!(quic["action"], "reject");
@@ -2921,11 +2934,13 @@ fn windows_reserved_rules_put_port_53_hijack_first_and_reject_the_tun_peer() {
         quic.get("method").is_none() && quic.get("outbound").is_none(),
         "default reject (ICMP) — not drop/block, so HTTP/3 fails fast"
     );
-    assert_eq!(rules[5]["ip_is_private"], true);
-    assert_eq!(rules[6]["ip_cidr"][0], "127.0.0.0/8");
+    assert_eq!(rules[4]["ip_is_private"], true);
+    assert_eq!(rules[5]["ip_cidr"][0], "127.0.0.0/8");
+    assert_eq!(rules[6]["action"], "sniff");
 
     let generic = tun_reserved_rules_for(&tun, false);
     assert_eq!(generic.len(), 4, "macOS/generic shape is unchanged");
+    assert_eq!(generic[0]["inbound"], json!(["tun-in"]));
     assert_eq!(generic[0]["process_name"][0], "ice-box");
     assert!(
         generic.iter().all(|r| r["action"] != "reject"),
@@ -3130,11 +3145,15 @@ fn mobile_ignores_diagnostic_intent_and_emits_tun() {
                 "192.168.0.0/16",
                 "10.0.0.0/8",
                 "172.16.0.0/12",
+                "100.64.0.0/10",
                 "127.0.0.0/8",
                 "169.254.0.0/16",
                 "224.0.0.0/4",
+                "255.255.255.255/32",
+                "::1/128",
                 "fe80::/10",
                 "fc00::/7",
+                "ff00::/8",
             ]
         );
         assert!(inbounds[0].get("loopback_address").is_none());
@@ -3142,7 +3161,7 @@ fn mobile_ignores_diagnostic_intent_and_emits_tun() {
         assert_eq!(inbounds[0]["stack"], "gvisor");
         let rules = cfg["route"]["rules"].as_array().expect("rules");
         assert_eq!(rules[0]["action"], "sniff");
-        assert_eq!(rules[1]["ip_cidr"][0], "10.0.0.2/32");
+        assert_eq!(rules[1]["ip_cidr"][0], "172.19.0.2/32");
         assert_eq!(rules[1]["protocol"], "dns");
         assert_eq!(rules[1]["action"], "hijack-dns");
         assert_eq!(rules[2]["ip_is_private"], true);
@@ -4637,4 +4656,131 @@ fn route_geo_rule_with_rule_set_is_dropped_not_widened() {
     assert!(!rules.contains("geosite-us"), "{rules}");
     let _ = fs::remove_dir_all(&bundled);
     let _ = fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn linux_tun_rewrites_local_dns_server_to_dot_and_sets_default_domain_resolver() {
+    let mut profile = NormalizedProfile::from_nodes_only(vec![socks("a")]);
+    profile.dns = Some(json!({
+        "servers": [
+            { "type": "local", "tag": "local" },
+            { "type": "https", "tag": "remote", "server": "dns.google", "detour": "a", "domain_resolver": "local" }
+        ],
+        "rules": [
+            { "domain_suffix": ["cn"], "server": "local" }
+        ],
+        "final": "remote"
+    }));
+    let cfg = build_runtime_json(&BuildInput {
+        template: LocalTemplate {
+            tun: TunSettings {
+                enabled: true,
+                interface_name: Some("icebox0".into()),
+                ..TunSettings::default()
+            },
+            ..LocalTemplate::default()
+        },
+        profile: Arc::new(profile),
+        selected_tag: None,
+        geoip_rule_set_dir: None,
+        rule_set_cache_dir: None,
+        group_selections: GroupSelections::new(),
+        rule_overrides: RuleOverrides::default(),
+        capture_intent: CaptureIntent::Tun,
+        tun_exclude_package: None,
+        shared_root: None,
+        platform: HostPlatform::Linux,
+    })
+    .unwrap();
+    let servers = cfg["dns"]["servers"].as_array().unwrap();
+    assert!(
+        servers.iter().all(|s| s["type"] != "local"),
+        "Linux TUN must not emit type: local DNS servers: {servers:?}"
+    );
+    let rewritten = servers.iter().find(|s| s["tag"] == "local").unwrap();
+    assert_eq!(rewritten["type"], "tls");
+    assert_eq!(rewritten["server"], SelectedDot::fallback().primary.address);
+    assert_eq!(cfg["route"]["default_domain_resolver"], "local");
+}
+
+#[test]
+fn strip_fakeip_aaaa_handles_logical_rules_and_numeric_type_28() {
+    let mut dns = json!({
+        "servers": [
+            { "type": "fakeip", "tag": "fake", "inet4_range": "198.18.0.0/15" },
+            { "type": "tls", "tag": "remote", "server": "1.1.1.1" }
+        ],
+        "rules": [
+            {
+                "type": "logical",
+                "mode": "and",
+                "rules": [{ "domain_suffix": ["example.com"] }],
+                "server": "fake"
+            },
+            {
+                "query_type": ["A", 28, "AAAA"],
+                "server": "fake"
+            }
+        ],
+        "final": "remote"
+    });
+    strip_fakeip_aaaa(&mut dns);
+    let rules = dns["rules"].as_array().unwrap();
+    assert_eq!(rules[0]["type"], "logical");
+    assert!(
+        rules[0].get("query_type").is_none(),
+        "logical rule wrapper must not receive a top-level query_type: {}",
+        rules[0]
+    );
+    let inner = rules[0]["rules"].as_array().unwrap();
+    assert!(
+        inner
+            .iter()
+            .any(|r| r.get("query_type") == Some(&json!(["A"]))),
+        "AND logical rule must carry an inner A-only query_type rule: {inner:?}"
+    );
+    assert_eq!(rules[1]["query_type"], json!(["A"]));
+}
+
+#[test]
+fn dangling_dns_refs_are_pruned_when_disallowed_server_types_are_stripped() {
+    let mut profile = NormalizedProfile::from_nodes_only(vec![socks("a")]);
+    profile.dns = Some(json!({
+        "servers": [
+            { "type": "hosts", "tag": "hosts-dns", "predefined": { "example.com": "1.2.3.4" } },
+            { "type": "tls", "tag": "dot", "server": "dns.quad9.net", "domain_resolver": "hosts-dns" },
+            { "type": "tls", "tag": "ip-dot", "server": "9.9.9.9" }
+        ],
+        "rules": [
+            { "domain": ["example.com"], "server": "hosts-dns" },
+            { "domain": ["keep.example"], "server": "dot" }
+        ],
+        "final": "hosts-dns"
+    }));
+    let cfg = build_runtime_json(&BuildInput {
+        template: LocalTemplate::default(),
+        profile: Arc::new(profile),
+        selected_tag: None,
+        geoip_rule_set_dir: None,
+        rule_set_cache_dir: None,
+        group_selections: GroupSelections::new(),
+        rule_overrides: RuleOverrides::default(),
+        capture_intent: CaptureIntent::Diagnostic,
+        tun_exclude_package: None,
+        shared_root: None,
+        platform: HostPlatform::MacOs,
+    })
+    .unwrap();
+    let dns = &cfg["dns"];
+    assert_eq!(dns["final"], "dot");
+    let dot = dns["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tag"] == "dot")
+        .unwrap();
+    assert_eq!(dot["domain_resolver"], "ip-dot");
+    let rules = dns["rules"].as_array().unwrap();
+    assert!(rules.iter().all(|r| r["server"] != "hosts-dns"));
+    assert_eq!(cfg["route"]["default_domain_resolver"], "dot");
 }

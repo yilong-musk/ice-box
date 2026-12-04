@@ -30,9 +30,9 @@ pub use build::{
     build_runtime_config, build_runtime_config_with_dot, bundled_rule_set_is_present,
     config_to_pretty_json, invalidate_geoip_code_cache, minimal_dns_block,
     restore_runtime_config_from_bak, rule_never_takes_effect, share_singbox_config,
-    share_singbox_document, tun_dns_hijack_rule, tun_reserved_rules, validate_config,
-    validate_config_for_intent, validate_template, windows_tun_dns, write_runtime_config_bytes,
-    write_runtime_config_file, ConfigError,
+    share_singbox_document, tun_avoids_local_dns, tun_dns_hijack_rule, tun_reserved_rules,
+    validate_config, validate_config_for_intent, validate_template, windows_tun_dns,
+    write_runtime_config_bytes, write_runtime_config_file, ConfigError,
 };
 pub use bundled_rule_set::{
     bundled_marker_for_remote, bundled_name_for_url, bundled_rule_set_name, is_bundled_rule_set,
@@ -75,9 +75,10 @@ pub use selections::{
 };
 pub use settings::{
     clash_mode_name, default_auto_set_system_proxy, load_settings, load_settings_detailed,
-    save_settings, save_settings_for, set_proxy_service_enabled, set_proxy_service_enabled_for,
-    tun_interface_name_valid, AppSettings, LanguagePreference, LoadSettingsOutcome, ProxyMode,
-    SettingsPatch, TrayDisplayMode, TunSettings, TunSettingsPatch, TUN_DEFAULT_IPV4_ADDRESS,
+    load_settings_detailed_for, load_settings_for, save_settings, save_settings_for,
+    set_proxy_service_enabled, set_proxy_service_enabled_for, tun_interface_name_valid,
+    AppSettings, LanguagePreference, LoadSettingsOutcome, ProxyMode, SettingsPatch,
+    TrayDisplayMode, TunSettings, TunSettingsPatch, TUN_DEFAULT_IPV4_ADDRESS,
     TUN_DEFAULT_IPV6_ADDRESS, TUN_DEFAULT_MTU, TUN_DEFAULT_STACK,
 };
 

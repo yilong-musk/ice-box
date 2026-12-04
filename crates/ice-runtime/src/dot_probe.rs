@@ -26,6 +26,9 @@ use ice_subscription::{TlsDialError, TlsSession};
 /// Wall-clock budget for every candidate. They run together.
 #[cfg(not(test))]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Maximum age of a cached DoT resolver pair before re-probing.
+#[cfg(not(test))]
+const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// Outcome of one process-wide probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +49,15 @@ enum Attempt {
 }
 
 #[cfg(not(test))]
-static CACHED: Mutex<Option<SelectedDot>> = Mutex::new(None);
+static CACHED: Mutex<Option<(SelectedDot, Instant)>> = Mutex::new(None);
+
+/// Clear the cached DoT resolver pair (called on wake/network change or TUN stop).
+pub(crate) fn invalidate_cache() {
+    #[cfg(not(test))]
+    if let Ok(mut guard) = CACHED.lock() {
+        *guard = None;
+    }
+}
 
 /// Resolvers for a Windows config build. A failed probe keeps the fallback
 /// pair so system-proxy mode still starts.
@@ -111,13 +122,15 @@ impl Drop for TestDotProbe {
 
 #[cfg(not(test))]
 fn probe_and_cache() -> DotProbeStatus {
-    if let Some(cached) = CACHED.lock().ok().and_then(|guard| *guard) {
-        return DotProbeStatus::Reached(cached);
+    if let Some((cached, at)) = CACHED.lock().ok().and_then(|guard| *guard) {
+        if at.elapsed() < CACHE_TTL {
+            return DotProbeStatus::Reached(cached);
+        }
     }
     let status = probe_dot_resolvers();
     if let DotProbeStatus::Reached(selected) = status {
         if let Ok(mut guard) = CACHED.lock() {
-            *guard = Some(selected);
+            *guard = Some((selected, Instant::now()));
         }
         tracing::info!(
             primary = selected.primary.address,
@@ -128,24 +141,67 @@ fn probe_and_cache() -> DotProbeStatus {
     status
 }
 
+/// Returns `Some(SelectedDot)` as soon as the preference-ordered top-2 pair is
+/// guaranteed: two candidates reached and every earlier candidate is decided.
+fn early_winner(attempts: &[Option<Attempt>]) -> Option<SelectedDot> {
+    let mut reached_count = 0usize;
+    let mut reached_flags = [false; DOT_CANDIDATES.len()];
+    for (idx, slot) in attempts.iter().enumerate() {
+        match slot {
+            None => return None,
+            Some(Attempt::Reached) => {
+                reached_flags[idx] = true;
+                reached_count += 1;
+                if reached_count == 2 {
+                    return select_dot_resolvers(&reached_flags);
+                }
+            }
+            Some(Attempt::Unreachable | Attempt::CouldNotProbe) => {}
+        }
+    }
+    None
+}
+
 #[cfg(not(test))]
 fn probe_dot_resolvers() -> DotProbeStatus {
     if let Err(err) = TlsSession::backend_ready() {
         tracing::warn!(error = %err, "DNS-over-TLS probe cannot start; using the fallback resolvers");
         return DotProbeStatus::Unavailable;
     }
-    let mut attempts = [Attempt::CouldNotProbe; DOT_CANDIDATES.len()];
-    std::thread::scope(|scope| {
-        let mut joins = Vec::with_capacity(DOT_CANDIDATES.len());
-        for (index, resolver) in DOT_CANDIDATES.iter().copied().enumerate() {
-            joins.push(scope.spawn(move || (index, probe_one(resolver))));
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (index, resolver) in DOT_CANDIDATES.iter().copied().enumerate() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((index, probe_one(resolver)));
+        });
+    }
+    drop(tx);
+
+    let mut settled: [Option<Attempt>; DOT_CANDIDATES.len()] = [None; DOT_CANDIDATES.len()];
+    let mut received = 0usize;
+    let deadline = Instant::now() + PROBE_TIMEOUT + Duration::from_millis(200);
+    while received < DOT_CANDIDATES.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
         }
-        for join in joins {
-            if let Ok((index, attempt)) = join.join() {
-                attempts[index] = attempt;
+        match rx.recv_timeout(remaining) {
+            Ok((index, attempt)) => {
+                if index < settled.len() {
+                    settled[index] = Some(attempt);
+                }
+                received += 1;
+                if let Some(selected) = early_winner(&settled) {
+                    return DotProbeStatus::Reached(selected);
+                }
             }
+            Err(_) => break,
         }
-    });
+    }
+    let mut attempts = [Attempt::CouldNotProbe; DOT_CANDIDATES.len()];
+    for (i, slot) in settled.iter().enumerate() {
+        attempts[i] = slot.unwrap_or(Attempt::Unreachable);
+    }
     interpret_attempts(&attempts)
 }
 
@@ -319,5 +375,27 @@ mod tests {
             dot_resolvers_for_tun().expect("fallback").addresses(),
             vec!["1.1.1.1", "9.9.9.9"]
         );
+    }
+
+    #[test]
+    fn early_winner_waits_for_earlier_candidates_and_returns_as_soon_as_top_two_decide() {
+        let mut attempts = [None; DOT_CANDIDATES.len()];
+        attempts[2] = Some(Attempt::Reached);
+        attempts[3] = Some(Attempt::Reached);
+        assert_eq!(early_winner(&attempts), None);
+
+        attempts[0] = Some(Attempt::Reached);
+        assert_eq!(early_winner(&attempts), None);
+
+        attempts[1] = Some(Attempt::Reached);
+        let top_two = early_winner(&attempts).expect("top two settled");
+        assert_eq!(top_two.addresses(), vec!["1.1.1.1", "9.9.9.9"]);
+
+        let mut skipped_first = [None; DOT_CANDIDATES.len()];
+        skipped_first[0] = Some(Attempt::Unreachable);
+        skipped_first[1] = Some(Attempt::Reached);
+        skipped_first[2] = Some(Attempt::Reached);
+        let pair = early_winner(&skipped_first).expect("second and third settled");
+        assert_eq!(pair.addresses(), vec!["9.9.9.9", "8.8.8.8"]);
     }
 }

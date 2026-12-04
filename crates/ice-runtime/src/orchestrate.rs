@@ -5,9 +5,9 @@
 use ice_config::{
     build_direct_only_config_with_dot, build_runtime_config_with_dot, clash_mode_name,
     config_to_pretty_json, ensure_clash_api_secret, load_group_selections, load_rule_overrides,
-    load_settings, restore_runtime_config_from_bak, save_settings_for, write_runtime_config_bytes,
-    AppError, AppPaths, AppSettings, BuildInput, CaptureIntent, ErrorCode, HostPlatform,
-    LocalTemplate, NormalizedProfile, SelectedDot, UiMessage,
+    load_settings_for, restore_runtime_config_from_bak, save_settings_for,
+    write_runtime_config_bytes, AppError, AppPaths, AppSettings, BuildInput, CaptureIntent,
+    ErrorCode, HostPlatform, LocalTemplate, NormalizedProfile, SelectedDot, UiMessage,
 };
 use ice_core::{
     get_mode, resolve_singbox_binary, resolve_singbox_binary_preferring_resource, set_mode,
@@ -314,7 +314,7 @@ fn dot_for_build(
     if let Some(chosen) = chosen {
         return chosen;
     }
-    if ice_config::windows_tun_dns(platform, intent) {
+    if ice_config::tun_avoids_local_dns(platform, intent) {
         crate::dot_probe::dot_resolvers_for_config()
     } else {
         SelectedDot::fallback()
@@ -703,7 +703,7 @@ fn sync_system_proxy_after_reload(
 }
 
 pub fn current_settings(app_paths: &AppPaths) -> Result<AppSettings, AppError> {
-    load_settings(&app_paths.settings())
+    load_settings_for(&app_paths.settings(), host_platform())
 }
 
 /// True when the on-disk `config.json` (the config the running core was started from)

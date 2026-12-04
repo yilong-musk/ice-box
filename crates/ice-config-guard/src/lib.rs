@@ -414,6 +414,14 @@ pub fn read_config_file(path: &Path) -> Result<Vec<u8>, GuardError> {
     Ok(raw)
 }
 
+/// Read a local rule-set file without following a final-component symlink,
+/// capped at [`MAX_RULE_SET_BYTES`].
+pub fn read_rule_set_file(path: &Path) -> Result<Vec<u8>, GuardError> {
+    let (_canon, raw) = open_unfollowed_regular(path, MAX_RULE_SET_BYTES)
+        .map_err(|err| GuardError::new("", format!("open rule_set {}: {err}", path.display())))?;
+    Ok(raw)
+}
+
 /// Read a user-supplied config and verify its opened file descriptor resolves
 /// strictly inside `allowed_root` (closes intermediate-directory symlink TOCTOU).
 pub fn read_config_file_within(path: &Path, allowed_root: &Path) -> Result<Vec<u8>, GuardError> {

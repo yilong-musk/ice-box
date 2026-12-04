@@ -310,7 +310,8 @@ impl CaptureController {
         // probe uses the physical default route. A total miss stops here,
         // before any system DNS change.
         let platform = host_platform();
-        let needs_resolvers = settings.tun.dns_hijack || platform.is_windows();
+        let needs_resolvers =
+            settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
         let selected = if needs_resolvers {
             match crate::dot_probe::dot_resolvers_for_tun() {
                 Ok(selected) => Some(selected),
@@ -572,7 +573,9 @@ impl CaptureController {
         let stop_result = core.stop(&self.paths.pid());
         tracing::info!(result = ?stop_result.as_ref().map(|_| "ok").map_err(|e| e.to_string()), "disable_tun: core stop done");
         match (restore_result, stop_result) {
-            (Ok(()), Ok(())) => {}
+            (Ok(()), Ok(())) => {
+                crate::dot_probe::invalidate_cache();
+            }
             (Err(err), _) => {
                 let mut journal = TunJournal::load(&self.paths.tun_state())
                     .map_err(map_tun)?

@@ -28,28 +28,38 @@ pub struct LoadSettingsOutcome {
 /// Parse / validation failure: rename to `settings.json.invalid-<timestamp>`
 /// and return defaults plus `reset_reason` (`settings.reset`).
 pub fn load_settings(path: &Path) -> Result<AppSettings, AppError> {
+    load_settings_for(path, HostPlatform::Linux)
+}
+
+pub fn load_settings_for(path: &Path, platform: HostPlatform) -> Result<AppSettings, AppError> {
     if !path.exists() {
         return Ok(AppSettings::default());
     }
-    match try_load_settings(path) {
+    match try_load_settings(path, platform) {
         Ok(settings) => Ok(settings),
         Err(SettingsLoadError::Io(err)) => Err(AppError::new(
             ErrorCode::ConfigInvalid,
             format!("read settings: {err}"),
         )),
-        Err(SettingsLoadError::Invalid(_)) => Ok(load_settings_detailed(path).settings),
+        Err(SettingsLoadError::Invalid(_)) => {
+            Ok(load_settings_detailed_for(path, platform).settings)
+        }
     }
 }
 
 /// Like [`load_settings`], but surfaces whether the file was reset.
 pub fn load_settings_detailed(path: &Path) -> LoadSettingsOutcome {
+    load_settings_detailed_for(path, HostPlatform::Linux)
+}
+
+pub fn load_settings_detailed_for(path: &Path, platform: HostPlatform) -> LoadSettingsOutcome {
     if !path.exists() {
         return LoadSettingsOutcome {
             settings: AppSettings::default(),
             reset_reason: None,
         };
     }
-    match try_load_settings(path) {
+    match try_load_settings(path, platform) {
         Ok(settings) => LoadSettingsOutcome {
             settings,
             reset_reason: None,
@@ -95,12 +105,15 @@ enum SettingsLoadError {
     Invalid(String),
 }
 
-fn try_load_settings(path: &Path) -> Result<AppSettings, SettingsLoadError> {
+fn try_load_settings(
+    path: &Path,
+    platform: HostPlatform,
+) -> Result<AppSettings, SettingsLoadError> {
     let raw = fs::read_to_string(path).map_err(|e| SettingsLoadError::Io(e.to_string()))?;
     let settings: AppSettings = serde_json::from_str(&raw)
         .map_err(|e| SettingsLoadError::Invalid(format!("parse settings: {e}")))?;
     settings
-        .validate()
+        .validate_for(platform)
         .map_err(|e| SettingsLoadError::Invalid(format!("validate settings: {e}")))?;
     Ok(settings)
 }
@@ -137,7 +150,7 @@ pub fn set_proxy_service_enabled_for(
     enabled: bool,
     platform: HostPlatform,
 ) -> Result<(), AppError> {
-    let mut settings = load_settings(path)?;
+    let mut settings = load_settings_for(path, platform)?;
     if settings.proxy_service_enabled == enabled {
         return Ok(());
     }
@@ -767,7 +780,7 @@ mod tests {
             "missing TUN fields must mean disabled (no silent migration)"
         );
         assert_eq!(s.tun, TunSettings::default());
-        assert_eq!(s.tun.ipv4_address, "10.0.0.1/30");
+        assert_eq!(s.tun.ipv4_address, TUN_DEFAULT_IPV4_ADDRESS);
         assert_eq!(s.tun.ipv6_address, "fdfe:dcba:9876::1/126");
         assert_eq!(s.tun.mtu, 9000);
         assert_eq!(s.tun.stack, "gvisor");

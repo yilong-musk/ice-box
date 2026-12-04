@@ -174,8 +174,8 @@ pub const fn default_auto_set_system_proxy() -> bool {
     false
 }
 
-/// Locked default TUN adapter IPv4 address (CIDR), verified live.
-pub const TUN_DEFAULT_IPV4_ADDRESS: &str = "10.0.0.1/30";
+/// Locked default TUN adapter IPv4 address (CIDR), avoiding common `10.0.0.1` LAN gateways.
+pub const TUN_DEFAULT_IPV4_ADDRESS: &str = "172.19.0.1/30";
 /// Locked default TUN adapter IPv6 address (CIDR, ULA).
 ///
 /// Required, not optional (dual-stack requirement in `docs/tun.md`): an IPv4-only tun installs no
@@ -370,17 +370,17 @@ fn validate_cidr(field: &str, cidr: &str, ipv6: bool) -> Result<(), AppError> {
 /// macOS: sing-tun parses the name with
 /// `fmt.Sscanf("utun%d")`, so a bare `utun` is FATAL and only `utun<N>` works.
 pub fn tun_interface_name_valid(name: &str, macos: bool) -> bool {
-    if name.is_empty() || name.len() > 64 {
+    if name.is_empty() || name.len() > 64 || matches!(name, "." | "..") {
         return false;
     }
     if name
         .chars()
-        .any(|c| c.is_whitespace() || c == '/' || c == '\\')
+        .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
     {
         return false;
     }
     if macos {
-        if !name.starts_with("utun") {
+        if name.len() > 15 || !name.starts_with("utun") {
             return false;
         }
         let digits = &name[4..];

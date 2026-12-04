@@ -226,10 +226,29 @@ pub fn normalize_dns_on(profile: &mut NormalizedProfile, windows: bool) {
 
     // Server phase: drop fakeip / `local`, UDP → DoT, pin the anchor. The
     // block ends the `servers` borrow so `dns` can be mutated below.
-    let (anchor, usable) = {
+    let (anchor, usable, dropped_fakeip_tags, dropped_local_tags) = {
         let Some(servers) = dns.get_mut("servers").and_then(|v| v.as_array_mut()) else {
             return;
         };
+
+        let mut dropped_fakeip_tags: std::collections::HashSet<String> =
+            std::collections::HashSet::from(["fakeip".to_string()]);
+        let mut dropped_local_tags: std::collections::HashSet<String> =
+            std::collections::HashSet::from(["local".to_string()]);
+        for server in servers.iter() {
+            let Some(tag) = server.get("tag").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            match server.get("type").and_then(|v| v.as_str()) {
+                Some("fakeip") => {
+                    dropped_fakeip_tags.insert(tag.to_string());
+                }
+                Some("local") => {
+                    dropped_local_tags.insert(tag.to_string());
+                }
+                _ => {}
+            }
+        }
 
         // fakeip answers are unreachable on Windows (V11) and `local`
         // re-enters the TUN via the adapter DNS.
@@ -240,13 +259,22 @@ pub fn normalize_dns_on(profile: &mut NormalizedProfile, windows: bool) {
             )
         });
 
-        // UDP upstreams are captured by the core's own TUN; rewrite to DoT.
+        // UDP-based upstreams (`udp`, `quic`, `h3`) are captured or rejected
+        // on Windows TUN; rewrite to TCP equivalents (`tls` / `https`).
         for server in servers.iter_mut() {
-            if server.get("type").and_then(|v| v.as_str()) == Some("udp") {
-                if let Some(obj) = server.as_object_mut() {
-                    obj.insert("type".into(), json!("tls"));
-                    obj.insert("server_port".into(), json!(853));
+            match server.get("type").and_then(|v| v.as_str()) {
+                Some("udp" | "quic") => {
+                    if let Some(obj) = server.as_object_mut() {
+                        obj.insert("type".into(), json!("tls"));
+                        obj.insert("server_port".into(), json!(853));
+                    }
                 }
+                Some("h3") => {
+                    if let Some(obj) = server.as_object_mut() {
+                        obj.insert("type".into(), json!("https"));
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -274,33 +302,65 @@ pub fn normalize_dns_on(profile: &mut NormalizedProfile, windows: bool) {
                 "dns-remote-anchor".to_string()
             });
 
-        // Every `domain_resolver` reference to the dropped `local` server
-        // points at the anchor instead.
         for server in servers.iter_mut() {
-            if server.get("domain_resolver").and_then(|v| v.as_str()) == Some("local") {
+            if server
+                .get("domain_resolver")
+                .and_then(|v| v.as_str())
+                .is_some_and(|tag| dropped_local_tags.contains(tag))
+            {
                 if let Some(obj) = server.as_object_mut() {
                     obj.insert("domain_resolver".into(), json!(anchor.clone()));
                 }
             }
         }
 
-        (anchor, !servers.is_empty())
+        (
+            anchor,
+            !servers.is_empty(),
+            dropped_fakeip_tags,
+            dropped_local_tags,
+        )
     };
 
     dns["final"] = json!(anchor);
 
-    // DNS rules: drop the query_type → fakeip rule; fake-ip-filter suffixes
-    // that resolved via `local` resolve via the anchor.
-    if let Some(rules) = dns.get_mut("rules").and_then(|v| v.as_array_mut()) {
-        rules.retain(|r| r.get("server").and_then(|v| v.as_str()) != Some("fakeip"));
-        for rule in rules.iter_mut() {
-            if rule.get("server").and_then(|v| v.as_str()) == Some("local") {
+    fn rewrite_windows_dns_rules(
+        rules: Option<&mut Value>,
+        dropped_fakeip: &std::collections::HashSet<String>,
+        dropped_local: &std::collections::HashSet<String>,
+        anchor: &str,
+    ) {
+        let Some(rules) = rules.and_then(|v| v.as_array_mut()) else {
+            return;
+        };
+        rules.retain_mut(|rule| {
+            if rule
+                .get("server")
+                .and_then(|v| v.as_str())
+                .is_some_and(|tag| dropped_fakeip.contains(tag))
+            {
+                return false;
+            }
+            if rule
+                .get("server")
+                .and_then(|v| v.as_str())
+                .is_some_and(|tag| dropped_local.contains(tag))
+            {
                 if let Some(obj) = rule.as_object_mut() {
                     obj.insert("server".into(), json!(anchor));
                 }
             }
-        }
+            rewrite_windows_dns_rules(rule.get_mut("rules"), dropped_fakeip, dropped_local, anchor);
+            true
+        });
     }
+
+    rewrite_windows_dns_rules(
+        dns.get_mut("rules"),
+        &dropped_fakeip_tags,
+        &dropped_local_tags,
+        &anchor,
+    );
 
     // Safe parse-time default. The config builder applies the user's IPv6
     // switches afterwards (system proxy can use prefer_ipv4 / prefer_ipv6;
