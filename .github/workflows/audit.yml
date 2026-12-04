@@ -1,253 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Audit
 
+# New advisories land without a commit, so audit main weekly and on demand.
+# Pull requests and pushes to main run the same checks as the `audit` job in
+# ci.yml, through the same composite action.
 on:
   schedule:
     - cron: "17 6 * * 1"
-  pull_request:
-  push:
-    branches: [main, master]
   workflow_dispatch:
 
-# Only pull requests cancel superseded runs. Every other run gets its own
-# group, because a shared group would also drop a pending main run: the
-# release preflight requires the checks on the exact commit it releases.
 concurrency:
-  group: audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: audit-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  scope:
-    name: audit scope
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # dorny/paths-filter lists the pull request's files through the API.
-      pull-requests: read
-    outputs:
-      website_only: ${{ steps.scope.outputs.website_only }}
-      website_deps: ${{ steps.scope.outputs.website_deps }}
-      npm_apps: ${{ steps.scope.outputs.npm_apps }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/change-scope
-        id: scope
-
-  cargo-deny:
-    name: cargo deny
-    needs: scope
-    if: needs.scope.result == 'success' && needs.scope.outputs.website_only != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check advisories bans licenses sources
-
-  dependency-boundaries:
-    name: dependency boundaries (${{ matrix.crate }})
-    needs: scope
-    if: needs.scope.result == 'success' && needs.scope.outputs.website_only != 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - crate: ice-runtime
-            policy: deny/headless.toml
-          - crate: ice-cli
-            policy: deny/headless.toml
-          - crate: ice-app
-            policy: deny/ice-app.toml
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          manifest-path: crates/${{ matrix.crate }}/Cargo.toml
-          arguments: --config ${{ matrix.policy }}
-          command: check bans
-
-  npm-audit:
-    name: npm audit (${{ matrix.app }})
-    needs: scope
-    # `matrix` is not available in a job-level if. Skip the whole job when a
-    # website-only pull request did not touch the lockfile. npm_apps stays a
-    # non-empty array so a skipped job still parses; a website-only run that
-    # does touch the lockfile audits the website app only.
-    if: >-
-      needs.scope.result == 'success' &&
-      (needs.scope.outputs.website_only != 'true' ||
-        needs.scope.outputs.website_deps == 'true')
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        app: ${{ fromJSON(needs.scope.outputs.npm_apps) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: apps/${{ matrix.app }}/package-lock.json
-      - name: Install frontend deps
-        run: npm ci
-        working-directory: apps/${{ matrix.app }}
-      # npm 10 still calls the retired quick audit endpoint, which can reject a
-      # valid lockfile with "Invalid package tree" (400). npm 11 uses the bulk
-      # advisory endpoint instead.
-      - name: Use npm with the bulk audit endpoint
-        run: npm install --global npm@11
-
-      - name: Audit high and critical advisories
-        working-directory: apps/${{ matrix.app }}
-        run: |
-          report="$(mktemp)"
-          trap 'rm -f "$report"' EXIT
-          npm audit --json > "$report" || true
-          node - "$report" <<'JS'
-          const fs = require("node:fs");
-
-          // Temporary high/critical advisory exemptions with no patched release
-          // yet (mirrors deny.toml for RustSec). Keyed by GHSA ID -> package name.
-          const ALLOWED = new Map([
-            // picomatch <=4.0.7 (latest on npm) ReDoS on untrusted extglobs;
-            // pulled only by vite/vitest devDependencies for static project globs.
-            ["GHSA-fc5q-39xc-vjpf", "picomatch"],
-          ]);
-
-          const SEVERE = new Set(["high", "critical"]);
-          const GHSA_RE = /GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}/i;
-
-          let report;
-          try {
-            report = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-          } catch (err) {
-            console.error(`npm audit did not return valid JSON: ${err.message}`);
-            process.exit(1);
-          }
-          if (
-            !report ||
-            report.error ||
-            report.auditReportVersion !== 2 ||
-            typeof report.vulnerabilities !== "object" ||
-            report.vulnerabilities === null
-          ) {
-            console.error(
-              "npm audit failed before producing a v2 report:",
-              report?.message ?? report,
-            );
-            process.exit(1);
-          }
-
-          const vulns = report.vulnerabilities;
-          const blocked = new Set();
-          const ignored = new Set();
-
-          function matchAllowed(via) {
-            if (!via || typeof via !== "object") return null;
-            const ghsa = String(via.url ?? "").match(GHSA_RE)?.[0];
-            return ghsa && ALLOWED.get(ghsa) === via.name ? ghsa : null;
-          }
-
-          // First pass: check every direct advisory object so cycles in the
-          // transitive dependency graph can never hide an unallowed advisory.
-          for (const entry of Object.values(vulns)) {
-            for (const via of entry?.via ?? []) {
-              if (!via || typeof via !== "object" || !SEVERE.has(via.severity)) {
-                continue;
-              }
-              const ghsa = matchAllowed(via);
-              if (ghsa) {
-                ignored.add(`${ghsa} (${via.name}: ${via.title})`);
-              } else {
-                blocked.add(
-                  `${via.name} [${via.severity}] ${via.title} (${via.url ?? "no url"})`,
-                );
-              }
-            }
-          }
-
-          // Second pass: recompute effective severity across string `via` edges
-          // so a high/critical entry with missing/unknown `via` fails closed.
-          const memo = new Map();
-          const visiting = new Set();
-          function hasUnignoredSevere(pkg) {
-            if (memo.has(pkg)) return memo.get(pkg);
-            if (visiting.has(pkg)) return false;
-            visiting.add(pkg);
-            const entry = vulns[pkg];
-            let severe = false;
-            if (entry && Array.isArray(entry.via) && entry.via.length > 0) {
-              for (const via of entry.via) {
-                if (typeof via === "string") {
-                  if (hasUnignoredSevere(via)) severe = true;
-                } else if (
-                  via &&
-                  typeof via === "object" &&
-                  SEVERE.has(via.severity) &&
-                  !matchAllowed(via)
-                ) {
-                  severe = true;
-                }
-              }
-            } else if (entry && SEVERE.has(entry.severity)) {
-              severe = true;
-            }
-            visiting.delete(pkg);
-            memo.set(pkg, severe);
-            return severe;
-          }
-
-          for (const [pkg, entry] of Object.entries(vulns)) {
-            if (SEVERE.has(entry?.severity) && hasUnignoredSevere(pkg) && blocked.size === 0) {
-              blocked.add(`${pkg} [${entry.severity}] (unrecognized via metadata)`);
-            }
-          }
-
-          for (const note of ignored) {
-            console.log(`npm audit: ignored allowlisted advisory ${note}`);
-          }
-          if (blocked.size > 0) {
-            console.error("npm audit: unignored high/critical advisories:");
-            for (const line of blocked) {
-              console.error(`  - ${line}`);
-            }
-            process.exit(1);
-          }
-          console.log("npm audit: OK (no unignored high/critical advisories)");
-          JS
-
-  # Required once the main ruleset points at this name. A website-only pull
-  # request skips cargo deny and the dependency boundaries; this job accepts
-  # that skip. npm audit is skipped only when that pull request also leaves
-  # the website manifest and lockfile alone; any other result has to succeed.
-  # Push to main requires all three to succeed.
   audit:
     name: audit
-    needs: [scope, cargo-deny, dependency-boundaries, npm-audit]
-    if: always() && !cancelled() && needs.scope.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Required audit jobs passed
-        env:
-          MODE: audit
-          WEBSITE_ONLY: ${{ needs.scope.outputs.website_only }}
-          WEBSITE_DEPS: ${{ needs.scope.outputs.website_deps }}
-          RESULT_SCOPE: ${{ needs.scope.result }}
-          RESULT_DENY: ${{ needs.cargo-deny.result }}
-          RESULT_BOUNDARIES: ${{ needs.dependency-boundaries.result }}
-          RESULT_NPM: ${{ needs.npm-audit.result }}
-        run: bash scripts/check-ci-job-results.sh
+      - uses: ./.github/actions/audit

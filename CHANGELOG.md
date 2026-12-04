@@ -66,16 +66,20 @@ CI and supply chain:
   `ubuntu-26.04`, `ubuntu-22.04` for the glibc floor) instead of `*-latest`;
   `scripts/check-runner-pins.sh` enforces it, including jobs that compile
   through a local composite action such as the Linux gate.
+- `ci` is the only required check on `main`. It aggregates every CI job,
+  including a single `audit` job that runs cargo deny, the three crate
+  dependency boundaries, and npm audit in sequence, and it cannot be skipped,
+  so a failed `changes` job or a cancelled run never counts as passed. A pull
+  request reports 11 checks instead of 22. The `Audit` workflow keeps only
+  its weekly and manual runs, through the same composite action.
 - Documentation-only pull requests skip the macOS and Windows test/build jobs;
-  their required aggregate checks still pass, while the required Linux,
-  Android, gate, and audit checks keep running.
-- Website-only pull requests run the Linux gate's frontend half. Packaging,
-  cargo deny, and the dependency-boundary jobs stay queued off. npm audit
-  stays queued off unless the website manifest or lockfile changed, and
-  `audit` fails when that job fails. `ci` and `audit` record the expected
-  skips. A push to `main` still runs the full set.
-- `CI` and `Audit` no longer cancel superseded runs on `main`, so every main
-  commit keeps the required check results the release preflight reads.
+  the Linux, Android, gate, and audit jobs keep running.
+- Website-only pull requests run the Linux gate's frontend half. Packaging and
+  the Rust audits stay queued off, and `audit` runs only npm audit for the
+  website, only when its manifest or lockfile changed. `ci` accepts exactly
+  those skips. A push to `main` still runs the full set.
+- `CI` no longer cancels superseded runs on `main`, so every main commit
+  keeps the required check result the release preflight reads.
 - Every GitHub Action is pinned to a commit SHA (Dependabot keeps them
   current with a 7-day cooldown, except the branch-pinned
   `dtolnay/rust-toolchain`, which is bumped by hand), no checkout persists

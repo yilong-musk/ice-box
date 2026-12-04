@@ -45,12 +45,35 @@ jobs:
     outputs:
       docs_only: ${{ steps.scope.outputs.docs_only }}
       website_only: ${{ steps.scope.outputs.website_only }}
+      website_deps: ${{ steps.scope.outputs.website_deps }}
+      npm_apps: ${{ steps.scope.outputs.npm_apps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/change-scope
         id: scope
+
+  # cargo deny, the crate dependency boundaries, and npm audit in one job; the
+  # weekly Audit workflow runs the same action. A website-only pull request
+  # audits only the website's npm tree, and only when its manifest or lockfile
+  # changed.
+  audit:
+    name: audit
+    needs: changes
+    if: >-
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.website_only != 'true' ||
+        needs.changes.outputs.website_deps == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/audit
+        with:
+          rust: ${{ needs.changes.outputs.website_only != 'true' }}
+          npm-apps: ${{ join(fromJSON(needs.changes.outputs.npm_apps), ' ') }}
 
   gate-linux:
     name: gate (linux)
@@ -245,25 +268,6 @@ jobs:
             target/release/bundle/macos/*.app
             target/release/cli-dist/*.tar.gz
 
-  # Kept so a docs-only pull request can still report this check name.
-  # Website-only pull requests skip it; `ci` accepts that skip.
-  gate-build-macos:
-    name: gate + build (macOS dmg)
-    needs: [changes, macos-test, macos-build]
-    if: always() && !cancelled() && needs.changes.outputs.website_only != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Both macOS jobs passed
-        env:
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-        run: |
-          if [[ "$DOCS_ONLY" == "true" ]]; then
-            echo "docs-only pull request; macOS test and build skipped"
-            exit 0
-          fi
-          test "${{ needs.macos-test.result }}" = "success"
-          test "${{ needs.macos-build.result }}" = "success"
-
   windows-test:
     name: test (Windows)
     needs: changes
@@ -374,24 +378,6 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/cli-dist/*.zip
 
-  # See gate-build-macos. Website-only pull requests skip this job.
-  gate-build-windows:
-    name: gate + build (Windows nsis)
-    needs: [changes, windows-test, windows-build]
-    if: always() && !cancelled() && needs.changes.outputs.website_only != 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Both Windows jobs passed
-        env:
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-        run: |
-          if [[ "$DOCS_ONLY" == "true" ]]; then
-            echo "docs-only pull request; Windows test and build skipped"
-            exit 0
-          fi
-          test "${{ needs.windows-test.result }}" = "success"
-          test "${{ needs.windows-build.result }}" = "success"
-
   # Debug APKs are signed with the Android debug key. The project release
   # keystore is used only by release.yml.
   android-debug:
@@ -494,21 +480,24 @@ jobs:
           path: apps/mobile/src-tauri/gen/android/app/build/outputs/apk/**/debug/*.apk
           if-no-files-found: error
 
-  # Required on main. Website-only and docs-only pull requests leave the
-  # packaging jobs skipped; this job accepts that skip and fails any other
-  # miss. Push to main has both flags false, so every job below must succeed.
+  # The only required check on main. Website-only and docs-only pull requests
+  # leave some jobs skipped; this job accepts exactly those skips and fails any
+  # other miss. Push to main has both flags false, so every job below must
+  # succeed. `always()` keeps it from being skipped (GitHub counts a skipped
+  # required check as passed) when `changes` fails or the run is cancelled.
   ci:
     name: ci
     needs:
       - changes
       - gate-linux
+      - audit
       - linux-build
       - macos-test
       - macos-build
       - windows-test
       - windows-build
       - android-debug
-    if: always() && !cancelled() && needs.changes.result == 'success'
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -516,11 +505,12 @@ jobs:
           persist-credentials: false
       - name: Required jobs passed
         env:
-          MODE: ci
           WEBSITE_ONLY: ${{ needs.changes.outputs.website_only }}
+          WEBSITE_DEPS: ${{ needs.changes.outputs.website_deps }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           RESULT_CHANGES: ${{ needs.changes.result }}
           RESULT_GATE: ${{ needs.gate-linux.result }}
+          RESULT_AUDIT: ${{ needs.audit.result }}
           RESULT_LINUX: ${{ needs.linux-build.result }}
           RESULT_ANDROID: ${{ needs.android-debug.result }}
           RESULT_MACOS_TEST: ${{ needs.macos-test.result }}

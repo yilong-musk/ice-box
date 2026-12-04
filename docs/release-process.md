@@ -135,7 +135,7 @@ the public key they were built with, so a release signed by a different key
 does not install over them. Back the key up offline before the first release,
 together with the password: keep an encrypted copy in a password manager or on
 offline media, and verify the
-backup by signing a throwaway artifact with it. CI **gate + build** jobs must
+backup by signing a throwaway artifact with it. CI build jobs must
 **not** set `createUpdaterArtifacts` and do not need these secrets (fork PRs
 would otherwise fail). Only `release.yml` merges
 `src-tauri/tauri.updater.conf.json` and injects the secrets. The preflight reads
@@ -231,7 +231,7 @@ files to `docs/images/`. Those intermediates are ignored by git; commit only the
 composed `docs/images/hero*.webp` screenshots.
 
 Open a PR from a `release/vX.Y.Z` branch and merge into `main` (`release.sh`
-opens it for you). `main`'s ruleset requires every CI check listed under
+opens it for you). `main`'s ruleset requires the `ci` check described under
 [Branch protection](#repository-settings-one-time) to pass, and the repository
 disallows merge commits (`required_linear_history`), so merge with squash or
 rebase. A maintainer working alone merges with
@@ -247,10 +247,10 @@ check on the release commit to have completed successfully, so a release is
 never built from a tree that only passed the local gate. The required checks
 are read from GitHub (the `main` branch protection and any branch ruleset), not
 listed in the script, so renaming a CI job only needs the branch protection
-updated; with no required checks configured the preflight fails. `CI` and
-`Audit` cancel superseded runs only on pull requests; every push to `main` gets
-its own concurrency group, so each `main` commit, including the release commit,
-keeps a complete result.
+updated; with no required checks configured the preflight fails. `CI` cancels
+superseded runs only on pull requests; every push to `main` gets its own
+concurrency group, so each `main` commit, including the release commit, keeps
+a complete result.
 
 ### 4. Tag
 
@@ -483,16 +483,16 @@ GitHub:
   hand. A signed-tag requirement rules out the manual `release` mode, because
   the workflow's tags are unsigned.
 - **Branch protection**: keep the required checks on `main`. Point the
-  ruleset at `gate (linux)`, `ci`, and `audit` (drop the individual Linux,
-  Android, macOS, Windows, cargo deny, and dependency-boundary contexts).
-  `ci` passes only when the packaging jobs that apply to that event succeeded:
-  all of them on a push to `main`, the Linux and Android builds on a
-  docs-only pull request, and none of them on a website-only pull request.
-  `audit` is the same idea for `cargo deny`, the dependency-boundary jobs, and
-  npm audit. npm audit may be skipped on a website-only pull request that does
-  not change the website manifest or lockfile; otherwise it has to succeed.
-  `scripts/verify-ci-status.sh` reads the contexts from the ruleset, so a
-  release follows whatever the ruleset still lists.
+  ruleset at `ci` alone. It needs every other CI job, so per-job contexts add
+  nothing and break whenever a job is renamed. `ci` passes only when the jobs
+  that apply to that event succeeded: all of them on a push to `main`;
+  everything but macOS and Windows on a docs-only pull request; and only
+  `gate (linux)` on a website-only pull request, plus `audit` (npm audit of
+  the website) when that pull request changes the website manifest or
+  lockfile. `ci` runs with `if: always()`, because GitHub counts a skipped
+  required check as passed; a failed `changes` job or a cancelled run
+  therefore fails it instead. `scripts/verify-ci-status.sh` reads the
+  contexts from the ruleset, so a release follows whatever the ruleset lists.
 - **Secrets**: set `TAURI_SIGNING_PRIVATE_KEY`,
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and
