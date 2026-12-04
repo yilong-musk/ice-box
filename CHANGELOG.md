@@ -15,22 +15,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Bundle sing-box 1.14.7. Android libbox builds use `.go-version`
   (1.26.11, the toolchain that release was built with). 1.14.7's `go.mod`
   requires Go 1.26.
+
+### Security
+
+- Release assets carry Sigstore build-provenance attestations
+  (`gh attestation verify <file> --repo yilong-musk/ice-box`).
+
+### Internal
+
+Release pipeline:
+
 - Release preflight now refuses a new tag while `CHANGELOG.md` still has
   `[Unreleased]` entries, so a delayed release cannot silently ship unlisted
   changes; an existing tag is exempt so recovery reruns still work.
 - `scripts/release.sh` warns when the version section has no non-empty
   `### Highlights`, because the GitHub release body and updater notes then fall
   back to `Fixes and improvements`.
-- A failed or cancelled `Release` workflow now opens or updates a GitHub issue
-  with the run, tag/draft state, job results, and recovery steps.
+- `release.sh` checks the new version against every local tag and published
+  GitHub release before running the full local gate.
+- A failed or cancelled `Release` workflow opens or updates a GitHub issue
+  with the run, tag/draft state, job results, and recovery steps. A later
+  successful run of the same kind closes it, and `preflight` / `rehearse`
+  failures share one rolling issue per mode instead of one issue per run.
+- The `Release` workflow takes an optional `sha` input to tag an earlier
+  commit on `main`, and its preflight lists the commits that landed after the
+  version bump in the job summary, so a delayed release no longer ships them
+  unnoticed.
+- Manual `Release` runs must be dispatched from `main`; another ref's workflow
+  file could otherwise build and publish `main`'s code.
+- `preflight` and `rehearse` runs no longer share the `release` concurrency
+  group, where a dry run could cancel a queued tag release.
+- A `Release` run for a tag that is already published skips the builds and
+  only re-verifies the published assets.
+- The preflight warns when the `release` environment has no required
+  reviewers, the only human check before publication.
 - Release builds reuse the Android libbox and Rust caches already populated by
   the main-branch Android release dry run, and `bump-version.sh` refreshes
   `Cargo.lock` with `cargo metadata` instead of compiling the workspace.
-- `release.sh` checks the new version against every local tag and published
-  GitHub release before running the full local gate.
-- macOS and Windows bundle verification and the Tauri toolset cache now live in
+- The Android libbox cache key includes `.go-version` and the NDK pin, so a
+  Go or NDK bump rebuilds libbox instead of reusing the cached AAR. The three
+  workflows share one composite action for it.
+
+CI and supply chain:
+
+- macOS and Windows bundle verification and the Tauri toolset cache live in
   shared scripts and a composite action used by both CI and the release
   workflow, so the two pipelines cannot drift apart.
+- Jobs that compile run on pinned images (`macos-26`, `windows-2025`,
+  `ubuntu-26.04`, `ubuntu-22.04` for the glibc floor) instead of `*-latest`;
+  `scripts/check-runner-pins.sh` enforces it.
 - Documentation-only pull requests skip the macOS and Windows test/build jobs;
   their required aggregate checks still pass, while the required Linux,
   Android, gate, and audit checks keep running.
@@ -39,6 +72,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stays queued off unless the website manifest or lockfile changed, and
   `audit` fails when that job fails. `ci` and `audit` record the expected
   skips. A push to `main` still runs the full set.
+- `CI` and `Audit` no longer cancel superseded runs on `main`, so every main
+  commit keeps the required check results the release preflight reads.
+- Every GitHub Action is pinned to a commit SHA (Dependabot keeps them
+  current with a 7-day cooldown), no checkout persists the token, and
+  workflow permissions are least-privilege per job.
+- Desktop frontend installs run `npm ci --ignore-scripts`, so no dependency
+  lifecycle script runs in a job that later receives the signing secrets.
+- The gate lints `.github/` with actionlint (including ShellCheck on inline
+  scripts) and zizmor.
 
 ## [0.4.3] - 2026-12-03
 

@@ -74,10 +74,12 @@ for manifest in sorted(src.glob("crates/*/Cargo.toml")) + [
 # Seed minimal Phase 0 scripts so execution tests can run without the full repo.
 for rel in (
     "scripts/check-toolchain-pins.sh",
+    "scripts/check-runner-pins.sh",
     "scripts/check-go-version.sh",
     "scripts/check-doc-versions.sh",
     "scripts/check-nsis-languages.sh",
     "scripts/check-nsis-install-identity.sh",
+    "scripts/check-workflows.sh",
 ):
     target = dst / rel
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -123,7 +125,7 @@ echo "== docs-only change =="
 git -C "$REPO" checkout -q -b feat/test main
 printf 'doc edit\n' >>"$REPO/README.md"
 out="$(run_dry)"
-assert_contains "docs-only" "$out" "fmt, toolchain pins, go pin, doc versions, NSIS identity only"
+assert_contains "docs-only" "$out" "fmt, toolchain pins, runner pins, go pin, doc versions, NSIS identity, workflow lint only"
 reset_worktree
 
 echo "== rust crate scoping: leaf crate (ice-elevate -> ice-runtime -> ice-cli) =="

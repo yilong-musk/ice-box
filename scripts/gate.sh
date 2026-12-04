@@ -26,6 +26,9 @@ esac
 echo "== rust toolchain pins =="
 bash "$ROOT/scripts/check-toolchain-pins.sh"
 
+echo "== runner image pins =="
+bash "$ROOT/scripts/check-runner-pins.sh"
+
 echo "== go toolchain pin =="
 bash "$ROOT/scripts/check-go-version.sh"
 
@@ -75,6 +78,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
 
   echo "== vitest =="
   (cd apps/desktop && npm test)
+
+  echo "== workflow lint (actionlint + zizmor) =="
+  bash "$ROOT/scripts/check-workflows.sh"
 
   echo "== shellcheck =="
   git ls-files -z '*.sh' | xargs -0 shellcheck

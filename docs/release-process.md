@@ -188,6 +188,13 @@ leaves the file untouched. Only an invalid version or date, or a version that
 already has a section, is an error. Pass `--no-changelog` to skip the roll
 entirely.
 
+The standard subsections (`Added`, `Changed`, `Fixed`, `Security`, ...) are
+for changes a user of the app, the CLI, or the downloads can notice. CI, the
+release pipeline, and contributor tooling go under a trailing `### Internal`
+subsection, so the user-facing part of a version stays readable. Internal
+entries still count for the preflight's `[Unreleased]` check, so they keep
+surfacing changes that landed after a version bump.
+
 The GitHub Release body is deliberately short: `scripts/release-notes.sh` prints
 the version's `### Highlights` bullets plus a link to its section in
 `CHANGELOG.md`. Highlights are 2-5 user-visible lines; the full per-release
@@ -240,9 +247,10 @@ check on the release commit to have completed successfully, so a release is
 never built from a tree that only passed the local gate. The required checks
 are read from GitHub (the `main` branch protection and any branch ruleset), not
 listed in the script, so renaming a CI job only needs the branch protection
-updated; with no required checks configured the preflight fails. CI on `main` cancels a
-run when a newer commit lands; to release such a commit, re-run its CI first or
-release the newer one.
+updated; with no required checks configured the preflight fails. `CI` and
+`Audit` cancel superseded runs only on pull requests; every push to `main` gets
+its own concurrency group, so each `main` commit, including the release commit,
+keeps a complete result.
 
 ### 4. Tag
 
@@ -255,7 +263,11 @@ gh workflow run release.yml -f tag=v0.1.2 -f mode=release
 
 The run validates the current `main` commit, creates the annotated tag
 `v0.1.2` on exactly that commit (as `github-actions[bot]`), then builds and
-publishes in the same run. A tag pushed with `GITHUB_TOKEN` does not trigger
+publishes in the same run. Pass `-f sha=<commit>` to validate and tag an
+earlier commit on `main` instead, for example the release PR's merge commit
+after other PRs landed. Manual runs must be dispatched from `main`: a dispatch
+runs the workflow file of the selected ref, so the preflight rejects any other
+ref rather than let a branch's pipeline build `main`'s code. A tag pushed with `GITHUB_TOKEN` does not trigger
 another workflow run, so nothing runs twice. The tag ruleset must let GitHub
 Actions create `v*` tags; see [Repository settings](#repository-settings-one-time).
 
@@ -281,9 +293,14 @@ version bump; releasing it would ship those changes under the old version while
 the release notes still call them unreleased. Roll the entries into the target
 version section (and update its date) before tagging. An existing tag is exempt
 so a failed or cancelled run can resume its commit even after `main` moved on;
-`--allow-unreleased` is available for a local preflight only. The manual
-`release` mode tags the current `main`, so if the release PR was not tagged
-promptly, run the preflight before merging anything else.
+`--allow-unreleased` is available for a local preflight only.
+
+Commits without a changelog entry (CI, chores) do not trip that check. The
+preflight therefore finds the commit that set `apps/desktop/package.json` to
+this version and, when the commit being tagged is newer, lists the commits in
+between in the job summary and as a warning annotation, so the approver of the
+`release` environment sees exactly what ships beyond the release PR. To ship
+only the release PR, dispatch again with `-f sha=<bump commit>`.
 
 A pre-release uses the same flow with a suffix, for example
 `git tag -a v0.1.2-rc.1 -m "ice-box v0.1.2-rc.1"`. Pre-release tags are
@@ -304,13 +321,14 @@ checks out the commit the preflight validated:
 
 | Job | Runner | Work |
 |-----|--------|------|
-| `preflight` | ubuntu-latest | tag is on `main`, the required CI checks passed on the commit, the `release` environment's deployment rules allow this run's ref (`scripts/verify-release-environment.sh`), every version source matches, changelog section exists, signing secrets are present, the updater key matches the committed pubkey, the Android keystore/alias/passwords validate, and the version is newer than every published release and existing tag |
-| `tag` | ubuntu-latest | the one gate the build and publish jobs wait on (skipped in `preflight` mode); in manual `release` mode it also creates and pushes the annotated tag on the validated commit |
-| `build-macos` | macos-latest | starts right after the preflight (and tag); `tauri build --config src-tauri/tauri.updater.conf.json` (signing secrets); asserts the binary is arm64, the DMG is `ice-box_<ver>_aarch64.dmg`, and the bundle signature; uploads DMG + `*.app.tar.gz` + `.sig` |
-| `build-windows` | windows-latest | in parallel with macOS; NSIS (`npm run build:win -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.windows.conf.json`); asserts the `ice-box_<ver>_x64-setup.exe` name and payload, then installs it with `/S /UPDATE` over a fake pre-0.4.2 layout (`scripts/verify-nsis-in-place-update.sh`) so an update that would install beside the previous version fails the build; uploads EXE + `.exe.sig` |
+| `preflight` | ubuntu-latest | the dispatch ref is `main`; tag is on `main`, the required CI checks passed on the commit, the `release` environment's deployment rules allow this run's ref (`scripts/verify-release-environment.sh`), every version source matches, changelog section exists, signing secrets are present, the updater key matches the committed pubkey, the Android keystore/alias/passwords validate, and the version is newer than every published release and existing tag; lists commits after the version bump; skips every build when the release is already published |
+| `verify-published` | ubuntu-latest | only for a `release` run whose tag is already published: runs `scripts/verify-release-assets.sh` instead of rebuilding |
+| `tag` | ubuntu-latest | the one gate the build and publish jobs wait on (skipped in `preflight` mode and for a published release); in manual `release` mode it also creates and pushes the annotated tag on the validated commit |
+| `build-macos` | macos-26 | starts right after the preflight (and tag); `tauri build --config src-tauri/tauri.updater.conf.json` (signing secrets); asserts the binary is arm64, the DMG is `ice-box_<ver>_aarch64.dmg`, and the bundle signature; uploads DMG + `*.app.tar.gz` + `.sig` |
+| `build-windows` | windows-2025 | in parallel with macOS; NSIS (`npm run build:win -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.windows.conf.json`); asserts the `ice-box_<ver>_x64-setup.exe` name and payload, then installs it with `/S /UPDATE` over a fake pre-0.4.2 layout (`scripts/verify-nsis-in-place-update.sh`) so an update that would install beside the previous version fails the build; uploads EXE + `.exe.sig` |
 | `build-linux` | ubuntu-22.04 (x64), ubuntu-22.04-arm (arm64) | in parallel; `.deb` + `.AppImage` (`APPIMAGE_EXTRACT_AND_RUN=1 npm run build:linux -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.linux.conf.json`, with `~/.cache/tauri` cached and transient downloads retried); verifies both `.deb` and extracted `.AppImage` payload paths (`usr/bin/ice-box`, `usr/lib/ice-box/sing-box`, `usr/lib/ice-box/ice-helper`, plus `AppRun`), glibc ceiling (`<= 2.35`), and canonical artifact names via `scripts/verify-linux-bundles.sh`; uploads `.deb` + `.AppImage` + `.AppImage.sig` |
-| `build-android` | ubuntu-latest | in parallel; signed `arm64-v8a` APK (`scripts/build-android-apk.sh release arm64`) → `scripts/verify-android-apk.sh --release --version <ver>` → upload `ice-box_<ver>_android_arm64.apk` |
-| `publish` | ubuntu-latest | `needs` all four build jobs; detects the release state before downloading artifacts (a published rerun is verification-only); builds the short release body; cryptographically verifies the updater signatures with minisign against the committed pubkey and release version (`--strict --version`); writes `SHA256SUMS`; creates a **draft** release, uploads, compares the draft asset list, then publishes (pre-release when the tag has a suffix; `scripts/release-make-latest.sh` sets `make_latest` only when this final release is the highest published final semver) and runs `scripts/verify-release-assets.sh` |
+| `build-android` | ubuntu-26.04 | in parallel; signed `arm64-v8a` APK (`scripts/build-android-apk.sh release arm64`) → `scripts/verify-android-apk.sh --release --version <ver>` → upload `ice-box_<ver>_android_arm64.apk` |
+| `publish` | ubuntu-latest | `needs` all four build jobs; detects the release state before downloading artifacts (a published rerun is verification-only); builds the short release body; cryptographically verifies the updater signatures with minisign against the committed pubkey and release version (`--strict --version`); writes `SHA256SUMS`; records Sigstore build provenance for every asset (`actions/attest-build-provenance`, skipped for rehearsals); creates a **draft** release, uploads, compares the draft asset list, then publishes (pre-release when the tag has a suffix; `scripts/release-make-latest.sh` sets `make_latest` only when this final release is the highest published final semver) and runs `scripts/verify-release-assets.sh` |
 
 The `publish` job uses the `release` environment. Configure required reviewers
 on that environment to make publication wait for a human; see
@@ -320,9 +338,12 @@ A failed or cancelled `Release` run is reported by
 `.github/workflows/release-failure.yml`. It opens, or comments on, an issue
 titled `Release failure: <tag>` with the run URL, the tagged commit, whether
 the tag and a draft/published release exist, the per-job results, and the next
-recovery step. It is a separate `workflow_run` workflow because a cancelled
-release run cannot reliably start a cleanup job that is still queued inside
-itself.
+recovery step. A later successful run for the same tag closes that issue.
+Failed `preflight` and `rehearse` runs share one rolling issue per mode
+(`Release preflight failure`, `Release rehearse failure`), which the next
+successful run of that mode closes, so dry runs do not pile up issues. It is a
+separate `workflow_run` workflow because a cancelled release run cannot
+reliably start a cleanup job that is still queued inside itself.
 
 ### Rehearsal
 
@@ -367,7 +388,8 @@ Published assets:
 The release is created as a draft first, so a failed asset upload never becomes
 `/releases/latest`. Rerunning a failed `publish` job resumes the draft; if the
 release was already published, it verifies the existing assets and does not
-overwrite them.
+overwrite them. "Re-run all jobs" or a new `release` dispatch for a published
+tag skips the builds entirely and only runs `verify-published`.
 
 ### 6. Verify
 
@@ -376,6 +398,7 @@ gh run list --workflow release.yml --limit 1   # conclusion: success
 gh release view v0.1.2 --json assets           # dmg, exe, deb, AppImage, apk, tar.gz, sigs, SHA256SUMS, latest.json
 gh release view v0.1.2 --json body             # Highlights bullets + CHANGELOG.md link
 bash scripts/verify-release-assets.sh v0.1.2   # asset downloads, SHA-256 checksums, latest.json
+gh attestation verify ice-box_0.1.2_x64-setup.exe --repo yilong-musk/ice-box   # build provenance
 ```
 
 `verify-release-assets.sh` checks releases produced by this pipeline: it
@@ -409,9 +432,9 @@ exposing download links that 404.
 | Situation | Action |
 |-----------|--------|
 | Preflight fails on CI status | Wait for CI on `main` to finish, re-run it if it was cancelled or flaky, and start the release again. |
-| Preflight fails with entries under `[Unreleased]` | `main` moved after the version bump. Roll those entries into the target version section (and update its date), or tag the prepared commit instead of the current `main`. The workflow does not expose `--allow-unreleased`; intentional inclusion belongs in the changelog. |
+| Preflight fails with entries under `[Unreleased]` | `main` moved after the version bump. Roll those entries into the target version section (and update its date), or release the prepared commit with `-f sha=<bump commit>` instead of the current `main`. The workflow does not expose `--allow-unreleased`; intentional inclusion belongs in the changelog. |
 | A Release run fails or is cancelled | Read the `Release failure: <tag>` issue opened or updated by `.github/workflows/release-failure.yml`. It reports the tag and draft/published state, the failing jobs, and whether to rerun the publish job, resume the tag, or cut a new patch. |
-| Preflight or a build job fails | Fix the cause and re-run the workflow if the tag can stay. A manual `release` run whose tag already exists resumes the tag's commit, even after `main` has moved on, so "Re-run all jobs" or a new `release` dispatch for the same tag both work. If the tag itself is wrong, cut a new patch version; once a release has been published, the version is never reused. |
+| Preflight or a build job fails | Fix the cause and re-run the workflow if the tag can stay. A manual `release` run whose tag already exists resumes the tag's commit, even after `main` has moved on, so "Re-run all jobs" or a new `release` dispatch for the same tag both work (a `sha` input that disagrees with the tag fails the preflight). If the tag itself is wrong, cut a new patch version; once a release has been published, the version is never reused. |
 | `publish` fails before the release is published | Rerun the failed `publish` job. It finds the draft, refreshes the notes, uploads the assets again (removing stale draft assets), and publishes only after the asset list matches. `make_latest` is true only when this final release's semver is greater than or equal to every published final release, so republishing an older draft leaves `/releases/latest` on the newer version. |
 | `publish` fails after the release is published | Rerun the job; it detects the published release before downloading artifacts, verifies the existing assets, and does not overwrite them. Fix the cause and cut a new patch if the assets themselves are wrong. |
 | The tagged workflow itself is broken | A tag-triggered run uses the workflow from the tag, so a fix on `main` does not change a rerun. If the draft already passed asset verification, publish that verified draft by hand (resolve it with GraphQL or `gh release view`, then `PATCH` it with `draft=false`). Set `make_latest` to the `true` or `false` printed by `GITHUB_REPOSITORY=<owner>/<repo> scripts/release-make-latest.sh <tag>`. Then run `scripts/verify-release-assets.sh`, and fix the pipeline before the next patch. Do not move the tag. |
@@ -434,10 +457,16 @@ GitHub:
   deployment branch/tag rules, allow both the `v*` tag pattern and `main` (or
   leave the rules off): tag pushes run on the tag ref, manual `release` and
   `rehearse` runs on `main`. The preflight checks these rules against the
-  run's ref and fails before the builds if `publish` would be rejected. The workflow
-  serializes releases in the `release` concurrency group, so a run that is
-  waiting for approval keeps the group busy and later tag pushes queue behind
-  it; approve or reject promptly, or configure an environment wait timer. The
+  run's ref and fails before the builds if `publish` would be rejected, and it
+  emits a `No release approval` warning when the environment has no required
+  reviewers: `main` requires no approving review and admins may bypass it, so
+  the reviewers are the only human check before publication. The workflow
+  serializes tag pushes and `release` runs in the `release` concurrency group,
+  so a run that is waiting for approval keeps the group busy. A group holds
+  only **one** pending run: a third release started meanwhile cancels the
+  pending one (the failure notice reports it), so approve or reject promptly.
+  `preflight` and `rehearse` runs never tag or publish and use their own
+  per-run group, so a dry run never displaces a queued release. The
   preflight and build jobs read repository secrets; if you move the signing
   secrets into this environment instead, add `environment: release` to those
   jobs too (each referencing job is approved separately).
@@ -473,7 +502,31 @@ GitHub:
   `Release` dry run (step 4) to validate the real secrets before tagging.
 
 The workflow has read-only permissions by default; only the `tag` and `publish`
-jobs can write to the repository.
+jobs can write to the repository, and only `publish` holds the OIDC token used
+for build provenance. No checkout persists the token: the `tag` job passes it
+to the two git calls that fetch and push the tag.
+
+### Supply chain
+
+- Every third-party and GitHub action is pinned to a commit SHA with its
+  release in a trailing comment. Dependabot bumps both, with a 7-day cooldown,
+  for the workflows and the composite actions under `.github/actions/`.
+- Jobs that install the desktop frontend run `npm ci --ignore-scripts`, so no
+  dependency lifecycle script runs in a job that later receives the signing
+  secrets. CI uses the same flag, so a dependency that needs its install script
+  fails CI before it reaches a release.
+- Release builds restore caches (Rust, npm, Gradle, the Tauri toolsets, and the
+  libbox AAR). A tag or `main` run can only read caches written by runs on
+  `main`; pull request caches stay scoped to their own ref. This is a
+  deliberate speed trade-off, recorded as the `cache-poisoning` exception in
+  `.github/zizmor.yml`. The libbox key covers every input of the AAR
+  (`third_party/sing-box/VERSION`, `.go-version`, the NDK pin in
+  `scripts/ci-install-android-sdk.sh`, and `scripts/build-libbox.sh`), so a
+  Go or NDK bump rebuilds it instead of shipping a stale AAR.
+- If collaborators with write access are added, move the signing secrets from
+  repository secrets into an environment limited to `main` and `v*`, and add
+  `environment:` to the jobs that read them: repository secrets are readable by
+  any workflow a writer can push to a branch.
 
 ## Local vs CI gates
 
@@ -482,6 +535,15 @@ files; use `--full` before a release) and require all CI checks to pass before
 merging or tagging, as described above. The maintained reference
 for gate coverage, platform splits, and manual live tests is
 [`testing.md`](testing.md).
+
+`scripts/check-workflows.sh` lints `.github/` with actionlint (including a
+ShellCheck pass over every inline `run:` script, such as the release preflight)
+and zizmor (`.github/zizmor.yml`: hash-pinned actions, token permissions,
+persisted credentials, template injection). The Linux CI gate installs the
+pinned, checksum-verified linters with `scripts/install-workflow-linters.sh`;
+`gate-local.sh` runs the check when they are installed locally. Prefer a rule
+here over another fixture script when a workflow mistake can be caught
+statically.
 
 The Rust toolchain is pinned in `rust-toolchain.toml`. The workflows
 pin the same version for `dtolnay/rust-toolchain`;
@@ -495,6 +557,19 @@ by both gates) fails when an `actions/setup-go` step sets `go-version`
 directly or points at another file. `scripts/fetch-singbox.sh` pins a git ref and verifies SHA-256
 against `third_party/sing-box/CHECKSUMS.sha256`; the committed checksum
 file is the trust root.
+
+Jobs that compile (any job with a `dtolnay/rust-toolchain` step) run on pinned
+runner images: `macos-26`, `windows-2025`, `ubuntu-26.04` for Android, and
+`ubuntu-22.04` / `ubuntu-22.04-arm` for the Linux bundles, whose glibc is the
+compatibility floor. A `*-latest` label moves to a new OS, SDK, and compiler
+whenever GitHub rolls it forward, which would change what CI tested and what a
+release ships without a commit. `scripts/check-runner-pins.sh` (run by both
+gates) fails when such a job uses a `*-latest` label, directly or through its
+`matrix.runner` values. Move a platform's CI and release jobs to a new image
+together, in their own pull request, and follow GitHub's deprecation notices
+for the pinned images. Jobs that only call APIs or scripts stay on
+`ubuntu-latest`. `.github/actionlint.yaml` lists hosted labels that are newer
+than the pinned actionlint release.
 
 ## Known issues and workarounds
 
@@ -543,7 +618,16 @@ In-app updates after 0.1.5 do not change that decision: they only check minisign
 signatures. Windows NSIS installers remain without Authenticode, and Linux
 `.deb` / `.AppImage` packages are unsigned at the OS package level. Because the
 installers are not platform-signed, every release also publishes `SHA256SUMS`
-so first-time downloaders can verify the files they saved; the updater `.sig`
+and a Sigstore build-provenance attestation for every asset. `SHA256SUMS` only
+detects a corrupted download, because it is hosted next to the files it covers;
+the attestation also proves the file was built by `release.yml` from the tagged
+commit:
+
+```bash
+gh attestation verify ice-box_0.1.2_x64-setup.exe --repo yilong-musk/ice-box
+```
+
+Releases published before attestations were added have none. The updater `.sig`
 files cover the in-app update payloads only (macOS `.app.tar.gz`, Windows
 `.exe`, and Linux `.AppImage`).
 

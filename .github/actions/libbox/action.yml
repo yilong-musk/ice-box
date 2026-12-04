@@ -1,0 +1,29 @@
+name: libbox
+description: Restore the Android libbox AAR from cache, or build it on a miss.
+
+inputs:
+  arch:
+    description: Android architecture passed to scripts/build-libbox.sh.
+    required: false
+    default: arm64
+
+runs:
+  using: composite
+  steps:
+    # Every input that changes the AAR belongs in the key: the sing-box pin,
+    # the build script, the Go toolchain, the NDK pin, and this action.
+    - name: Restore libbox
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          apps/mobile/src-tauri/gen/android/app/libs/libbox.aar
+          ~/.cache/ice-box
+        key: libbox-android-${{ inputs.arch }}-${{ runner.os }}-${{ hashFiles('third_party/sing-box/VERSION', '.go-version', 'scripts/build-libbox.sh', 'scripts/ci-install-android-sdk.sh', '.github/actions/libbox/action.yml') }}
+
+    - name: Build libbox
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: bash scripts/build-libbox.sh android "$ARCH"

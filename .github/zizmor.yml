@@ -1,0 +1,19 @@
+# zizmor configuration; scripts/check-workflows.sh runs it in the gate.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin
+  dangerous-triggers:
+    ignore:
+      # workflow_run on Release. Neither workflow checks out or runs code
+      # from the triggering run: both check out main and only read the run's
+      # metadata.
+      - deploy-website.yml
+      - release-failure.yml
+  cache-poisoning:
+    ignore:
+      # Deliberate trade-off: release builds restore caches written only by
+      # runs on main (pull request caches are scoped to their own ref), and
+      # every action is hash-pinned. See docs/release-process.md.
+      - release.yml

@@ -16,6 +16,7 @@ set -euo pipefail
 #   none       no deployment rules     missing  environment does not exist
 #   protected  protected branches only tags     custom rules: v* tags only
 #   both       custom rules: v* tags and main   error  API failure
+#   unreviewed no deployment rules and no required reviewers
 case "$*" in
 *"/environments/release/deployment-branch-policies "*)
   case "$FAKE_ENV" in
@@ -25,9 +26,10 @@ case "$*" in
   ;;
 *"/environments/release "*)
   case "$FAKE_ENV" in
-  none) echo "false false" ;;
-  protected) echo "true false" ;;
-  tags | both) echo "false true" ;;
+  none) echo "false false 1" ;;
+  unreviewed) echo "false false 0" ;;
+  protected) echo "true false 1" ;;
+  tags | both) echo "false true 1" ;;
   missing)
     echo "gh: Not Found (HTTP 404)" >&2
     exit 1
@@ -60,6 +62,16 @@ run() {
 expect_ok() {
   local out
   out="$(run "$1" "$2" 2>&1)" || fail "$1 $2: expected success: $out"
+  if [[ "$1" == none || "$1" == protected || "$1" == tags || "$1" == both ]]; then
+    ! grep -Fq "No release approval" <<<"$out" || fail "$1 $2: unexpected reviewer warning: $out"
+  fi
+}
+
+expect_warning() {
+  local out
+  out="$(run "$1" "$2" 2>&1)" || fail "$1 $2: expected success: $out"
+  grep -Fq "::warning title=No release approval::" <<<"$out" ||
+    fail "$1 $2: expected the reviewer warning, got: $out"
 }
 
 expect_fail() {
@@ -78,6 +90,10 @@ expect_ok protected refs/heads/main
 expect_ok tags refs/tags/v0.2.8
 expect_ok both refs/tags/v0.2.8
 expect_ok both refs/heads/main
+
+echo "== no required reviewers =="
+expect_warning unreviewed refs/heads/main
+expect_warning missing refs/heads/main
 
 echo "== rejected =="
 # The case a tags-only rule set breaks: manual release/rehearse runs on main.
