@@ -19,14 +19,13 @@ mod imp {
     use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
     use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, TryLockError};
     use std::time::{Duration, Instant};
-
-    use std::os::unix::io::AsRawFd;
 
     use ice_tun_helper_proto::{
         validate_config_path, validate_set_dns, HelperCommand, HelperRequest, HelperResponse,
@@ -36,8 +35,8 @@ mod imp {
 
     /// How long to wait for the elevated core to stay alive during startup
     /// (config/bind errors surface as an early exit) before accepting it.
-    const STARTUP_LIVENESS_WAIT: Duration = Duration::from_millis(2000);
-    const LIVENESS_POLL: Duration = Duration::from_millis(100);
+    const STARTUP_LIVENESS_WAIT: Duration = Duration::from_millis(150);
+    const LIVENESS_POLL: Duration = Duration::from_millis(50);
     /// Bounded wait for the core to die after SIGTERM, then SIGKILL.
     const TERM_GRACE: Duration = Duration::from_secs(5);
     const KILL_GRACE: Duration = Duration::from_secs(2);
@@ -243,6 +242,12 @@ mod imp {
                     format!("SO_PEERCRED: {}", std::io::Error::last_os_error()),
                 ));
             }
+            if len as usize != std::mem::size_of::<libc::ucred>() || cred.uid == u32::MAX {
+                return Err(TunError::new(
+                    ErrorCode::TunPermissionRequired,
+                    "SO_PEERCRED returned an incomplete credential".to_string(),
+                ));
+            }
             Ok(cred.uid)
         }
     }
@@ -272,12 +277,7 @@ mod imp {
         ha.ct_eq(&hb).into()
     }
 
-    /// Peer uid (when configured) plus the request token.
-    fn authenticate(
-        config: &ServerConfig,
-        peer_uid: u32,
-        request: &HelperRequest,
-    ) -> Result<(), TunError> {
+    fn check_peer_uid(config: &ServerConfig, peer_uid: u32) -> Result<(), TunError> {
         if let Some(allowed) = config.allowed_uid {
             if peer_uid != allowed {
                 return Err(TunError::new(
@@ -286,6 +286,16 @@ mod imp {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Peer uid (when configured) plus the request token.
+    fn authenticate(
+        config: &ServerConfig,
+        peer_uid: u32,
+        request: &HelperRequest,
+    ) -> Result<(), TunError> {
+        check_peer_uid(config, peer_uid)?;
         if request.v != PROTOCOL_VERSION {
             return Err(TunError::new(
                 ErrorCode::TunApplyFailed,
@@ -305,8 +315,6 @@ mod imp {
     }
 
     fn read_helper_request(stream: &UnixStream) -> Result<HelperRequest, TunError> {
-        // Bounded read: a peer that connects but never finishes its frame
-        // must not hold a daemon thread for long.
         stream.set_read_timeout(Some(READ_TIMEOUT)).map_err(|e| {
             TunError::new(ErrorCode::TunApplyFailed, format!("set read timeout: {e}"))
         })?;
@@ -314,25 +322,24 @@ mod imp {
             BufReader::new(stream.try_clone().map_err(|e| {
                 TunError::new(ErrorCode::TunApplyFailed, format!("clone stream: {e}"))
             })?);
-        // Cap the request at MAX_FRAME_BYTES + 1 bytes: an oversized or
-        // unterminated frame is rejected without buffering unbounded input
-        // (the wire protocol caps every line at MAX_FRAME_BYTES).
         let mut line = String::new();
+        // Allow up to MAX_FRAME_BYTES of JSON payload plus `\r\n`.
         let read = reader
             .by_ref()
-            .take((MAX_FRAME_BYTES + 1) as u64)
+            .take((MAX_FRAME_BYTES + 3) as u64)
             .read_line(&mut line)
             .map_err(|e| TunError::new(ErrorCode::TunApplyFailed, format!("read request: {e}")))?;
         if read == 0 {
             return Err(TunError::new(ErrorCode::TunApplyFailed, "empty request"));
         }
-        if line.len() > MAX_FRAME_BYTES {
+        let payload = line.trim_end_matches(['\r', '\n']);
+        if payload.len() > MAX_FRAME_BYTES {
             return Err(TunError::new(
                 ErrorCode::TunApplyFailed,
                 format!("request frame exceeds {MAX_FRAME_BYTES} bytes"),
             ));
         }
-        serde_json::from_str(line.trim_end())
+        serde_json::from_str(payload)
             .map_err(|e| TunError::new(ErrorCode::TunApplyFailed, format!("decode request: {e}")))
     }
 
@@ -370,6 +377,9 @@ mod imp {
         runner: &mut dyn CoreRunner,
     ) -> Result<(), TunError> {
         let peer_uid = peer_auth.peer_uid(&stream)?;
+        if let Err(err) = check_peer_uid(config, peer_uid) {
+            return write_helper_response(&stream, HelperResponse::err(&err));
+        }
         let request = read_helper_request(&stream)?;
         let response = if let Err(err) = authenticate(config, peer_uid, &request) {
             HelperResponse::err(&err)
@@ -382,19 +392,47 @@ mod imp {
         write_helper_response(&stream, response)
     }
 
-    /// Production accept-loop entry: authenticate the peer and frame, then
-    /// take the runner mutex only for dispatch. An unauthenticated connection
-    /// cannot stall Start/Stop/SetDns.
+    /// Production accept-loop entry: check peer uid before reading the frame,
+    /// authenticate, then serve lock-free `Status` or acquire the runner mutex.
     pub fn serve_peer<R: CoreRunner>(
         stream: UnixStream,
         config: &ServerConfig,
         peer_auth: &dyn PeerAuth,
         runner: &Mutex<R>,
     ) -> Result<(), TunError> {
+        serve_peer_with_live_pid(stream, config, peer_auth, runner, None)
+    }
+
+    pub fn serve_peer_with_live_pid<R: CoreRunner>(
+        stream: UnixStream,
+        config: &ServerConfig,
+        peer_auth: &dyn PeerAuth,
+        runner: &Mutex<R>,
+        live_pid: Option<&AtomicU32>,
+    ) -> Result<(), TunError> {
         let peer_uid = peer_auth.peer_uid(&stream)?;
+        if let Err(err) = check_peer_uid(config, peer_uid) {
+            return write_helper_response(&stream, HelperResponse::err(&err));
+        }
         let request = read_helper_request(&stream)?;
         let response = if let Err(err) = authenticate(config, peer_uid, &request) {
             HelperResponse::err(&err)
+        } else if matches!(request.command, HelperCommand::Status) {
+            match runner.try_lock() {
+                Ok(mut guard) => HelperResponse::ok(guard.running_pid()),
+                Err(TryLockError::WouldBlock) => {
+                    let pid = live_pid
+                        .map(|slot| slot.load(Ordering::Relaxed))
+                        .filter(|&pid| pid != 0);
+                    HelperResponse::ok(pid)
+                }
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err(TunError::new(
+                        ErrorCode::TunApplyFailed,
+                        "runner lock poisoned",
+                    ));
+                }
+            }
         } else {
             let mut runner = runner
                 .lock()
@@ -416,11 +454,18 @@ mod imp {
             HelperCommand::Status => Ok(HelperResponse::ok(runner.running_pid())),
             HelperCommand::Stop { session } => {
                 runner.stop(session.as_deref())?;
-                let _ = std::fs::remove_file(config.data_dir.join(CORE_SESSION_FILE));
+                let _ = unlink_file_in_dir(&config.data_dir, CORE_SESSION_FILE, config.allowed_uid);
                 Ok(HelperResponse::ok(None))
             }
             HelperCommand::Start { config: path } => {
                 let session = new_core_session()?;
+                let _dir =
+                    open_verified_dir(&config.data_dir, config.allowed_uid).map_err(|e| {
+                        TunError::new(
+                            ErrorCode::TunPermissionRequired,
+                            format!("verify data dir: {e}"),
+                        )
+                    })?;
                 let canonical = validate_config_path(&config.data_dir, path)?;
                 let protected = sanitize_user_config(config, &canonical)?;
                 let pid = runner.start(&config.core_bin, &protected, &config.core_log, &session)?;
@@ -430,7 +475,11 @@ mod imp {
                 if let Err(err) = publish_core_session(config, &session) {
                     match runner.stop(Some(&session)) {
                         Ok(()) => {
-                            let _ = std::fs::remove_file(config.data_dir.join(CORE_SESSION_FILE));
+                            let _ = unlink_file_in_dir(
+                                &config.data_dir,
+                                CORE_SESSION_FILE,
+                                config.allowed_uid,
+                            );
                         }
                         Err(stop_err) => {
                             tracing::warn!(
@@ -445,6 +494,8 @@ mod imp {
             }
             HelperCommand::SetDns { service, servers } => {
                 validate_set_dns(service, servers)?;
+                #[cfg(target_os = "linux")]
+                ice_tun_helper_proto::validate_linux_dns_service(service)?;
                 runner.set_dns(service, servers)?;
                 Ok(HelperResponse::ok(None))
             }
@@ -481,62 +532,304 @@ mod imp {
         Ok(session)
     }
 
-    /// Publish the session into the app data dir so a later process can stop
-    /// this core. The data dir is user-writable, so the file is recreated
-    /// without following a symlink and ownership is applied to the fd.
-    fn publish_core_session(config: &ServerConfig, session: &str) -> Result<(), TunError> {
-        write_user_owned_session(
-            &config.data_dir.join(CORE_SESSION_FILE),
-            &format!("{session}\n"),
-            config.allowed_uid,
-        )
+    fn fstat_fd(fd: libc::c_int) -> Result<libc::stat, std::io::Error> {
+        // SAFETY: `stat` is a plain C struct initialized by `fstat`.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is an open descriptor and `st` is writable.
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(st)
     }
 
-    fn write_user_owned_session(
-        path: &std::path::Path,
-        contents: &str,
-        uid: Option<u32>,
-    ) -> Result<(), TunError> {
-        let fail = |err: std::io::Error| {
-            TunError::new(
-                ErrorCode::TunApplyFailed,
-                format!("publish core session {}: {err}", path.display()),
+    /// Walk `dir` component by component with `O_DIRECTORY | O_NOFOLLOW` so a
+    /// non-root user cannot swap `data_dir` (or a parent) to a root-owned
+    /// directory. Root-managed system symlinks in root-owned non-writable
+    /// directories (such as macOS `/var -> private/var`) remain permitted.
+    pub fn open_verified_dir(dir: &Path, expected_owner: Option<u32>) -> Result<OwnedFd, String> {
+        if !dir.is_absolute() {
+            return Err(format!("directory must be absolute: {}", dir.display()));
+        }
+        let root_c = CString::new("/").expect("static");
+        // SAFETY: `root_c` is NUL-terminated.
+        let root_fd = unsafe {
+            libc::open(
+                root_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
             )
         };
-        // A pre-planted symlink is unlinked without touching its target.
-        let _ = std::fs::remove_file(path);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(fail)?;
-        file.write_all(contents.as_bytes()).map_err(fail)?;
-        file.sync_all().map_err(fail)?;
-        let fd = file.as_raw_fd();
-        // SAFETY: `geteuid` has no arguments and no failure mode.
-        let euid = unsafe { libc::geteuid() };
-        // Production runs as root and must hand the file to the authorized
-        // user. A non-root test cannot `fchown` to another uid; the file
-        // stays with the creator, which is the process that will read it.
-        if let Some(uid) = uid {
-            if euid == 0 || euid == uid {
-                let gid = if euid == 0 { 0 } else { u32::MAX };
-                // SAFETY: `fd` is an open descriptor owned by `file`.
-                let rc = unsafe { libc::fchown(fd, uid, gid) };
-                if rc != 0 {
-                    return Err(fail(std::io::Error::last_os_error()));
+        if root_fd < 0 {
+            return Err(format!("open /: {}", std::io::Error::last_os_error()));
+        }
+        // SAFETY: `root_fd` was returned by `open` and validated non-negative.
+        let mut cur = unsafe { OwnedFd::from_raw_fd(root_fd) };
+
+        for comp in dir.components() {
+            match comp {
+                Component::RootDir | Component::CurDir => continue,
+                Component::ParentDir => {
+                    return Err(format!("parent traversal disallowed: {}", dir.display()));
+                }
+                Component::Prefix(_) => {
+                    return Err(format!("unsupported path prefix: {}", dir.display()));
+                }
+                Component::Normal(seg) => {
+                    let c_seg = CString::new(seg.as_bytes())
+                        .map_err(|_| format!("NUL byte in path: {}", dir.display()))?;
+                    // SAFETY: `cur` is open and `c_seg` is NUL-terminated.
+                    let mut next = unsafe {
+                        libc::openat(
+                            cur.as_raw_fd(),
+                            c_seg.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if next < 0 {
+                        let err = std::io::Error::last_os_error();
+                        // macOS returns ENOTDIR (Linux returns ELOOP) for O_DIRECTORY | O_NOFOLLOW on a symlink.
+                        if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+                            let parent_st = fstat_fd(cur.as_raw_fd())
+                                .map_err(|e| format!("fstat parent: {e}"))?;
+                            // SAFETY: `link_st` is initialized by `fstatat`.
+                            let mut link_st: libc::stat = unsafe { std::mem::zeroed() };
+                            // SAFETY: `cur` is open, `c_seg` is NUL-terminated, `link_st` is writable.
+                            let rc = unsafe {
+                                libc::fstatat(
+                                    cur.as_raw_fd(),
+                                    c_seg.as_ptr(),
+                                    &mut link_st,
+                                    libc::AT_SYMLINK_NOFOLLOW,
+                                )
+                            };
+                            let is_symlink =
+                                rc == 0 && (link_st.st_mode & libc::S_IFMT) == libc::S_IFLNK;
+                            let trusted_sys_link = is_symlink
+                                && parent_st.st_uid == 0
+                                && (parent_st.st_mode & 0o022 == 0)
+                                && link_st.st_uid == 0;
+                            if !trusted_sys_link {
+                                return Err(format!(
+                                    "refusing to follow symlink component in {}",
+                                    dir.display()
+                                ));
+                            }
+                            // SAFETY: `cur` is open and `c_seg` is NUL-terminated.
+                            next = unsafe {
+                                libc::openat(
+                                    cur.as_raw_fd(),
+                                    c_seg.as_ptr(),
+                                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                                )
+                            };
+                            if next < 0 {
+                                return Err(format!(
+                                    "open {}: {}",
+                                    dir.display(),
+                                    std::io::Error::last_os_error()
+                                ));
+                            }
+                        } else {
+                            return Err(format!("open {}: {err}", dir.display()));
+                        }
+                    }
+                    // SAFETY: `next` was validated non-negative above.
+                    cur = unsafe { OwnedFd::from_raw_fd(next) };
                 }
             }
         }
-        // SAFETY: `fd` is an open descriptor owned by `file`. `fchmod`
-        // defeats umask on the mode passed to `open`.
-        let rc = unsafe { libc::fchmod(fd, 0o600) };
-        if rc != 0 {
-            return Err(fail(std::io::Error::last_os_error()));
+
+        let final_st =
+            fstat_fd(cur.as_raw_fd()).map_err(|e| format!("fstat {}: {e}", dir.display()))?;
+        if (final_st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return Err(format!("not a directory: {}", dir.display()));
+        }
+        // SAFETY: `geteuid` has no arguments and no failure mode.
+        let euid = unsafe { libc::geteuid() };
+        if euid == 0 {
+            if let Some(uid) = expected_owner {
+                if final_st.st_uid != uid {
+                    return Err(format!(
+                        "directory {} is owned by uid {}, expected {}",
+                        dir.display(),
+                        final_st.st_uid,
+                        uid
+                    ));
+                }
+            }
+        }
+        Ok(cur)
+    }
+
+    fn validate_single_filename(name: &str) -> Result<CString, String> {
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            return Err(format!("invalid file name: {name:?}"));
+        }
+        CString::new(name).map_err(|_| format!("NUL byte in file name: {name:?}"))
+    }
+
+    /// Exclusively create/replace `file_name` inside verified `dir` (`0600`),
+    /// `fchown`ing the opened fd to `uid`. Immune to parent-dir symlink swaps.
+    pub fn write_user_owned_file_in_dir(
+        dir: &Path,
+        file_name: &str,
+        contents: &[u8],
+        uid: Option<u32>,
+    ) -> Result<(), String> {
+        let dirfd = open_verified_dir(dir, uid)?;
+        let c_name = validate_single_filename(file_name)?;
+        // SAFETY: `dirfd` is open and `c_name` is NUL-terminated.
+        unsafe {
+            libc::unlinkat(dirfd.as_raw_fd(), c_name.as_ptr(), 0);
+        }
+        // SAFETY: `dirfd` is open, `c_name` is NUL-terminated, and mode is `c_uint`.
+        let fd = unsafe {
+            libc::openat(
+                dirfd.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(format!(
+                "create {}/{file_name}: {}",
+                dir.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: `fd` was returned by `openat` and validated non-negative.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(contents)
+            .map_err(|e| format!("write {}/{file_name}: {e}", dir.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync {}/{file_name}: {e}", dir.display()))?;
+        let raw_fd = file.as_raw_fd();
+        // SAFETY: `geteuid` has no arguments and no failure mode.
+        let euid = unsafe { libc::geteuid() };
+        if let Some(uid) = uid {
+            if euid == 0 || euid == uid {
+                let gid = if euid == 0 { 0 } else { u32::MAX };
+                // SAFETY: `raw_fd` is owned by `file`.
+                if unsafe { libc::fchown(raw_fd, uid, gid) } != 0 {
+                    return Err(format!(
+                        "fchown uid {uid} {}/{file_name}: {}",
+                        dir.display(),
+                        std::io::Error::last_os_error()
+                    ));
+                }
+            }
+        }
+        // SAFETY: `raw_fd` is owned by `file`.
+        if unsafe { libc::fchmod(raw_fd, 0o600) } != 0 {
+            return Err(format!(
+                "fchmod 0600 {}/{file_name}: {}",
+                dir.display(),
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
+    }
+
+    /// Unlink `file_name` inside verified `dir`.
+    pub fn unlink_file_in_dir(
+        dir: &Path,
+        file_name: &str,
+        expected_owner: Option<u32>,
+    ) -> Result<(), String> {
+        let dirfd = open_verified_dir(dir, expected_owner)?;
+        let c_name = validate_single_filename(file_name)?;
+        // SAFETY: `dirfd` is open and `c_name` is NUL-terminated.
+        let rc = unsafe { libc::unlinkat(dirfd.as_raw_fd(), c_name.as_ptr(), 0) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("unlink {}/{file_name}: {err}", dir.display()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Safely read a small regular file inside verified `dir` with
+    /// `O_NOFOLLOW | O_NONBLOCK` and a strict byte cap (prevents FIFO hangs,
+    /// symlink disclosure, and OOM).
+    pub fn read_bounded_file_in_dir(
+        dir: &Path,
+        file_name: &str,
+        expected_owner: Option<u32>,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let dirfd = open_verified_dir(dir, expected_owner)?;
+        let c_name = validate_single_filename(file_name)?;
+        // SAFETY: `dirfd` is open and `c_name` is NUL-terminated.
+        let fd = unsafe {
+            libc::openat(
+                dirfd.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                return Ok(None);
+            }
+            return Err(format!("open {}/{file_name}: {err}", dir.display()));
+        }
+        // SAFETY: `fd` was validated non-negative above.
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let st = fstat_fd(file.as_raw_fd())
+            .map_err(|e| format!("fstat {}/{file_name}: {e}", dir.display()))?;
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(format!("not a regular file: {}/{file_name}", dir.display()));
+        }
+        // SAFETY: `geteuid` has no arguments and no failure mode.
+        if unsafe { libc::geteuid() } == 0 {
+            if let Some(uid) = expected_owner {
+                if st.st_uid != 0 && st.st_uid != uid {
+                    return Err(format!(
+                        "unexpected owner {} on {}/{file_name}",
+                        st.st_uid,
+                        dir.display()
+                    ));
+                }
+            }
+        }
+        if st.st_size < 0 || st.st_size as usize > max_bytes {
+            return Err(format!(
+                "file {}/{file_name} exceeds {max_bytes} bytes",
+                dir.display()
+            ));
+        }
+        let mut buf = Vec::new();
+        (&file)
+            .take((max_bytes + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("read {}/{file_name}: {e}", dir.display()))?;
+        if buf.len() > max_bytes {
+            return Err(format!(
+                "file {}/{file_name} exceeds {max_bytes} bytes",
+                dir.display()
+            ));
+        }
+        Ok(Some(buf))
+    }
+
+    /// Publish the session into the app data dir so a later process can stop
+    /// this core. Uses `open_verified_dir` + `openat(O_NOFOLLOW)` so neither
+    /// `data_dir` nor the leaf file can redirect the privileged write.
+    fn publish_core_session(config: &ServerConfig, session: &str) -> Result<(), TunError> {
+        write_user_owned_file_in_dir(
+            &config.data_dir,
+            CORE_SESSION_FILE,
+            format!("{session}\n").as_bytes(),
+            config.allowed_uid,
+        )
+        .map_err(|err| {
+            TunError::new(
+                ErrorCode::TunApplyFailed,
+                format!("publish core session: {err}"),
+            )
+        })
     }
 
     /// Read the user-writable config, sanitise it, and write a copy under the
@@ -546,17 +839,19 @@ mod imp {
         config: &ServerConfig,
         user_path: &std::path::Path,
     ) -> Result<PathBuf, TunError> {
-        let raw = ice_config_guard::read_config_file(user_path).map_err(|err| {
-            let code = if err.message.contains("open config")
-                || err.message.contains("read config")
-                || err.message.contains("stat config")
-            {
-                ErrorCode::TunApplyFailed
-            } else {
-                ErrorCode::TunConfigRejected
-            };
-            TunError::new(code, err.to_string())
-        })?;
+        let raw = ice_config_guard::read_config_file_within(user_path, &config.data_dir).map_err(
+            |err| {
+                let code = if err.message.contains("open config")
+                    || err.message.contains("read config")
+                    || err.message.contains("stat config")
+                {
+                    ErrorCode::TunApplyFailed
+                } else {
+                    ErrorCode::TunConfigRejected
+                };
+                TunError::new(code, err.to_string())
+            },
+        )?;
         let mut cfg: serde_json::Value = serde_json::from_slice(&raw).map_err(|err| {
             TunError::new(
                 ErrorCode::TunConfigRejected,
@@ -854,6 +1149,16 @@ mod imp {
     ) -> Result<(), TunError> {
         ensure_not_symlink(resolv_path)?;
         if servers.is_empty() {
+            // Preserve external edits (e.g. NetworkManager/dhclient replacing
+            // resolv.conf while TUN was active): only restore if our managed
+            // marker is still present.
+            let current = read_regular_file_nofollow(resolv_path)?;
+            if let Some(bytes) = current.as_deref() {
+                if !is_managed_resolv_conf(bytes) {
+                    let _ = std::fs::remove_file(backup_path);
+                    return Ok(());
+                }
+            }
             let Some(backup_bytes) = read_regular_file_nofollow(backup_path)? else {
                 tracing::warn!(
                     backup = %backup_path.display(),
@@ -874,14 +1179,12 @@ mod imp {
             return Ok(());
         }
 
-        // Preserve exact raw bytes (search, domain, options, link-local %scope,
-        // >4 nameservers) before overwriting with the managed header. When
-        // NetworkManager/dhclient rewrites resolv.conf mid-session, the marker
-        // is absent so the next apply refreshes the backup to the new network.
+        let mut created_backup = false;
         if let Some(existing) = read_regular_file_nofollow(resolv_path)? {
             if !is_managed_resolv_conf(&existing) {
                 ensure_not_symlink(backup_path)?;
                 write_file_atomic(backup_path, &existing, 0o600)?;
+                created_backup = true;
             }
         }
 
@@ -893,7 +1196,13 @@ mod imp {
             content.push('\n');
         }
         ensure_not_symlink(resolv_path)?;
-        write_file_atomic(resolv_path, content.as_bytes(), 0o644)
+        if let Err(err) = write_file_atomic(resolv_path, content.as_bytes(), 0o644) {
+            if created_backup {
+                let _ = std::fs::remove_file(backup_path);
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn restore_static_resolv_conf_backup_at(
@@ -1059,9 +1368,15 @@ mod imp {
         /// App data dir; contains the `sing-box.pid` file the app writes.
         data_dir: PathBuf,
         /// The bundled core binary path (fixed at install). Used to confirm a
-        /// pid-file pid belongs to this installation's core before killing it,
-        /// so an unrelated process is never terminated.
+        /// pid-file pid belongs to this installation's core before killing it.
         core_bin: PathBuf,
+        /// Authorized user uid for verifying `data_dir` ownership when reading
+        /// fallback `sing-box.pid`.
+        allowed_uid: Option<u32>,
+        /// Root-owned run dir holding the helper's own `core.pid` (`0600`).
+        protected_run_dir: Option<PathBuf>,
+        /// Lock-free view of the live child PID for non-blocking `Status` probes.
+        live_pid: Arc<AtomicU32>,
     }
 
     impl ProcessCoreRunner {
@@ -1071,6 +1386,50 @@ mod imp {
                 session: None,
                 data_dir,
                 core_bin,
+                allowed_uid: None,
+                protected_run_dir: None,
+                live_pid: Arc::new(AtomicU32::new(0)),
+            }
+        }
+
+        pub fn with_security_context(
+            mut self,
+            allowed_uid: Option<u32>,
+            protected_run_dir: PathBuf,
+        ) -> Self {
+            self.allowed_uid = allowed_uid;
+            self.protected_run_dir = Some(protected_run_dir);
+            self
+        }
+
+        pub fn live_pid_handle(&self) -> Arc<AtomicU32> {
+            Arc::clone(&self.live_pid)
+        }
+
+        fn clear_live_child(&mut self) {
+            self.child = None;
+            self.session = None;
+            self.live_pid.store(0, Ordering::Relaxed);
+            if let Some(dir) = &self.protected_run_dir {
+                let _ = std::fs::remove_file(dir.join("core.pid"));
+            }
+        }
+
+        fn record_protected_pid(&self, pid: u32) {
+            let Some(dir) = &self.protected_run_dir else {
+                return;
+            };
+            let _ = std::fs::create_dir_all(dir);
+            let path = dir.join("core.pid");
+            let _ = std::fs::remove_file(&path);
+            if let Ok(mut f) = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)
+            {
+                let _ = writeln!(f, "{pid}");
             }
         }
     }
@@ -1094,8 +1453,7 @@ mod imp {
                 // own leaves the child un-reaped (a zombie). Reap it so a new
                 // Start is accepted; a genuinely running core keeps rejecting.
                 if matches!(child.try_wait(), Ok(Some(_))) {
-                    self.child = None;
-                    self.session = None;
+                    self.clear_live_child();
                 } else {
                     return Err(TunError::new(
                         ErrorCode::TunApplyFailed,
@@ -1174,6 +1532,8 @@ mod imp {
             }
             self.child = Some(child);
             self.session = Some(session.to_string());
+            self.live_pid.store(pid, Ordering::Relaxed);
+            self.record_protected_pid(pid);
             tracing::info!(pid, "core started via privileged helper");
             Ok(pid)
         }
@@ -1181,8 +1541,7 @@ mod imp {
         fn stop(&mut self, session: Option<&str>) -> Result<(), TunError> {
             if let Some(child) = self.child.as_mut() {
                 if matches!(child.try_wait(), Ok(Some(_))) {
-                    self.child = None;
-                    self.session = None;
+                    self.clear_live_child();
                 }
             }
             if self.child.is_some() {
@@ -1284,8 +1643,7 @@ mod imp {
                 }
             })();
             if result.is_ok() {
-                self.child = None;
-                self.session = None;
+                self.clear_live_child();
             }
             result
         }
@@ -1293,17 +1651,11 @@ mod imp {
         fn running_pid(&mut self) -> Option<u32> {
             let child = self.child.as_mut()?;
             match child.try_wait() {
-                // The core exited since the last command; drop the stale
-                // handle (the reap also prevents a zombie pid from looking
-                // alive forever).
                 Ok(Some(_)) => {
-                    self.child = None;
-                    self.session = None;
+                    self.clear_live_child();
                     None
                 }
                 Ok(None) => Some(child.id()),
-                // Poll errors are transient (EINTR); keep reporting the pid so
-                // a caller does not treat a live core as stopped.
                 Err(_) => Some(child.id()),
             }
         }
@@ -1314,76 +1666,128 @@ mod imp {
     }
 
     impl ProcessCoreRunner {
-        /// Reclaim a leftover core the app recorded in `<data_dir>/sing-box.pid`.
-        /// Confirms the pid is still alive and matches this installation's core
-        /// binary before terminating it (TERM→KILL with bounded grace). No-op
-        /// when there is no pid file, the process is gone, or the pid is an
-        /// unrelated process.
+        fn read_orphan_pid(&self) -> Option<u32> {
+            if let Some(dir) = &self.protected_run_dir {
+                let path = dir.join("core.pid");
+                if let Ok(Some(bytes)) = read_regular_file_nofollow(&path) {
+                    if let Ok(pid) = String::from_utf8_lossy(&bytes).trim().parse::<u32>() {
+                        return Some(pid);
+                    }
+                }
+            }
+            if self.data_dir.as_os_str().is_empty() {
+                return None;
+            }
+            let bytes =
+                read_bounded_file_in_dir(&self.data_dir, "sing-box.pid", self.allowed_uid, 64)
+                    .ok()??;
+            String::from_utf8_lossy(&bytes).trim().parse::<u32>().ok()
+        }
+
         fn stop_orphan_from_pid_file(&self) -> Result<(), TunError> {
-            let pid_file = self.data_dir.join("sing-box.pid");
-            let raw = match std::fs::read_to_string(&pid_file) {
-                Ok(raw) => raw,
-                Err(_) => return Ok(()),
-            };
-            let Ok(pid) = raw.trim().parse::<u32>() else {
+            let Some(pid) = self.read_orphan_pid() else {
                 return Ok(());
             };
             if !pid_alive(pid) {
-                // The core already exited; nothing to reclaim.
+                if let Some(dir) = &self.protected_run_dir {
+                    let _ = std::fs::remove_file(dir.join("core.pid"));
+                }
                 return Ok(());
             }
             if !pid_matches_core(pid, &self.core_bin) {
-                // Unrelated process; never terminate it.
                 tracing::warn!(
                     pid,
-                    path = %pid_file.display(),
                     "pid file points at a process that is not this install's core; leaving it alone"
                 );
                 return Ok(());
             }
-            tracing::info!(
-                pid,
-                path = %pid_file.display(),
-                "reclaiming leftover core recorded in the pid file"
-            );
-            terminate_pid(pid, &self.core_bin.to_string_lossy())
+            tracing::info!(pid, "reclaiming leftover core recorded in the pid file");
+            let res = terminate_pid(pid, &self.core_bin.to_string_lossy());
+            if res.is_ok() {
+                if let Some(dir) = &self.protected_run_dir {
+                    let _ = std::fs::remove_file(dir.join("core.pid"));
+                }
+            }
+            res
         }
     }
 
-    /// Unix liveness probe: `kill(pid, 0)` — 0 / EPERM mean alive (possibly
-    /// root-owned), ESRCH means gone.
     fn pid_alive(pid: u32) -> bool {
         // SAFETY: `kill(pid, 0)` only probes for existence.
         let rc = unsafe { libc::kill(pid as i32, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 
-    /// Whether `pid` is *running* (not a zombie). `kill(pid, 0)` stays 0 for a
-    /// reaped-but-not-waited zombie, so termination must treat a zombie as gone
-    /// or it would look like the core survived TERM/KILL forever.
-    fn pid_running(pid: u32) -> bool {
-        if !pid_alive(pid) {
+    fn waitid_reports_exited(pid: u32) -> bool {
+        // SAFETY: `siginfo_t` is plain integers; `waitid` inspects our child without reaping.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is writable and `WNOWAIT` leaves exit status intact.
+        let rc = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if rc != 0 {
             return false;
         }
-        let output = match Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "stat="])
-            .output()
-        {
-            Ok(output) if output.status.success() => output,
-            // `ps -p <pid>` exits non-zero when the process vanished between
-            // `pid_alive` and `ps`; re-check liveness instead of assuming live.
-            _ => return pid_alive(pid),
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let reported = {
+            // SAFETY: `waitid` succeeded and populated `info`.
+            unsafe { info.si_pid() }
         };
-        let stat = String::from_utf8_lossy(&output.stdout);
-        let stat = stat.trim();
-        !stat.is_empty() && !stat.contains('Z')
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let reported = info.si_pid;
+        reported == pid as libc::pid_t
     }
 
-    /// Whether `pid`'s executable image is this installation's bundled core.
-    /// Uses `proc_pidpath` / `/proc/pid/exe`, not `ps -o command=` (argv0 is
-    /// forgeable via `exec -a`). A shebang leftover (`sh /path/to/core`) is
-    /// accepted only when the image is a Unix interpreter and argv1 is the
-    /// core path — the helper test fixture is a `#!/bin/sh` script.
+    fn pid_running(pid: u32) -> bool {
+        if !pid_alive(pid) || waitid_reports_exited(pid) {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return pid_alive(pid);
+            };
+            let Some(after_comm) = raw.rfind(')') else {
+                return pid_alive(pid);
+            };
+            let state = raw[after_comm + 1..]
+                .trim_start()
+                .as_bytes()
+                .first()
+                .copied();
+            !matches!(state, Some(b'Z' | b'X'))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: `proc_bsdinfo` is a POD struct filled by `proc_pidinfo`.
+            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            // SAFETY: `info` has size `size` and `PROC_PIDTBSDINFO` writes at most `size` bytes.
+            let n = unsafe {
+                libc::proc_pidinfo(
+                    pid as libc::c_int,
+                    libc::PROC_PIDTBSDINFO,
+                    0,
+                    (&mut info as *mut libc::proc_bsdinfo).cast(),
+                    size,
+                )
+            };
+            if n == size {
+                return info.pbi_status != libc::SZOMB;
+            }
+            pid_alive(pid)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            pid_alive(pid)
+        }
+    }
+
     fn pid_matches_core(pid: u32, core_bin: &Path) -> bool {
         let Some(image) = pid_image_path(pid) else {
             return false;
@@ -1391,13 +1795,22 @@ mod imp {
         if path_is_core_bin(&image.to_string_lossy(), core_bin) {
             return true;
         }
-        if !argv0_is_unix_interpreter(&image.to_string_lossy()) {
-            return false;
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            if !argv0_is_unix_interpreter(&image.to_string_lossy()) {
+                return false;
+            }
+            pid_argv(pid)
+                .as_ref()
+                .and_then(|argv| argv.get(1))
+                .is_some_and(|script| {
+                    !script.starts_with('-') && path_is_core_bin(script, core_bin)
+                })
         }
-        pid_argv(pid)
-            .as_ref()
-            .and_then(|argv| argv.get(1))
-            .is_some_and(|script| !script.starts_with('-') && path_is_core_bin(script, core_bin))
+        #[cfg(not(any(test, feature = "test-hooks")))]
+        {
+            false
+        }
     }
 
     fn pid_image_path(pid: u32) -> Option<PathBuf> {
@@ -1434,6 +1847,7 @@ mod imp {
         Some(PathBuf::from(path))
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     fn pid_argv(pid: u32) -> Option<Vec<String>> {
         #[cfg(target_os = "macos")]
         {
@@ -1460,7 +1874,7 @@ mod imp {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", any(test, feature = "test-hooks")))]
     fn macos_pid_argv(pid: u32) -> Option<Vec<String>> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
         let mut size = 0usize;
@@ -1571,13 +1985,17 @@ mod imp {
         }
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     fn argv0_is_unix_interpreter(path: &str) -> bool {
         let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
         matches!(name, "sh" | "bash" | "dash" | "zsh" | "busybox" | "env")
     }
 
     fn path_is_core_bin(image: &str, core_bin: &std::path::Path) -> bool {
-        let image_path = std::path::Path::new(image);
+        // Atomic binary upgrades on Linux leave a running orphan's /proc/<pid>/exe
+        // ending with " (deleted)".
+        let normalized = image.strip_suffix(" (deleted)").unwrap_or(image);
+        let image_path = std::path::Path::new(normalized);
         if let (Ok(left), Ok(right)) = (image_path.canonicalize(), core_bin.canonicalize()) {
             return left == right;
         }
@@ -1914,17 +2332,44 @@ mod imp {
             assert_eq!(response.code.as_deref(), Some("tun.invalid_argument"));
             assert!(runner.lock().unwrap().last_dns.is_none());
 
-            let five = ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"];
+            let over_cap: Vec<String> = (1..=(ice_tun_helper_proto::MAX_DNS_SERVERS + 1))
+                .map(|i| format!("1.1.1.{i}"))
+                .collect();
+            let over_cap_refs: Vec<&str> = over_cap.iter().map(String::as_str).collect();
             let response = roundtrip(
                 &config,
                 &PEER42,
                 runner.clone(),
-                &set_dns_request("Wi-Fi", &five),
+                &set_dns_request("Wi-Fi", &over_cap_refs),
             )
             .unwrap();
             assert!(!response.ok);
             assert_eq!(response.code.as_deref(), Some("tun.invalid_argument"));
             assert!(runner.lock().unwrap().last_dns.is_none());
+        }
+
+        #[test]
+        fn open_verified_dir_rejects_user_symlinked_data_dir() {
+            let base = std::env::temp_dir().join(format!(
+                "ice-helper-dir-symlink-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let real_dir = base.join("real");
+            let linked_dir = base.join("linked");
+            std::fs::create_dir_all(&real_dir).unwrap();
+            std::os::unix::fs::symlink(&real_dir, &linked_dir).unwrap();
+
+            assert!(open_verified_dir(&real_dir, None).is_ok());
+            assert!(open_verified_dir(&linked_dir, None).is_err());
+            assert!(
+                write_user_owned_file_in_dir(&linked_dir, "helper-core-session", b"x", None)
+                    .is_err()
+            );
+            assert!(!real_dir.join("helper-core-session").exists());
+            let _ = std::fs::remove_dir_all(&base);
         }
 
         #[test]
@@ -2658,7 +3103,8 @@ mod imp {
 pub use imp::FixedPeerAuth;
 #[cfg(unix)]
 pub use imp::{
-    restore_static_resolv_conf_backup, restrict_helper_socket, serve_connection, serve_peer,
-    try_acquire_connection_slot, PeerAuth, ProcessCoreRunner, ServerConfig, SocketPeerAuth,
-    MANAGED_RESOLV_CONF_MARKER,
+    open_verified_dir, read_bounded_file_in_dir, restore_static_resolv_conf_backup,
+    restrict_helper_socket, serve_connection, serve_peer, serve_peer_with_live_pid,
+    try_acquire_connection_slot, unlink_file_in_dir, write_user_owned_file_in_dir, PeerAuth,
+    ProcessCoreRunner, ServerConfig, SocketPeerAuth, MANAGED_RESOLV_CONF_MARKER,
 };

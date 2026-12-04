@@ -28,13 +28,14 @@ mod unix_main {
     use std::sync::{Arc, Mutex};
 
     use ice_helper::{
-        try_acquire_connection_slot, ProcessCoreRunner, ServerConfig, SocketPeerAuth,
+        open_verified_dir, serve_peer_with_live_pid, try_acquire_connection_slot,
+        ProcessCoreRunner, ServerConfig, SocketPeerAuth,
     };
     use ice_types::TunError;
 
     use crate::install::{
         ENV_ALLOWED_UID, ENV_CORE_BIN, ENV_CORE_BIN_SHA256, ENV_CORE_LOG, ENV_DATA_DIR,
-        ENV_RESOURCES_DIR, ENV_SOCKET, ENV_TOKEN,
+        ENV_RESOURCES_DIR, ENV_SOCKET, ENV_TOKEN, ENV_TOKEN_FILE,
     };
 
     /// Upper bound on concurrently served connections. The socket is
@@ -47,6 +48,46 @@ mod unix_main {
         std::env::var(key).map_err(|_| format!("missing required env {key}"))
     }
 
+    fn read_token_file(path: &std::path::Path) -> Result<String, String> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| format!("open token file {}: {e}", path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("fstat token file {}: {e}", path.display()))?;
+        if !meta.is_file() || meta.len() > 256 {
+            return Err(format!("invalid token file {}", path.display()));
+        }
+        let mut raw = String::new();
+        (&file)
+            .take(257)
+            .read_to_string(&mut raw)
+            .map_err(|e| format!("read token file {}: {e}", path.display()))?;
+        let token = raw.trim().to_string();
+        if token.is_empty() {
+            return Err(format!("token file {} is empty", path.display()));
+        }
+        Ok(token)
+    }
+
+    fn load_token() -> Result<String, String> {
+        if let Ok(token) = std::env::var(ENV_TOKEN) {
+            if !token.is_empty() {
+                return Ok(token);
+            }
+        }
+        if let Ok(path) = std::env::var(ENV_TOKEN_FILE) {
+            return read_token_file(std::path::Path::new(&path));
+        }
+        Err(format!(
+            "missing required env {ENV_TOKEN} or {ENV_TOKEN_FILE}"
+        ))
+    }
+
     fn load_config() -> Result<ServerConfig, String> {
         let allowed_uid = match std::env::var(ENV_ALLOWED_UID) {
             Ok(value) => Some(
@@ -56,20 +97,19 @@ mod unix_main {
             ),
             Err(_) => None,
         };
-        let token = env_required(ENV_TOKEN)?;
+        let token = load_token()?;
         let core_bin = env_required(ENV_CORE_BIN)?;
-        // The installer pins the SHA-256 of the binary it copied into the
-        // root-owned location; a tampered or replaced core is refused before
-        // anything is ever executed as root.
         let expected_sha256 = env_required(ENV_CORE_BIN_SHA256)?;
         let core_log = env_required(ENV_CORE_LOG)?;
         let data_dir = env_required(ENV_DATA_DIR)?;
         if !PathBuf::from(&core_bin).is_file() {
             return Err(format!("core binary not found: {core_bin}"));
         }
-        if !PathBuf::from(&data_dir).is_dir() {
-            return Err(format!("data dir not found: {data_dir}"));
-        }
+        let data_dir_path = PathBuf::from(&data_dir);
+        let _verified = open_verified_dir(&data_dir_path, allowed_uid)
+            .map_err(|e| format!("verify data dir {data_dir}: {e}"))?;
+        let data_dir_canon = std::fs::canonicalize(&data_dir_path)
+            .map_err(|e| format!("canonicalize data dir {data_dir}: {e}"))?;
         let actual_sha256 = crate::install::sha256_of_file(PathBuf::from(&core_bin).as_path())?;
         if actual_sha256 != expected_sha256 {
             return Err(format!(
@@ -89,7 +129,7 @@ mod unix_main {
             });
         Ok(ServerConfig {
             token,
-            data_dir: PathBuf::from(data_dir),
+            data_dir: data_dir_canon,
             core_bin: PathBuf::from(core_bin),
             core_log: PathBuf::from(core_log),
             allowed_uid,
@@ -98,17 +138,21 @@ mod unix_main {
         })
     }
 
-    /// Serve one connection: authenticate, then dispatch under the runner mutex.
     fn serve_peer(
         stream: UnixStream,
         config: &ServerConfig,
         auth: &SocketPeerAuth,
         runner: &std::sync::Mutex<ProcessCoreRunner>,
+        live_pid: &std::sync::atomic::AtomicU32,
     ) -> Result<(), TunError> {
-        ice_helper::serve_peer(stream, config, auth, runner)
+        serve_peer_with_live_pid(stream, config, auth, runner, Some(live_pid))
     }
 
     pub(crate) fn run_daemon() {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .try_init();
         let config = match load_config() {
             Ok(config) => config,
             Err(err) => {
@@ -121,18 +165,22 @@ mod unix_main {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from(ice_tun_helper_proto::DEFAULT_SOCKET_PATH));
         if socket_path.exists() {
-            // Stale socket from a previous run (daemon crashed without cleanup).
             let _ = std::fs::remove_file(&socket_path);
         }
-        let listener = match UnixListener::bind(&socket_path) {
+        // Create the listening socket already restricted (0700/0600) so other
+        // local users have no bind-to-chmod race window.
+        // SAFETY: `umask` is process-local and runs before spawning worker threads.
+        let prev_umask = unsafe { libc::umask(0o077) };
+        let listener = UnixListener::bind(&socket_path);
+        // SAFETY: restores the original process umask before spawning threads.
+        unsafe { libc::umask(prev_umask) };
+        let listener = match listener {
             Ok(listener) => listener,
             Err(err) => {
                 eprintln!("ice-helper: bind {}: {err}", socket_path.display());
                 exit(1);
             }
         };
-        // Connectable only by the authorized user: chown the socket to that
-        // uid and mode 0600. Peer uid + token still authorize the frame.
         if let Err(err) = ice_helper::restrict_helper_socket(&socket_path, config.allowed_uid) {
             eprintln!("ice-helper: restrict {}: {err}", socket_path.display());
             exit(1);
@@ -143,32 +191,25 @@ mod unix_main {
             std::process::id()
         );
 
-        // The runner remembers the data dir / core binary so a Stop after a
-        // daemon restart can reclaim a leftover core recorded in the pid file.
-        let runner = Arc::new(Mutex::new(ProcessCoreRunner::new(
-            config.data_dir.clone(),
-            config.core_bin.clone(),
-        )));
-        // The accept loop never blocks on a peer: each connection is served
-        // on its own thread (commands serialize on the runner mutex), so a
-        // stalled or unauthenticated connection cannot stall the daemon. The
-        // concurrent-connection cap bounds thread usage.
+        let core_runner = ProcessCoreRunner::new(config.data_dir.clone(), config.core_bin.clone())
+            .with_security_context(config.allowed_uid, config.protected_run_dir.clone());
+        let live_pid = core_runner.live_pid_handle();
+        let runner = Arc::new(Mutex::new(core_runner));
         let active = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             match stream {
                 Ok(stream) => {
                     if !try_acquire_connection_slot(&active, MAX_CONNECTIONS) {
-                        // Fail-closed: excess connections are dropped without
-                        // a frame; the app reconnects per command.
                         tracing::debug!("connection limit reached; dropping excess connection");
                         continue;
                     }
                     let config = config.clone();
                     let runner = Arc::clone(&runner);
+                    let live_pid = Arc::clone(&live_pid);
                     let active = Arc::clone(&active);
                     std::thread::spawn(move || {
                         let auth = SocketPeerAuth;
-                        let result = serve_peer(stream, &config, &auth, &runner);
+                        let result = serve_peer(stream, &config, &auth, &runner, &live_pid);
                         active.fetch_sub(1, Ordering::SeqCst);
                         if let Err(err) = result {
                             tracing::debug!(error = %err, "connection failed");

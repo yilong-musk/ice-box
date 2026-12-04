@@ -17,21 +17,22 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[cfg(any(target_os = "macos", test))]
-pub use ice_tun_helper_proto::install_paths::LAUNCHD_LABEL;
 pub use ice_tun_helper_proto::install_paths::{
     CORE_BIN_DEST, CORE_BIN_DEST_DIR, CORE_LOG_DEST, CORE_RUN_DIR, ENV_ALLOWED_UID, ENV_CORE_BIN,
     ENV_CORE_BIN_SHA256, ENV_CORE_LOG, ENV_DATA_DIR, ENV_RESOURCES_DIR, ENV_SOCKET, ENV_TOKEN,
-    HELPER_BIN_DEST, HELPER_LOG_DEST, PLIST_DEST, SOCKET_PATH, TOKEN_FILE_NAME,
+    ENV_TOKEN_FILE, HELPER_BIN_DEST, HELPER_LOG_DEST, PLIST_DEST, SOCKET_PATH, TOKEN_FILE_NAME,
 };
 #[cfg(any(target_os = "linux", test))]
 pub use ice_tun_helper_proto::install_paths::{
     HELPER_ENV_DEST, HELPER_ENV_DIR, RESOURCES_DEST_DIR,
 };
+#[cfg(any(target_os = "macos", test))]
+pub use ice_tun_helper_proto::install_paths::{LAUNCHD_LABEL, MACOS_TOKEN_DEST};
 #[cfg(target_os = "linux")]
 pub use ice_tun_helper_proto::install_paths::{
     RESOLV_CONF_BACKUP_DEST, SYSTEMD_UNIT_DEST, SYSTEMD_UNIT_NAME,
 };
+use ice_tun_helper_proto::CORE_SESSION_FILE;
 
 /// The installer must be running as root; everything below is a privileged
 /// OS mutation. The app only reaches this code through the elevation dialog.
@@ -59,12 +60,21 @@ fn generate_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// SHA-256 of a file, hex-encoded (pinned in the plist).
+/// SHA-256 of a file, hex-encoded (streamed in 64 KiB chunks).
 pub fn sha256_of_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
-    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut file = fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
@@ -128,58 +138,19 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
         .map_err(|e| format!("chmod {mode:o} {}: {e}", path.display()))
 }
 
-/// Write `contents` at `path` as a new regular file owned by `uid` mode 0600.
-///
-/// The data dir is user-writable, so `path` may already be a symlink to an
-/// arbitrary file. `remove_file` drops a pre-planted name (a symlink is
-/// unlinked without touching its target). `create_new` + `O_NOFOLLOW` then
-/// refuses a name that reappeared. `fchown`/`fchmod` the open fd so a
-/// replace-after-create race cannot redirect ownership.
 fn write_user_owned_secret(path: &Path, contents: &str, uid: u32) -> Result<(), String> {
     write_user_owned_secret_bytes(path, contents.as_bytes(), uid)
 }
 
 fn write_user_owned_secret_bytes(path: &Path, contents: &[u8], uid: u32) -> Result<(), String> {
-    let _ = fs::remove_file(path);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|e| format!("create token {}: {e}", path.display()))?;
-    file.write_all(contents)
-        .map_err(|e| format!("write token {}: {e}", path.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("sync token {}: {e}", path.display()))?;
-    let fd = file.as_raw_fd();
-    // `chown(2)`: -1 leaves an id unchanged. Production install is root, so
-    // pin gid 0; a non-root test must not attempt `fchown(..., 0)`.
-    // SAFETY: `geteuid` has no arguments and no failure mode.
-    let gid = if unsafe { libc::geteuid() } == 0 {
-        0
-    } else {
-        u32::MAX
-    };
-    // SAFETY: `fd` is an open descriptor owned by `file` in this scope.
-    let rc = unsafe { libc::fchown(fd, uid, gid) };
-    if rc != 0 {
-        return Err(format!(
-            "fchown uid {uid} {}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: `fd` is an open descriptor owned by `file` in this scope.
-    let rc = unsafe { libc::fchmod(fd, 0o600) };
-    if rc != 0 {
-        return Err(format!(
-            "fchmod 0600 {}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("secret path has no parent directory: {}", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("secret path has invalid file name: {}", path.display()))?;
+    ice_helper::write_user_owned_file_in_dir(dir, name, contents, Some(uid))
 }
 
 /// Recreate a fixed log file exclusively (`O_CREAT|O_EXCL|O_NOFOLLOW`) so a
@@ -417,10 +388,10 @@ pub struct ServicePaths<'a> {
     pub resources_dir: &'a Path,
 }
 
-/// Render the launchd plist that pins token, [`ServicePaths`] and the helper
-/// destination. Host-free and tested.
+/// Render the launchd plist that pins [`ServicePaths`] and references the
+/// root-only `0600` token file (never embedding the secret in the `0644` plist).
 #[cfg(any(target_os = "macos", test))]
-pub fn render_plist(token: &str, paths: &ServicePaths<'_>) -> String {
+pub fn render_plist(token_file: &str, paths: &ServicePaths<'_>) -> String {
     let ServicePaths {
         data_dir,
         core_bin_dest,
@@ -449,8 +420,8 @@ pub fn render_plist(token: &str, paths: &ServicePaths<'_>) -> String {
   <string>Background</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>{ENV_TOKEN}</key>
-    <string>{token}</string>
+    <key>{ENV_TOKEN_FILE}</key>
+    <string>{}</string>
     <key>{ENV_DATA_DIR}</key>
     <string>{}</string>
     <key>{ENV_CORE_BIN}</key>
@@ -473,6 +444,7 @@ pub fn render_plist(token: &str, paths: &ServicePaths<'_>) -> String {
 </dict>
 </plist>
 "#,
+        xml_escape(token_file),
         xml_escape(&data_dir.display().to_string()),
         xml_escape(&resources_dir.display().to_string()),
     )
@@ -557,10 +529,16 @@ pub fn render_systemd_unit(paths: &ServicePaths<'_>) -> Result<String, String> {
          Environment=\"{ENV_SOCKET}={socket_str}\"\n\
          Environment=\"{ENV_RESOURCES_DIR}={resources_dir_str}\"\n\
          NoNewPrivileges=yes\n\
+         UMask=0077\n\
          PrivateTmp=yes\n\
+         ProtectSystem=yes\n\
+         ReadWritePaths={CORE_RUN_DIR}\n\
          ProtectControlGroups=yes\n\
          ProtectClock=yes\n\
          ProtectHostname=yes\n\
+         ProtectKernelModules=yes\n\
+         ProtectKernelLogs=yes\n\
+         RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK\n\
          RestrictSUIDSGID=yes\n\
          LockPersonality=yes\n\
          RestrictRealtime=yes\n\
@@ -613,33 +591,50 @@ fn resources_dir_from_core_src(core_src: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(CORE_BIN_DEST_DIR))
 }
 
-/// `launchctl bootstrap system <plist>`. `bootout` failure is ignored (first
-/// install has nothing to boot out); `bootstrap` failure is fatal.
+/// `launchctl bootstrap system <plist>`. Waits for async `bootout` unload
+/// to finish and retries transient `bootstrap` races (codes 5 / 37).
 #[cfg(target_os = "macos")]
 fn launchctl_bootstrap(plist: &Path) -> Result<(), String> {
+    let target = format!("system/{LAUNCHD_LABEL}");
     let bootout = Command::new("/bin/launchctl")
-        .args(["bootout", "system"])
-        .arg(plist)
+        .args(["bootout", &target])
         .output()
         .map_err(|e| format!("launchctl bootout: {e}"))?;
     if !bootout.status.success() {
-        tracing::debug!(
-            status = %bootout.status,
-            "launchctl bootout had nothing to unload (expected on first install)"
-        );
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", "system"])
+            .arg(plist)
+            .output();
     }
-    let bootstrap = Command::new("/bin/launchctl")
-        .args(["bootstrap", "system"])
-        .arg(plist)
-        .output()
-        .map_err(|e| format!("launchctl bootstrap: {e}"))?;
-    if !bootstrap.status.success() {
-        return Err(format!(
-            "launchctl bootstrap failed: {}",
-            String::from_utf8_lossy(&bootstrap.stderr).trim()
-        ));
+    // Wait briefly for launchd to finish tearing down the old job.
+    for _ in 0..20 {
+        let still_loaded = Command::new("/bin/launchctl")
+            .args(["print", &target])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !still_loaded {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Ok(())
+    let mut last_err = String::new();
+    for attempt in 0..5 {
+        let bootstrap = Command::new("/bin/launchctl")
+            .args(["bootstrap", "system"])
+            .arg(plist)
+            .output()
+            .map_err(|e| format!("launchctl bootstrap: {e}"))?;
+        if bootstrap.status.success() {
+            return Ok(());
+        }
+        last_err = String::from_utf8_lossy(&bootstrap.stderr)
+            .trim()
+            .to_string();
+        if attempt + 1 < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    Err(format!("launchctl bootstrap failed: {last_err}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -668,13 +663,13 @@ fn systemctl_is_active(unit: &str) -> bool {
 /// Hard-link backup of an existing installed binary in the same directory so a
 /// failed activation can atomically restore the previous inode (matching the
 /// previous unit's pinned SHA-256). Always unlinks the backup path on drop.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 struct PrevFileBackup {
     dest: PathBuf,
     backup: Option<PathBuf>,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 impl PrevFileBackup {
     fn capture(dest: &Path) -> Option<Self> {
         if !dest.is_file() {
@@ -710,7 +705,7 @@ impl PrevFileBackup {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 impl Drop for PrevFileBackup {
     fn drop(&mut self) {
         if let Some(ref backup) = self.backup {
@@ -776,57 +771,109 @@ pub fn install(data_dir: &Path, core_src: &Path, allowed_uid: u32) -> Result<(),
 
     #[cfg(target_os = "macos")]
     {
-        // 1. Per-installation token (installing-uid owned 0600 in the app data dir).
-        let token_file = data_dir.join(TOKEN_FILE_NAME);
-        write_user_owned_secret(&token_file, &format!("{token}\n"), allowed_uid)?;
+        let core_dir = Path::new(CORE_BIN_DEST_DIR);
+        fs::create_dir_all(core_dir).map_err(|e| format!("mkdir {}: {e}", core_dir.display()))?;
+        chown_root(core_dir)?;
+        set_mode(core_dir, 0o755)?;
 
-        // 2. Helper binary, root-owned 0755 (atomic temp + rename).
-        copy_root_owned_from_fd(
-            &mut helper_file,
-            &helper_src,
-            Path::new(HELPER_BIN_DEST),
-            0o755,
-            true,
-        )?;
-
-        // 3. Core binary into the root-owned directory, root-owned 0755.
-        let core_sha256 = copy_root_owned_from_fd(
-            &mut core_file,
-            &core_src,
-            Path::new(CORE_BIN_DEST),
-            0o755,
-            true,
-        )?;
-        if let Some(dir) = Path::new(CORE_BIN_DEST).parent() {
-            chown_root(dir)?;
-            set_mode(dir, 0o755)?;
-        }
-
-        // 3b. Root-owned run dir for the sanitised config (0700).
         let run_dir = Path::new(CORE_RUN_DIR);
         fs::create_dir_all(run_dir).map_err(|e| format!("mkdir {}: {e}", run_dir.display()))?;
         chown_root(run_dir)?;
         set_mode(run_dir, 0o700)?;
 
-        // 4. Recreate log files exclusively so stale symlinks are never followed.
-        recreate_log_file(Path::new(HELPER_LOG_DEST), 0, 0o644)?;
-        recreate_log_file(Path::new(CORE_LOG_DEST), allowed_uid, 0o644)?;
+        let mut prev_helper = PrevFileBackup::capture(Path::new(HELPER_BIN_DEST));
+        let mut prev_core = PrevFileBackup::capture(Path::new(CORE_BIN_DEST));
+        let plist_path = Path::new(PLIST_DEST);
+        let root_token_path = Path::new(MACOS_TOKEN_DEST);
+        let token_file = data_dir.join(TOKEN_FILE_NAME);
+        let prev_plist = fs::read(plist_path).ok();
+        let prev_root_token = fs::read(root_token_path).ok();
+        let prev_user_token = ice_helper::read_bounded_file_in_dir(
+            &data_dir,
+            TOKEN_FILE_NAME,
+            Some(allowed_uid),
+            256,
+        )
+        .ok()
+        .flatten();
 
-        // 5. Launchd plist with pinned env, then activate daemon.
-        let plist = render_plist(
-            &token,
-            &ServicePaths {
-                data_dir: &data_dir,
-                core_bin_dest: CORE_BIN_DEST,
-                core_bin_sha256: &core_sha256,
-                core_log: CORE_LOG_DEST,
-                allowed_uid,
-                socket: SOCKET_PATH,
-                resources_dir: &resources_dir_from_core_src(&core_src),
-            },
-        );
-        write_atomic_bytes(Path::new(PLIST_DEST), plist.as_bytes(), 0o644, true)?;
-        launchctl_bootstrap(Path::new(PLIST_DEST))?;
+        let mut activate = || -> Result<(), String> {
+            copy_root_owned_from_fd(
+                &mut helper_file,
+                &helper_src,
+                Path::new(HELPER_BIN_DEST),
+                0o755,
+                true,
+            )?;
+            let core_sha256 = copy_root_owned_from_fd(
+                &mut core_file,
+                &core_src,
+                Path::new(CORE_BIN_DEST),
+                0o755,
+                true,
+            )?;
+            recreate_log_file(Path::new(HELPER_LOG_DEST), 0, 0o644)?;
+            recreate_log_file(Path::new(CORE_LOG_DEST), allowed_uid, 0o644)?;
+            write_atomic_bytes(
+                root_token_path,
+                format!("{token}\n").as_bytes(),
+                0o600,
+                true,
+            )?;
+            let plist = render_plist(
+                MACOS_TOKEN_DEST,
+                &ServicePaths {
+                    data_dir: &data_dir,
+                    core_bin_dest: CORE_BIN_DEST,
+                    core_bin_sha256: &core_sha256,
+                    core_log: CORE_LOG_DEST,
+                    allowed_uid,
+                    socket: SOCKET_PATH,
+                    resources_dir: &resources_dir_from_core_src(&core_src),
+                },
+            );
+            write_atomic_bytes(plist_path, plist.as_bytes(), 0o644, true)?;
+            write_user_owned_secret(&token_file, &format!("{token}\n"), allowed_uid)?;
+            launchctl_bootstrap(plist_path)
+        };
+
+        if let Err(err) = activate() {
+            tracing::warn!(error = %err, "macOS helper install failed; attempting rollback");
+            match prev_core.as_mut() {
+                Some(backup) => backup.restore(),
+                None => remove_file_if_present(Path::new(CORE_BIN_DEST)),
+            }
+            match prev_helper.as_mut() {
+                Some(backup) => backup.restore(),
+                None => remove_file_if_present(Path::new(HELPER_BIN_DEST)),
+            }
+            match prev_root_token {
+                Some(bytes) => {
+                    let _ = write_atomic_bytes(root_token_path, &bytes, 0o600, true);
+                }
+                None => remove_file_if_present(root_token_path),
+            }
+            match prev_plist {
+                Some(bytes) => {
+                    let _ = write_atomic_bytes(plist_path, &bytes, 0o644, true);
+                    let _ = launchctl_bootstrap(plist_path);
+                }
+                None => remove_file_if_present(plist_path),
+            }
+            match prev_user_token {
+                Some(bytes) => {
+                    let _ = write_user_owned_secret_bytes(&token_file, &bytes, allowed_uid);
+                }
+                None => {
+                    let _ = ice_helper::unlink_file_in_dir(
+                        &data_dir,
+                        TOKEN_FILE_NAME,
+                        Some(allowed_uid),
+                    );
+                }
+            }
+            return Err(err);
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -917,7 +964,14 @@ pub fn install(data_dir: &Path, core_src: &Path, allowed_uid: u32) -> Result<(),
 
         let prev_unit = fs::read(unit_path).ok();
         let prev_env = fs::read(env_path).ok();
-        let prev_token = fs::read(&token_file).ok();
+        let prev_token = ice_helper::read_bounded_file_in_dir(
+            &data_dir,
+            TOKEN_FILE_NAME,
+            Some(allowed_uid),
+            256,
+        )
+        .ok()
+        .flatten();
         let was_active = systemctl_is_active(SYSTEMD_UNIT_NAME);
 
         let _ = Command::new("systemctl")
@@ -942,11 +996,13 @@ pub fn install(data_dir: &Path, core_src: &Path, allowed_uid: u32) -> Result<(),
 
         if let Err(err) = activate() {
             tracing::warn!(error = %err, "install activation failed; attempting rollback");
-            if let Some(ref mut backup) = prev_core {
-                backup.restore();
+            match prev_core.as_mut() {
+                Some(backup) => backup.restore(),
+                None => remove_file_if_present(Path::new(CORE_BIN_DEST)),
             }
-            if let Some(ref mut backup) = prev_helper {
-                backup.restore();
+            match prev_helper.as_mut() {
+                Some(backup) => backup.restore(),
+                None => remove_file_if_present(Path::new(HELPER_BIN_DEST)),
             }
             match prev_env {
                 Some(bytes) => {
@@ -956,11 +1012,28 @@ pub fn install(data_dir: &Path, core_src: &Path, allowed_uid: u32) -> Result<(),
                     let _ = fs::remove_file(env_path);
                 }
             }
-            if let Some(bytes) = &prev_unit {
-                let _ = write_atomic_bytes(unit_path, bytes, 0o644, true);
+            match prev_unit.as_deref() {
+                Some(bytes) => {
+                    let _ = write_atomic_bytes(unit_path, bytes, 0o644, true);
+                }
+                None => {
+                    let _ = Command::new("systemctl")
+                        .args(["disable", SYSTEMD_UNIT_NAME])
+                        .output();
+                    remove_file_if_present(unit_path);
+                }
             }
-            if let Some(bytes) = &prev_token {
-                let _ = write_user_owned_secret_bytes(&token_file, bytes, allowed_uid);
+            match prev_token.as_deref() {
+                Some(bytes) => {
+                    let _ = write_user_owned_secret_bytes(&token_file, bytes, allowed_uid);
+                }
+                None => {
+                    let _ = ice_helper::unlink_file_in_dir(
+                        &data_dir,
+                        TOKEN_FILE_NAME,
+                        Some(allowed_uid),
+                    );
+                }
             }
             let _ = Command::new("systemctl").args(["daemon-reload"]).output();
             if was_active && prev_unit.is_some() {
@@ -1032,12 +1105,17 @@ pub fn uninstall(data_dir: &Path) -> Result<(), String> {
         PathBuf::from(CORE_LOG_DEST),
         PathBuf::from(HELPER_LOG_DEST),
         PathBuf::from(SOCKET_PATH),
-        data_dir.join(TOKEN_FILE_NAME),
         PathBuf::from(CORE_RUN_DIR).join("config.json"),
         PathBuf::from(CORE_RUN_DIR).join("cache.db"),
+        PathBuf::from(CORE_RUN_DIR).join("elevated-cache.db"),
+        PathBuf::from(CORE_RUN_DIR).join("core.pid"),
     ] {
         remove_file_if_present(&path);
     }
+    #[cfg(target_os = "macos")]
+    remove_file_if_present(Path::new(MACOS_TOKEN_DEST));
+    let _ = ice_helper::unlink_file_in_dir(data_dir, TOKEN_FILE_NAME, None);
+    let _ = ice_helper::unlink_file_in_dir(data_dir, CORE_SESSION_FILE, None);
     let _ = fs::remove_dir_all(PathBuf::from(CORE_RUN_DIR).join("rule-sets"));
     #[cfg(target_os = "linux")]
     {
@@ -1106,7 +1184,7 @@ mod tests {
     #[test]
     fn plist_pins_env_and_paths() {
         let plist = render_plist(
-            "tok123",
+            MACOS_TOKEN_DEST,
             &ServicePaths {
                 data_dir: Path::new("/Users/u/Library/Application Support/com.yilong-musk.icebox"),
                 core_bin_dest: CORE_BIN_DEST,
@@ -1118,16 +1196,16 @@ mod tests {
             },
         );
         assert!(plist.contains("<string>com.yilong-musk.icebox.helper</string>"));
-        assert!(plist.contains("<string>tok123</string>"));
+        assert!(plist.contains(&format!("<string>{MACOS_TOKEN_DEST}</string>")));
+        assert!(!plist.contains(&format!("<key>{ENV_TOKEN}</key>")));
         assert!(plist.contains("/Users/u/Library/Application Support/com.yilong-musk.icebox"));
         assert!(plist.contains("<string>sha256abc</string>"));
         assert!(plist.contains("<string>501</string>"));
         assert!(plist.contains(&format!("<string>{SOCKET_PATH}</string>")));
         assert!(plist.contains("ICE_HELPER_CORE_BIN_SHA256"));
         assert!(plist.contains("ICE_HELPER_ALLOWED_UID"));
-        // All env keys the daemon's load_config reads are present.
         for key in [
-            ENV_TOKEN,
+            ENV_TOKEN_FILE,
             ENV_DATA_DIR,
             ENV_CORE_BIN,
             ENV_CORE_BIN_SHA256,
@@ -1143,7 +1221,7 @@ mod tests {
     #[test]
     fn plist_escapes_user_controlled_values() {
         let plist = render_plist(
-            "tok123",
+            MACOS_TOKEN_DEST,
             &ServicePaths {
                 data_dir: Path::new("/Users/u/Library/Application Support/a&b<c>\"d'e"),
                 core_bin_dest: CORE_BIN_DEST,

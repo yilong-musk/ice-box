@@ -63,12 +63,18 @@ pub const CORE_LOG_DEST: &str = "/var/log/ice-box-core.log";
 /// Root-owned helper daemon log.
 pub const HELPER_LOG_DEST: &str = "/var/log/ice-box-helper.log";
 pub const LAUNCHD_LABEL: &str = "com.yilong-musk.icebox.helper";
+/// Root-only token file on macOS (`0600`) so the `0644` launchd plist never
+/// exposes the helper auth token to other local users or `launchctl print`.
+pub const MACOS_TOKEN_DEST: &str = "/Library/PrivilegedHelperTools/com.yilong-musk.icebox/token";
 /// Token file name inside the app data dir (read by the app-side client).
 pub const TOKEN_FILE_NAME: &str = "helper-token";
 
 /// Env keys the installer writes into the launchd plist / systemd unit; the
 /// daemon reads exactly these.
 pub const ENV_TOKEN: &str = "ICE_HELPER_TOKEN";
+/// Path to a root-only file containing the helper token (used by macOS launchd
+/// instead of embedding the secret directly in `EnvironmentVariables`).
+pub const ENV_TOKEN_FILE: &str = "ICE_HELPER_TOKEN_FILE";
 pub const ENV_DATA_DIR: &str = "ICE_HELPER_DATA_DIR";
 pub const ENV_CORE_BIN: &str = "ICE_HELPER_CORE_BIN";
 pub const ENV_CORE_BIN_SHA256: &str = "ICE_HELPER_CORE_BIN_SHA256";

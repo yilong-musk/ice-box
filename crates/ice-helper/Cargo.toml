@@ -9,6 +9,7 @@ description = "Privileged helper daemon for ice-box TUN capture (macOS launchd &
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 sha2 = "0.10"
 subtle = "2.6"
 ice-types = { workspace = true }
