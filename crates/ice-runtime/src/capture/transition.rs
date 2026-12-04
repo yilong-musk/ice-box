@@ -4,13 +4,34 @@ use super::*;
 
 impl CaptureController {
     /// Mark the system proxy as the active backend after a successful apply
-    /// (used by the Home start path).
+    /// (used by the Home start path and recovery/rollback paths).
     pub fn set_system_proxy_active(&self) -> Result<(), AppError> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| lock_poisoned("capture state"))?;
         inner.active = TrafficCapture::SystemProxy;
+        inner.tun_status = TunStatus::Disabled;
+        inner.tun_error = None;
+        inner.transition_id = None;
+        inner.tun_interface = None;
+        Ok(())
+    }
+
+    /// Release `SystemProxy` ownership in the controller after the OS proxy
+    /// was restored externally (unexpected core exit, reload rollback, stop).
+    pub fn set_inactive_after_proxy_restore(&self) -> Result<(), AppError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| lock_poisoned("capture state"))?;
+        if inner.active == TrafficCapture::SystemProxy {
+            inner.active = TrafficCapture::Inactive;
+            inner.tun_status = TunStatus::Disabled;
+            inner.tun_error = None;
+            inner.transition_id = None;
+            inner.tun_interface = None;
+        }
         Ok(())
     }
 
@@ -144,6 +165,94 @@ impl CaptureController {
         Ok(())
     }
 
+    /// Side-effect-free preflight before switching from SystemProxy -> TUN so
+    /// obvious precondition failures do not drop the active system proxy first.
+    pub(crate) fn preflight_enable_tun(
+        &self,
+        settings: &AppSettings,
+        core: &dyn CoreHandle,
+    ) -> Result<(), AppError> {
+        let backend = self
+            .backend
+            .lock()
+            .map_err(|_| lock_poisoned("capture backend"))?;
+        let capability = backend.capability();
+        if !capability.supported {
+            return Err(AppError::new(
+                ErrorCode::TunNotSupported,
+                capability
+                    .reason
+                    .unwrap_or_else(|| "TUN unavailable on this platform".to_string()),
+            ));
+        }
+        {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| lock_poisoned("capture state"))?;
+            if inner.tun_status == TunStatus::RecoveryRequired {
+                return Err(AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    "TUN cleanup is unverified; run recovery before enabling capture",
+                ));
+            }
+        }
+        match self.journal_has_outstanding_records() {
+            Ok(true) => {
+                return Err(AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    "TUN journal is not clean; run recovery before enabling capture",
+                ));
+            }
+            Ok(false) => {}
+            Err(err) => {
+                return Err(AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    format!(
+                        "TUN journal cannot be read; recovery is required ({})",
+                        err.message
+                    ),
+                ));
+            }
+        }
+        if crate::helper_install::helper_stale(self.resource_dir.as_deref())
+            && !ice_tun_sys::dev_sudo_runner_enabled()
+        {
+            return Err(AppError::new(
+                ErrorCode::TunHelperStale,
+                "the installed helper does not match this app: update the helper in Settings first",
+            ));
+        }
+        if crate::helper_install::elevation_in_flight() {
+            return Err(AppError::new(
+                ErrorCode::TunApplyFailed,
+                "a privileged elevation operation is currently in progress",
+            ));
+        }
+        if core.state().status != CoreStatus::Running {
+            return Err(AppError::new(
+                ErrorCode::CoreInvalidState,
+                "core is not running; cannot enable TUN capture",
+            ));
+        }
+        let platform = host_platform();
+        let needs_resolvers =
+            settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
+        let selected = if needs_resolvers {
+            Some(crate::dot_probe::dot_resolvers_for_tun()?)
+        } else {
+            None
+        };
+        let mut tun_config = tun_config_from_settings(settings);
+        if settings.tun.dns_hijack {
+            if let Some(selected) = selected {
+                tun_config.hijack_dns_servers = selected.addresses();
+            }
+        }
+        backend.prepare(&tun_config).map_err(map_tun)?;
+        Ok(())
+    }
+
     /// Enable TUN capture (`docs/tun.md`). Preconditions (checked here): platform
     /// gate green, no active system proxy, no in-flight transition, not in
     /// `RecoveryRequired`. The core must already be Running on the Diagnostic
@@ -244,6 +353,15 @@ impl CaptureController {
             return Err(app_err);
         }
 
+        if crate::helper_install::elevation_in_flight() {
+            let app_err = AppError::new(
+                ErrorCode::TunApplyFailed,
+                "a privileged elevation operation is currently in progress",
+            );
+            let _ = self.fail_transition(TunStatus::Error, &app_err);
+            return Err(app_err);
+        }
+
         // Reclaim a leftover root-owned core before a new capture (idempotent); it
         // would otherwise hold the inbound / Clash API ports and fail the start.
         // Runs after the active-backend checks, so a live TUN is never stopped.
@@ -259,22 +377,27 @@ impl CaptureController {
                 Ok(interface)
             }
             Err(err) => {
+                let outstanding = self.journal_has_outstanding_records().unwrap_or(true);
                 // Fail closed: no backend claimed. If the app-managed core was
-                // released, bring it back on the Diagnostic config (best
-                // effort) so the previous service state is restored.
+                // released, wait briefly for CLOSE_WAIT sockets to drain and
+                // bring it back on the Diagnostic config (best effort) so the
+                // previous service state is restored.
                 if core.state().status == CoreStatus::Stopped {
                     let _ = self.rewrite_config(settings, CaptureIntent::Diagnostic);
                     let core_paths = build_core_paths_best_effort(&self.paths, settings, binary);
+                    if !wait_for_core_ports_released(settings) {
+                        tracing::warn!(
+                            "enable_tun: core ports still occupied before diagnostic restart"
+                        );
+                    }
                     let _ = core.start(&core_paths);
                 }
-                // A journal that still claims owned resources, or cannot be read,
-                // keeps capture blocked. An error-state journal with no records means
-                // nothing was ever mutated and is safe to retry.
-                let outstanding = self.journal_has_outstanding_records().unwrap_or(true);
-                let status = if err.is_code(ErrorCode::TunPermissionRequired) {
-                    TunStatus::PermissionRequired
-                } else if outstanding {
+                // Check journal ownership before PermissionRequired so an
+                // error after a partial mutation always fails closed.
+                let status = if outstanding {
                     TunStatus::RecoveryRequired
+                } else if err.is_code(ErrorCode::TunPermissionRequired) {
+                    TunStatus::PermissionRequired
                 } else {
                     TunStatus::Error
                 };
@@ -380,9 +503,19 @@ impl CaptureController {
         let applied = match backend.apply(&prepared) {
             Ok(applied) => applied,
             Err(err) => {
-                if err.code == ErrorCode::TunPermissionRequired {
-                    // Refused before any OS mutation (helper not authorized):
-                    // nothing was owned, the journal can be closed clean.
+                let journal_unchanged = TunJournal::load(&self.paths.tun_state())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|j| {
+                        j.state == JournalState::Preparing
+                            && j.last_completed_step == steps::JOURNAL_PREPARING
+                            && j.interface_name.is_none()
+                            && j.addresses.is_empty()
+                            && j.routes.is_empty()
+                            && j.dns_before.is_none()
+                            && j.dns_after.is_none()
+                    });
+                if err.code == ErrorCode::TunPermissionRequired && journal_unchanged {
                     self.journal_clean("permission required before any mutation")?;
                 } else {
                     self.journal_error("apply failed; startup recovery verifies cleanup")?;
@@ -391,67 +524,58 @@ impl CaptureController {
             }
         };
 
-        // Adopt the elevated core (native path) or restart the app-managed
-        // core on the Tun config (mock/fallback backends).
-        let core_paths = build_core_paths(&self.paths, &tun_settings, binary.clone())?;
-        if let Some(pid) = applied.core_pid {
-            if let Err(err) = core
-                .adopt_external(pid, &core_paths)
-                .map_err(AppError::from)
-            {
-                // The elevated core is already running and owns the TUN
-                // resources; adoption failed. Release it fail-closed: stop
-                // the core via the coordinator and verify cleanup before
-                // returning. The journal is closed clean only when cleanup
-                // is verified; otherwise recovery is required.
-                return self
-                    .fail_after_adopt_failure(&err, &applied, core, settings, binary, backend);
+        // Every post-apply step runs through one fail-closed teardown path so
+        // an error in path resolution, core adopt/start, verify, or journal
+        // recording never leaks a running elevated core or live TUN routes.
+        let post_apply: Result<(), AppError> = (|| {
+            let core_paths = build_core_paths(&self.paths, &tun_settings, binary)?;
+            if let Some(pid) = applied.core_pid {
+                core.adopt_external(pid, &core_paths)
+                    .map_err(AppError::from)?;
+            } else {
+                core.start(&core_paths).map_err(AppError::from)?;
             }
-        } else {
-            core.start(&core_paths).map_err(AppError::from)?;
-        }
 
-        // Readiness: backend health (Clash API liveness was probed by the
-        // adopt/start above). On disagreement, release fail-closed.
-        let health = backend.verify(&applied).map_err(map_tun)?;
-        if !health.all_ok() {
-            tracing::error!(
-                ?health,
-                interface = %applied.interface_name.as_deref().unwrap_or("none"),
-                expected_addresses = ?applied.expected_addresses,
-                expected_routes = ?applied.expected_routes,
-                dns_before_snapshot_len = applied
-                    .dns_before
-                    .as_ref()
-                    .map(|snapshot| snapshot.platform_snapshot.len()),
-                dns_after_snapshot_len = applied
-                    .dns_after
-                    .as_ref()
-                    .map(|snapshot| snapshot.platform_snapshot.len()),
-                "tun readiness checks disagreed"
-            );
-            let _ = core.stop(&self.paths.pid());
-            let _ = backend.restore(&applied);
-            self.journal_error("tun readiness checks disagreed")?;
-            return Err(AppError::new(
-                ErrorCode::TunHealthcheckFailed,
-                "TUN readiness check failed; capture released",
-            ));
-        }
+            let health = backend.verify(&applied).map_err(map_tun)?;
+            if !health.all_ok() {
+                tracing::error!(
+                    ?health,
+                    interface = %applied.interface_name.as_deref().unwrap_or("none"),
+                    expected_addresses = ?applied.expected_addresses,
+                    expected_routes = ?applied.expected_routes,
+                    dns_before_snapshot_len = applied
+                        .dns_before
+                        .as_ref()
+                        .map(|snapshot| snapshot.platform_snapshot.len()),
+                    dns_after_snapshot_len = applied
+                        .dns_after
+                        .as_ref()
+                        .map(|snapshot| snapshot.platform_snapshot.len()),
+                    "tun readiness checks disagreed"
+                );
+                return Err(AppError::new(
+                    ErrorCode::TunHealthcheckFailed,
+                    "TUN readiness check failed; capture released",
+                ));
+            }
 
-        // Journal applied + verified.
-        let mut journal = TunJournal::load(&self.paths.tun_state())
-            .map_err(map_tun)?
-            .unwrap_or(journal)
-            .clone();
-        journal
-            .record(
-                &self.paths.tun_state(),
-                JournalState::Applied,
-                steps::VERIFY_APPLIED,
-                |_| {},
-            )
-            .map_err(map_tun)?;
+            let mut journal = TunJournal::load(&self.paths.tun_state())
+                .map_err(map_tun)?
+                .unwrap_or(journal);
+            journal
+                .record(
+                    &self.paths.tun_state(),
+                    JournalState::Applied,
+                    steps::VERIFY_APPLIED,
+                    |_| {},
+                )
+                .map_err(map_tun)?;
+            Ok(())
+        })();
+
+        if let Err(err) = post_apply {
+            return Err(self.teardown_after_apply_failure(err, &applied, core, backend));
+        }
 
         // The resolved interface name is NOT persisted here: the caller
         // commits `settings.json` only after the transition is healthy
@@ -460,49 +584,54 @@ impl CaptureController {
         Ok(resolved_name)
     }
 
-    /// Adoption of the elevated core failed after `backend.apply` started it
-    /// and journaled its ownership. Release fail-closed: stop the core via
-    /// the coordinator and verify cleanup. A verified release restores the
-    /// app-managed core on the Diagnostic config and keeps the failure
-    /// retryable (`Error`); an unverified release enters `RecoveryRequired`.
-    pub(crate) fn fail_after_adopt_failure(
+    /// Release fail-closed after `backend.apply` succeeded but a subsequent
+    /// step (adopt/start, verify, or journal commit) failed. Stops the elevated
+    /// core and restores OS state via `backend.restore` BEFORE `core.stop`.
+    fn teardown_after_apply_failure(
         &self,
-        err: &AppError,
+        err: AppError,
         applied: &AppliedTun,
         core: &mut dyn CoreHandle,
-        settings: &AppSettings,
-        binary: PathBuf,
         backend: &mut dyn TunBackend,
-    ) -> Result<Option<String>, AppError> {
-        match backend.restore(applied) {
-            Ok(()) => {
-                let _ = self.journal_clean("adopt failed; elevated core released and verified");
-                let _ = self.rewrite_config(settings, CaptureIntent::Diagnostic);
-                let core_paths = build_core_paths_best_effort(&self.paths, settings, binary);
-                let _ = core.start(&core_paths);
-                Err(err.clone())
-            }
-            Err(release_err) => {
-                self.journal_error("adopt failed and release unverified")
-                    .ok();
-                let release_app_err = map_tun(release_err);
-                let _ = self.fail_transition(
-                    TunStatus::RecoveryRequired,
-                    &AppError::new(
+    ) -> AppError {
+        let restore_result = backend.restore(applied);
+        let stop_result = core.stop(&self.paths.pid());
+        match (restore_result, stop_result) {
+            (Ok(()), Ok(())) => {
+                match self.journal_clean("enable failed after apply; release verified") {
+                    Ok(()) => err,
+                    Err(journal_err) => {
+                        self.journal_recovery_required(None);
+                        AppError::new(
                         ErrorCode::TunRecoveryRequired,
                         format!(
-                            "failed to take over the elevated core ({err}) and cleanup is unconfirmed ({})",
-                            release_app_err.message
+                            "TUN enable failed ({err}) and journal cleanup could not be recorded ({journal_err}); fail-closed"
                         ),
-                    ),
-                );
-                Err(AppError::new(
+                    )
+                    }
+                }
+            }
+            (Err(release_err), _) => {
+                self.journal_recovery_required(None);
+                let release_app_err = map_tun(release_err);
+                AppError::new(
                     ErrorCode::TunRecoveryRequired,
                     format!(
-                        "failed to take over the elevated core and TUN cleanup is unconfirmed ({}); fail-closed",
+                        "TUN enable failed ({err}) and cleanup is unconfirmed ({}); fail-closed",
                         release_app_err.message
                     ),
-                ))
+                )
+            }
+            (Ok(()), Err(stop_err)) => {
+                self.journal_recovery_required(None);
+                let stop_app_err = AppError::from(stop_err);
+                AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    format!(
+                        "TUN enable failed ({err}) and core stop is unconfirmed ({}); fail-closed",
+                        stop_app_err.message
+                    ),
+                )
             }
         }
     }
@@ -544,23 +673,57 @@ impl CaptureController {
         backend: &mut dyn TunBackend,
     ) -> Result<(), AppError> {
         self.begin_transition(TunStatus::Stopping, Uuid::new_v4().to_string())?;
-        let mut journal = TunJournal::load(&self.paths.tun_state())
-            .map_err(map_tun)?
-            .ok_or_else(|| {
-                AppError::new(
-                    ErrorCode::TunRestoreFailed,
-                    "tun journal missing while TUN capture is active",
-                )
-            })?;
+        let result = self.disable_tun_inner(settings, core, binary, restart_diagnostic, backend);
+        if let Err(err) = &result {
+            if self.tun_status() == TunStatus::Stopping {
+                let _ = self.fail_transition(TunStatus::RecoveryRequired, err);
+            }
+        }
+        result
+    }
+
+    fn disable_tun_inner(
+        &self,
+        settings: &AppSettings,
+        core: &mut dyn CoreHandle,
+        binary: PathBuf,
+        restart_diagnostic: bool,
+        backend: &mut dyn TunBackend,
+    ) -> Result<(), AppError> {
+        let mut journal = match TunJournal::load(&self.paths.tun_state()) {
+            Ok(Some(journal)) => journal,
+            Ok(None) => {
+                let _ = backend.stop_elevated_core();
+                let _ = core.stop(&self.paths.pid());
+                return Err(AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    "tun journal missing while TUN capture is active; fail-closed",
+                ));
+            }
+            Err(err) => {
+                let _ = backend.stop_elevated_core();
+                let _ = core.stop(&self.paths.pid());
+                let app_err = map_tun(err);
+                return Err(AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    format!(
+                        "tun journal unreadable while TUN capture is active; fail-closed ({})",
+                        app_err.message
+                    ),
+                ));
+            }
+        };
         let applied = AppliedTun::from_journal(&journal);
-        journal
-            .record(
-                &self.paths.tun_state(),
-                JournalState::Restoring,
-                steps::RESTORE_STARTED,
-                |_| {},
-            )
-            .map_err(map_tun)?;
+        // Best-effort journal transition: a full disk must not prevent tearing
+        // down the active elevated core and restoring OS DNS/routes.
+        if let Err(err) = journal.record(
+            &self.paths.tun_state(),
+            JournalState::Restoring,
+            steps::RESTORE_STARTED,
+            |_| {},
+        ) {
+            tracing::warn!(error = %err, "disable_tun: failed to record Restoring state; continuing teardown");
+        }
 
         // Release capture: the backend restore first — on the native path it
         // stops the elevated core through the coordinator (the only component
@@ -577,18 +740,7 @@ impl CaptureController {
                 crate::dot_probe::invalidate_cache();
             }
             (Err(err), _) => {
-                let mut journal = TunJournal::load(&self.paths.tun_state())
-                    .map_err(map_tun)?
-                    .unwrap_or(journal);
-                journal
-                    .record(
-                        &self.paths.tun_state(),
-                        JournalState::RecoveryRequired,
-                        steps::RESTORE_STARTED,
-                        |_| {},
-                    )
-                    .ok();
-                let _ = core.stop(&self.paths.pid());
+                self.journal_recovery_required(Some(journal));
                 let app_err = map_tun(err);
                 let _ = self.fail_transition(TunStatus::RecoveryRequired, &app_err);
                 return Err(AppError::new(
@@ -597,17 +749,7 @@ impl CaptureController {
                 ));
             }
             (Ok(()), Err(stop_err)) => {
-                let mut journal = TunJournal::load(&self.paths.tun_state())
-                    .map_err(map_tun)?
-                    .unwrap_or(journal);
-                journal
-                    .record(
-                        &self.paths.tun_state(),
-                        JournalState::RecoveryRequired,
-                        steps::RESTORE_STARTED,
-                        |_| {},
-                    )
-                    .ok();
+                self.journal_recovery_required(Some(journal));
                 let app_err = AppError::from(stop_err);
                 let _ = self.fail_transition(TunStatus::RecoveryRequired, &app_err);
                 return Err(AppError::new(
@@ -622,26 +764,34 @@ impl CaptureController {
 
         // Journal clean; capture is disabled. `settings.json` is untouched.
         let mut journal = TunJournal::load(&self.paths.tun_state())
-            .map_err(map_tun)?
-            .unwrap_or(journal)
-            .clone();
-        journal
-            .record(
-                &self.paths.tun_state(),
-                JournalState::Clean,
-                steps::VERIFY_CLEAN,
-                |j| {
-                    j.interface_name = None;
-                    j.interface_id = None;
-                    j.addresses.clear();
-                    j.routes.clear();
-                    j.expected_addresses.clear();
-                    j.expected_routes.clear();
-                    j.dns_before = None;
-                    j.dns_after = None;
-                },
-            )
-            .map_err(map_tun)?;
+            .ok()
+            .flatten()
+            .unwrap_or(journal);
+        if let Err(err) = journal.record(
+            &self.paths.tun_state(),
+            JournalState::Clean,
+            steps::VERIFY_CLEAN,
+            |j| {
+                j.interface_name = None;
+                j.interface_id = None;
+                j.addresses.clear();
+                j.routes.clear();
+                j.expected_addresses.clear();
+                j.expected_routes.clear();
+                j.dns_before = None;
+                j.dns_after = None;
+            },
+        ) {
+            let app_err = AppError::new(
+                ErrorCode::TunRecoveryRequired,
+                format!(
+                    "TUN resources released but clean journal could not be recorded; fail-closed ({})",
+                    err.message
+                ),
+            );
+            let _ = self.fail_transition(TunStatus::RecoveryRequired, &app_err);
+            return Err(app_err);
+        }
         self.finish_transition(TrafficCapture::Inactive, TunStatus::Disabled, None)?;
 
         if restart_diagnostic {

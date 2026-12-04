@@ -43,9 +43,14 @@ fn wait_for_core_ports_released(settings: &AppSettings) -> bool {
     // 7 * 300 ms = 2.1 s: the 1.5 s monitor read-loop bound + 0.6 s margin.
     const RELEASE_WAIT_TRIES: u32 = 7;
     const RELEASE_WAIT_DELAY_MS: u64 = 300;
-    let probes: [(String, u16); 2] = [
-        (settings.mixed_listen.clone(), settings.mixed_port),
-        (settings.clash_api_listen.clone(), settings.clash_api_port),
+    let mixed_host = if settings.allow_lan {
+        "0.0.0.0"
+    } else {
+        settings.mixed_listen.as_str()
+    };
+    let probes: [(&str, u16); 2] = [
+        (mixed_host, settings.mixed_port),
+        (settings.clash_api_listen.as_str(), settings.clash_api_port),
     ];
     for _ in 0..RELEASE_WAIT_TRIES {
         if probes
@@ -126,6 +131,18 @@ struct CaptureInner {
     helper_core_used: bool,
 }
 
+impl CaptureInner {
+    fn can_refresh_backend(&self) -> bool {
+        self.active != TrafficCapture::Tun
+            && !matches!(self.tun_status, TunStatus::Preparing | TunStatus::Stopping)
+    }
+}
+
+pub(crate) struct LiveTransitionOverlay {
+    pub tun_status: TunStatus,
+    pub capture_transition_id: Option<String>,
+}
+
 pub struct CaptureController {
     paths: AppPaths,
     owner: String,
@@ -139,6 +156,9 @@ pub struct CaptureController {
     /// Shared with `AppState.profile_parse_cache` so TUN transitions reuse
     /// the parsed profile (SUB-6).
     profile_cache: Arc<ProfileCache>,
+    /// Preserves a test-injected fake backend across `refresh_backend()` calls.
+    #[cfg(test)]
+    injected_backend: bool,
 }
 
 /// File name of the per-installation owner token inside the app data dir.
@@ -267,6 +287,8 @@ impl CaptureController {
                 helper_core_used: false,
             }),
             profile_cache,
+            #[cfg(test)]
+            injected_backend: false,
         }
     }
 
@@ -321,6 +343,7 @@ impl CaptureController {
                 helper_core_used: false,
             }),
             profile_cache: Arc::new(ProfileCache::new()),
+            injected_backend: true,
         }
     }
 
@@ -348,24 +371,24 @@ impl CaptureController {
         self.resource_dir.as_deref()
     }
 
-    /// Rebuild the platform backend while no capture backend is active and no
-    /// transition is in flight. The helper coordinator is probed at
-    /// construction, so this refresh allows a helper installed or repaired
-    /// while the app is open to become usable on the next start/recovery
-    /// attempt without replacing an active backend.
-    ///
-    /// A transition in flight (`Preparing` / `Stopping`) is not yet reflected
-    /// in `active_backend()` (it is set only at `finish_transition`), but the
-    /// in-flight instance still owns transition state — e.g. the dev `sudo`
-    /// coordinator's pid/child handle — so swapping would make the next stop
-    /// a no-op that fails closed into `RecoveryRequired`. The helper path is
-    /// safe (the daemon holds the core state), but the guard applies to both.
+    /// Rebuild the platform backend while TUN is not active and no TUN
+    /// transition is in flight. Safe while `SystemProxy`, `Error`,
+    /// `PermissionRequired`, or `RecoveryRequired` is active so installing or
+    /// repairing the helper / scheduled task immediately takes effect on the
+    /// next live switch or recovery retry.
     pub fn refresh_backend(&self) -> Result<(), AppError> {
-        if self.active_backend() != TrafficCapture::Inactive {
+        #[cfg(test)]
+        if self.injected_backend {
             return Ok(());
         }
-        if !matches!(self.tun_status(), TunStatus::Disabled) {
-            return Ok(());
+        {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| lock_poisoned("capture state"))?;
+            if !inner.can_refresh_backend() {
+                return Ok(());
+            }
         }
         let binary = crate::orchestrate::resolve_binary(self.resource_dir.as_deref()).ok();
         let mut backend = create_backend(
@@ -380,6 +403,15 @@ impl CaptureController {
             .backend
             .lock()
             .map_err(|_| lock_poisoned("capture backend"))?;
+        {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| lock_poisoned("capture state"))?;
+            if !inner.can_refresh_backend() {
+                return Ok(());
+            }
+        }
         *slot = backend;
         let mut cached = self
             .capability
@@ -387,6 +419,20 @@ impl CaptureController {
             .map_err(|_| lock_poisoned("capture capability"))?;
         *cached = capability;
         Ok(())
+    }
+
+    /// Lock-free (never takes `backend`) view of an in-flight TUN transition,
+    /// used by `collect_status` when a mutation currently holds `orchestrate`.
+    pub(crate) fn live_transition_overlay(&self) -> Option<LiveTransitionOverlay> {
+        let inner = self.inner.lock().ok()?;
+        if matches!(inner.tun_status, TunStatus::Preparing | TunStatus::Stopping) {
+            Some(LiveTransitionOverlay {
+                tun_status: inner.tun_status,
+                capture_transition_id: inner.transition_id.clone(),
+            })
+        } else {
+            None
+        }
     }
 
     pub fn tun_status(&self) -> TunStatus {

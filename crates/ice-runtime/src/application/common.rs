@@ -89,6 +89,15 @@ pub fn clear_transient_recovery_warnings(state: &AppState) {
     }
 }
 
+pub fn replace_transient_recovery_warning(state: &AppState, warning: Option<UiMessage>) {
+    if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
+        slot.retain(is_sticky_recovery);
+        if let Some(msg) = warning {
+            slot.push(msg);
+        }
+    }
+}
+
 pub fn append_recovery_warning(state: &AppState, warning: UiMessage) {
     if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
         slot.push(warning);
@@ -1036,6 +1045,12 @@ pub fn collect_status(state: &AppState) -> Result<StatusResponse, AppError> {
                     "runtime status is initializing",
                 )
             })?;
+            // Surface in-flight TUN transition state (`Preparing`/`Stopping` +
+            // transition id) without disturbing committed snapshot fields.
+            if let Some(overlay) = state.capture.live_transition_overlay() {
+                status.tun_status = overlay.tun_status;
+                status.capture_transition_id = overlay.capture_transition_id;
+            }
             status.refresh_pending = true;
             status.diagnostics.stale = true;
             return Ok(status);

@@ -2,11 +2,13 @@
 
 //! Graceful shutdown shared by IPC `stop`, updates, and tray Quit.
 
+use crate::application::replace_transient_recovery_warning;
 use crate::capture::TrafficCapture;
 use crate::orchestrate::{current_settings, orchestrate_stop};
 use crate::{lock_poisoned, AppState};
 use ice_config::{AppError, ErrorCode, UiMessage};
 use ice_core::CoreStatus;
+use ice_proxy_sys::proxy_backup_indicates_ownership;
 use std::path::PathBuf;
 
 fn core_is_live(status: CoreStatus) -> bool {
@@ -95,6 +97,7 @@ fn graceful_stop_for_quit(state: &AppState, binary: PathBuf) -> Result<(), AppEr
 /// settings before another start or settings mutation can interleave.
 pub(crate) fn graceful_stop_locked(state: &AppState, binary: PathBuf) -> Result<(), AppError> {
     let mut tun_warning: Option<UiMessage> = None;
+    let mut tun_err: Option<AppError> = None;
     if state.capture.active_backend() == TrafficCapture::Tun {
         let settings = current_settings(&state.paths).unwrap_or_default();
         let mut core = state.core.lock().map_err(|_| lock_poisoned("core"))?;
@@ -109,11 +112,13 @@ pub(crate) fn graceful_stop_locked(state: &AppState, binary: PathBuf) -> Result<
             Ok(()) => {}
             Err(err) => {
                 // Fail closed: keep stopping the core; the journal stays for
-                // startup recovery, and the warning is surfaced.
+                // recovery, the warning is surfaced, and quit/stop returns the
+                // error so the app does not exit silently with unverified TUN.
                 tun_warning = Some(
                     UiMessage::new("recover.tunShutdownUnconfirmed")
                         .with("detail", err.to_string()),
                 );
+                tun_err = Some(err);
             }
         }
     }
@@ -125,8 +130,15 @@ pub(crate) fn graceful_stop_locked(state: &AppState, binary: PathBuf) -> Result<
             drop(proxy);
             drop(core);
             state.traffic.set_endpoints(None);
-            if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-                *slot = tun_warning.into_iter().collect();
+            if let Ok(mut cache) = state.proxy_applied_cache.lock() {
+                *cache = None;
+            }
+            if !proxy_backup_indicates_ownership(&state.paths.proxy_backup()) {
+                let _ = state.capture.set_inactive_after_proxy_restore();
+            }
+            replace_transient_recovery_warning(state, tun_warning);
+            if let Some(err) = tun_err {
+                return Err(err);
             }
             Ok(())
         }
@@ -134,9 +146,10 @@ pub(crate) fn graceful_stop_locked(state: &AppState, binary: PathBuf) -> Result<
             drop(proxy);
             drop(core);
             state.traffic.set_endpoints(None);
-            if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-                *slot = vec![err.ui_message()];
+            if let Ok(mut cache) = state.proxy_applied_cache.lock() {
+                *cache = None;
             }
+            replace_transient_recovery_warning(state, Some(err.ui_message()));
             Err(err)
         }
         Err(err) => {
@@ -534,5 +547,77 @@ mod tests {
         let err = lock_poisoned("core");
         assert_eq!(err.code, ErrorCode::LockPoisoned.as_str());
         assert!(err.message.contains("lock poisoned"));
+    }
+
+    #[test]
+    fn graceful_stop_resets_system_proxy_capture_and_preserves_sticky_warnings() {
+        let state = temp_state("reset-capture", Box::new(OkProxy));
+        state.capture.set_system_proxy_active().unwrap();
+        state
+            .proxy_recovery_warning
+            .lock()
+            .unwrap()
+            .push(ErrorCode::SettingsReset.ui_message());
+
+        graceful_stop(&state, PathBuf::from("/bin/true")).expect("stop");
+        assert_eq!(state.capture.active_backend(), TrafficCapture::Inactive);
+        let warnings = state.proxy_recovery_warning.lock().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].key, ErrorCode::SettingsReset.message_key());
+
+        let _ = std::fs::remove_dir_all(state.paths.root());
+    }
+
+    #[test]
+    fn graceful_stop_returns_error_when_tun_teardown_is_unconfirmed() {
+        use ice_tun_sys::fake::FakeTunBackend;
+
+        let mut state = temp_state("tun-stop-fail", Box::new(OkProxy));
+        let mut backend = FakeTunBackend::new("ice-box:test");
+        backend.faults.fail_restore_after_mutations = Some(0);
+        state.capture =
+            CaptureController::with_backend_for_tests(state.paths.clone(), Box::new(backend));
+
+        // Put core in Running state and activate TUN, then verify graceful_stop
+        // returns Err(TunRecoveryRequired) when restore fails.
+        let settings = ice_config::AppSettings {
+            mixed_port: crate::free_loopback_port(),
+            clash_api_port: crate::free_loopback_port(),
+            tun: ice_config::TunSettings {
+                enabled: true,
+                interface_name: Some("utun420".into()),
+                dns_hijack: false,
+                ..ice_config::TunSettings::default()
+            },
+            ..ice_config::AppSettings::default()
+        };
+        let mock_binary = state.paths.root().join("mock-sing-box");
+        std::fs::write(&mock_binary, b"mock").unwrap();
+        std::fs::write(state.paths.config(), b"{}").unwrap();
+        {
+            let mut core = state.core.lock().unwrap();
+            let core_paths =
+                crate::orchestrate::build_core_paths(&state.paths, &settings, mock_binary.clone())
+                    .unwrap();
+            core.start(&core_paths).unwrap();
+            state
+                .capture
+                .enable_tun(&settings, &mut **core, mock_binary.clone())
+                .expect("enable tun");
+        }
+
+        let err = graceful_stop(&state, mock_binary)
+            .expect_err("unconfirmed TUN teardown must fail graceful_stop");
+        assert_eq!(err.code, ErrorCode::TunRecoveryRequired.as_str());
+        assert_eq!(
+            state.core.lock().unwrap().state().status,
+            CoreStatus::Stopped
+        );
+        let warnings = state.proxy_recovery_warning.lock().unwrap();
+        assert!(warnings
+            .iter()
+            .any(|msg| msg.key == "recover.tunShutdownUnconfirmed"));
+
+        let _ = std::fs::remove_dir_all(state.paths.root());
     }
 }

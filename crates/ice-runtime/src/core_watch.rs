@@ -2,10 +2,12 @@
 
 //! Background core health checks: reap exited sing-box and restore capture.
 
+use crate::application::replace_transient_recovery_warning;
 use crate::capture::TrafficCapture;
 use crate::orchestrate::{current_settings, restore_proxy_after_unexpected_core_exit};
 use crate::AppState;
 use ice_core::CoreStatus;
+use ice_proxy_sys::proxy_backup_indicates_ownership;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -18,14 +20,18 @@ const DNS_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// Uses `try_lock` on the orchestrate mutex so start/stop/apply are never blocked by
 /// `networksetup` restore or TUN cleanup. Skips when a mutation is in flight (watchdog retries).
 pub fn reconcile_unexpected_core_exit(state: &AppState) {
-    let reaped = {
-        let Ok(_orch) = state.orchestrate.try_lock() else {
-            return;
-        };
+    // Hold one orchestrate guard across reaping and capture teardown so a
+    // concurrent start/stop cannot interleave between reap and restore.
+    let Ok(_orch) = state.orchestrate.try_lock() else {
+        return;
+    };
+    let (reaped, needs_restore) = {
         let Ok(mut core) = state.core.lock() else {
             return;
         };
-        core.reap_exited_child(&state.paths.pid())
+        let reaped = core.reap_exited_child(&state.paths.pid());
+        let needs_restore = reaped && core.state().status == CoreStatus::Error;
+        (reaped, needs_restore)
     };
 
     if !reaped {
@@ -33,12 +39,7 @@ pub fn reconcile_unexpected_core_exit(state: &AppState) {
     }
 
     state.traffic.set_endpoints(None);
-
-    let needs_restore = state
-        .core
-        .lock()
-        .ok()
-        .is_some_and(|core| core.state().status == CoreStatus::Error);
+    state.runtime_status.invalidate_probes();
 
     if !needs_restore {
         return;
@@ -47,9 +48,6 @@ pub fn reconcile_unexpected_core_exit(state: &AppState) {
     // TUN capture was claimed: run the controller's idempotent release
     // (journal + Diagnostic config) instead of the proxy-backup path.
     if state.capture.active_backend() == TrafficCapture::Tun {
-        let Ok(_orch) = state.orchestrate.try_lock() else {
-            return;
-        };
         let settings = current_settings(&state.paths).unwrap_or_default();
         let warning = {
             let Ok(mut core) = state.core.lock() else {
@@ -59,19 +57,23 @@ pub fn reconcile_unexpected_core_exit(state: &AppState) {
                 .capture
                 .handle_unexpected_core_exit(&mut **core, &settings)
         };
-        if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-            *slot = warning.into_iter().collect();
-        }
+        replace_transient_recovery_warning(state, warning);
         return;
     }
 
-    let Ok(proxy) = state.proxy.lock() else {
-        return;
+    let warning = {
+        let Ok(proxy) = state.proxy.lock() else {
+            return;
+        };
+        restore_proxy_after_unexpected_core_exit(&state.paths, proxy.as_ref())
     };
-    let warning = restore_proxy_after_unexpected_core_exit(&state.paths, proxy.as_ref());
-    if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-        *slot = warning.into_iter().collect();
+    if let Ok(mut cache) = state.proxy_applied_cache.lock() {
+        *cache = None;
     }
+    if warning.is_none() && !proxy_backup_indicates_ownership(&state.paths.proxy_backup()) {
+        let _ = state.capture.set_inactive_after_proxy_restore();
+    }
+    replace_transient_recovery_warning(state, warning);
 }
 
 /// While TUN capture is active, self-heal a drifted system DNS after wake /
@@ -87,7 +89,10 @@ fn heal_tun_dns(state: &AppState) -> bool {
     };
     let warning = state.capture.heal_tun_dns();
     if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-        *slot = warning.into_iter().collect();
+        slot.retain(|msg| msg.key != "recover.tunDnsFailed");
+        if let Some(msg) = warning {
+            slot.push(msg);
+        }
     }
     true
 }
@@ -118,8 +123,9 @@ pub fn spawn_core_watchdog(state: Arc<AppState>) {
                     *cache = None;
                 }
                 if resumed {
-                    // The gap may have hidden any change: the old sample is
-                    // not evidence of the current state.
+                    // The gap may have hidden any network/OS change: drop
+                    // cached probes and DoT reachability results.
+                    crate::dot_probe::invalidate_cache();
                     state.runtime_status.invalidate_probes();
                 } else {
                     // Window activation or a core publish. The last sample
@@ -304,14 +310,30 @@ mod tests {
         let restore_calls = Arc::new(AtomicUsize::new(0));
         let state = temp_state("restore", restore_calls.clone());
         seed_applied_proxy(&state.paths);
+        state.capture.set_system_proxy_active().unwrap();
+        state
+            .proxy_recovery_warning
+            .lock()
+            .unwrap()
+            .push(ice_config::ErrorCode::SettingsReset.ui_message());
 
         reconcile_unexpected_core_exit(state.as_ref());
 
         assert_eq!(state.core.lock().unwrap().state().status, CoreStatus::Error);
         assert_eq!(restore_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            state.capture.active_backend(),
+            TrafficCapture::Inactive,
+            "capture controller must release SystemProxy after crash restore"
+        );
         let backup = ProxyBackupFile::load(&state.paths.proxy_backup()).unwrap();
         assert!(!backup.applied);
-        assert!(state.proxy_recovery_warning.lock().unwrap().is_empty());
+        let warnings = state.proxy_recovery_warning.lock().unwrap();
+        assert_eq!(warnings.len(), 1, "sticky warning must be preserved");
+        assert_eq!(
+            warnings[0].key,
+            ice_config::ErrorCode::SettingsReset.message_key()
+        );
 
         let _ = fs::remove_dir_all(state.paths.root());
     }

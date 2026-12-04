@@ -1279,3 +1279,126 @@ fn transition_commit_failure_rolls_back_and_keeps_pending_record() {
     assert_eq!(journal.state, JournalState::Clean);
     let _ = fs::remove_dir_all(paths.root());
 }
+
+#[test]
+fn disable_tun_missing_journal_exits_stopping_into_recovery_required() {
+    let paths = temp_paths("disable-nojournal");
+    seed_subscription(&paths);
+    let c = controller(&paths);
+    let mut core = TrackCore::running();
+    let settings = tun_settings(true);
+    c.enable_tun(&settings, &mut core, PathBuf::from("/bin/true"))
+        .expect("enable");
+    fs::remove_file(paths.tun_state()).unwrap();
+
+    let proxy = TrackProxy::default();
+    let err = c
+        .disable_active_backend(
+            &settings,
+            &mut core,
+            &proxy,
+            PathBuf::from("/bin/true"),
+            false,
+        )
+        .expect_err("missing journal must fail closed");
+    assert_eq!(err.code, ErrorCode::TunRecoveryRequired.as_str());
+    assert_eq!(c.tun_status(), TunStatus::RecoveryRequired);
+    assert_eq!(c.active_backend(), TrafficCapture::Inactive);
+    let _ = fs::remove_dir_all(paths.root());
+}
+
+#[test]
+fn transition_system_proxy_to_tun_preflight_keeps_proxy_active_on_failure() {
+    let paths = temp_paths("preflight-proxy");
+    seed_subscription(&paths);
+    let c = CaptureController::with_backend_for_tests(
+        paths.clone(),
+        Box::new(ice_tun_sys::UnsupportedTunBackend::new("gate pending")),
+    );
+    let previous = AppSettings::default();
+    let candidate = tun_settings(true);
+    let mut core = TrackCore::running();
+    let proxy = TrackProxy::default();
+    c.set_system_proxy_active().unwrap();
+    seed_applied_proxy(&paths);
+
+    let err = c
+        .transition_tun_settings(
+            &previous,
+            &candidate,
+            &mut core,
+            &proxy,
+            PathBuf::from("/bin/true"),
+        )
+        .expect_err("unsupported TUN must fail in preflight");
+    assert_eq!(err.code, ErrorCode::TunNotSupported.as_str());
+    assert_eq!(
+        proxy.restore_calls.get(),
+        0,
+        "system proxy must not be dropped when TUN preflight rejects the switch"
+    );
+    assert_eq!(c.active_backend(), TrafficCapture::SystemProxy);
+    assert!(!paths.pending_settings().exists());
+    let _ = fs::remove_dir_all(paths.root());
+}
+
+#[test]
+fn transition_tun_to_system_proxy_uses_candidate_endpoints() {
+    let paths = temp_paths("tun-to-proxy-port");
+    seed_subscription(&paths);
+    let c = controller(&paths);
+    let previous = tun_settings(true);
+    let mut core = TrackCore::running();
+    let proxy = TrackProxy::default();
+    c.enable_tun(&previous, &mut core, PathBuf::from("/bin/true"))
+        .expect("enable");
+
+    let mut candidate = tun_settings(false);
+    candidate.mixed_port = 18123;
+    c.transition_tun_settings(
+        &previous,
+        &candidate,
+        &mut core,
+        &proxy,
+        PathBuf::from("/bin/true"),
+    )
+    .expect("transition");
+
+    assert_eq!(c.active_backend(), TrafficCapture::SystemProxy);
+    let config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(paths.config()).unwrap()).unwrap();
+    let mixed_port = config["inbounds"][0]["listen_port"].as_u64();
+    assert_eq!(
+        mixed_port,
+        Some(18123),
+        "Diagnostic config must already use candidate ports before system proxy enables"
+    );
+    let _ = fs::remove_dir_all(paths.root());
+}
+
+#[test]
+fn recover_foreign_journal_fails_closed_with_warning() {
+    let paths = temp_paths("recover-foreign");
+    let c = controller(&paths);
+    let mut foreign = TunJournal::new("t-other".into(), "ice-box:ffffffffffffffff".into());
+    foreign
+        .record(
+            &paths.tun_state(),
+            JournalState::Applied,
+            steps::VERIFY_APPLIED,
+            |j| {
+                j.interface_name = Some("utun99".into());
+            },
+        )
+        .unwrap();
+
+    let mut core = TrackCore::default();
+    let warnings = c.recover(&mut core).expect("recover");
+    assert!(
+        !warnings.is_empty(),
+        "foreign journal must surface a warning"
+    );
+    assert_eq!(c.tun_status(), TunStatus::RecoveryRequired);
+    assert_eq!(c.active_backend(), TrafficCapture::Inactive);
+    let _ = fs::remove_dir_all(paths.root());
+}

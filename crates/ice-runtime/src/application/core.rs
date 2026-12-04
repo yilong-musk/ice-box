@@ -115,6 +115,11 @@ pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppErro
                         true,
                     )
                 };
+                let running = core.state().status == CoreStatus::Running;
+                drop(core);
+                if running {
+                    let _ = attach_traffic(state, &settings);
+                }
                 return match rollback {
                     Ok(()) => Err(commit_err),
                     Err(rollback_err) => Err(AppError::new(
@@ -126,9 +131,7 @@ pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppErro
                 };
             }
         }
-        if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-            slot.clear();
-        }
+        clear_transient_recovery_warnings(state);
     } else {
         // System-proxy branch: exclusivity is enforced by the capture
         // controller (TUN active / preparing / stopping / recovery_required
@@ -140,16 +143,17 @@ pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppErro
                 .capture
                 .enable_system_proxy(&settings, &**core, proxy.as_ref())?;
         }
-        if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-            slot.clear();
-        }
+        clear_transient_recovery_warnings(state);
         if let Ok(mut cache) = state.proxy_applied_cache.lock() {
             *cache = None;
         }
     }
-    // Persist after capture is on so a crash/quit still restores next launch.
-    set_proxy_service_enabled_for(&state.paths.settings(), true, host_platform())?;
-    attach_traffic(state, &settings)?;
+    // Persist after capture is on so a crash/quit still restores next launch;
+    // re-attach traffic even if the flag write fails so the live core is tracked.
+    let persist_res = set_proxy_service_enabled_for(&state.paths.settings(), true, host_platform());
+    let attach_res = attach_traffic(state, &settings);
+    persist_res?;
+    attach_res?;
     drop(_orch);
     broadcast_state_change(app);
     Ok(())
@@ -159,7 +163,7 @@ pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppErro
 /// off on the next launch. Unlike quit cleanup, this is an explicit user/Agent
 /// stop rather than a temporary process exit.
 pub fn stop_core_use_case(app: &impl AppHost, state: &AppState) -> Result<(), AppError> {
-    let result = binary_for(app).and_then(|binary| stop_core_with_binary(state, binary));
+    let result = stop_core_with_binary(state, binary_for(app).unwrap_or_default());
     broadcast_state_change(app);
     result
 }
@@ -215,16 +219,37 @@ pub fn auto_start_on_launch(
         }
     }
     let mut notify = Notify(orch_acquired);
-    let _orch = lock_orchestrate(state)?;
+    let orch = lock_orchestrate(state)?;
     if let Some(tx) = notify.0.take() {
         let _ = tx.send(());
-    }
-    if let Err(err) = crate::helper_install::refresh_helper_if_stale(app, state) {
-        tracing::warn!(error = %err, "installed helper was not refreshed");
     }
     recover_launch_leftovers(state);
     if state.shutdown_requested.load(Ordering::SeqCst) {
         return Ok(());
+    }
+    drop(orch);
+    // Refreshing a stale helper may display a modal OS authorization dialog;
+    // run it outside `orchestrate` so status reads and quit remain responsive.
+    let was_stale = crate::helper_install::helper_stale(state.capture.resource_dir());
+    if let Err(err) = crate::helper_install::refresh_helper_if_stale(app, state) {
+        tracing::warn!(error = %err, "installed helper was not refreshed");
+    }
+    if state.shutdown_requested.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _orch = lock_orchestrate(state)?;
+    if state.shutdown_requested.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    if was_stale
+        && !crate::helper_install::helper_stale(state.capture.resource_dir())
+        && state.capture.tun_status() == TunStatus::RecoveryRequired
+    {
+        if let Ok(mut core) = state.core.lock() {
+            if let Ok(warnings) = state.capture.recover(&mut **core) {
+                replace_transient_recovery_warning(state, warnings.into_iter().next());
+            }
+        }
     }
     start_core_inner(app, state)
 }
@@ -387,7 +412,7 @@ pub fn take_launch_proxy_restore(state: &AppState) -> Result<bool, AppError> {
 pub fn disable_active_backend_inner(app: &impl AppHost, state: &AppState) -> Result<(), AppError> {
     let _orch = lock_orchestrate(state)?;
     let settings = current_settings(&state.paths)?;
-    let binary = binary_for(app)?;
+    let binary = binary_for(app).unwrap_or_default();
     detach_traffic(state);
     let mut core = state.core.lock().map_err(|_| lock_poisoned("core"))?;
     let proxy = state.proxy.lock().map_err(|_| lock_poisoned("proxy"))?;
@@ -395,9 +420,7 @@ pub fn disable_active_backend_inner(app: &impl AppHost, state: &AppState) -> Res
         .capture
         .disable_active_backend(&settings, &mut **core, proxy.as_ref(), binary, false)?;
     set_proxy_service_enabled_for(&state.paths.settings(), false, host_platform())?;
-    if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
-        slot.clear();
-    }
+    clear_transient_recovery_warnings(state);
     if let Ok(mut cache) = state.proxy_applied_cache.lock() {
         *cache = None;
     }

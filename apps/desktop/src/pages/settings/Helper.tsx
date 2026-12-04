@@ -25,6 +25,7 @@ export function HelperActions({
         onClick={onInstall}
         disabled={
           busy ||
+          status?.refresh_pending === true ||
           (status?.helper_installed === true && status?.helper_stale !== true) ||
           status?.tun_status === "preparing" ||
           status?.tun_status === "stopping" ||
@@ -42,6 +43,7 @@ export function HelperActions({
         onClick={onUninstall}
         disabled={
           busy ||
+          status?.refresh_pending === true ||
           status?.helper_installed !== true ||
           status?.tun_status === "preparing" ||
           status?.tun_status === "stopping" ||

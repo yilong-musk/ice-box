@@ -41,6 +41,17 @@ pub fn parse_proxy_mode(mode: &str) -> Result<ProxyMode, AppError> {
     }
 }
 
+fn sync_capture_after_reload_failure(state: &AppState) {
+    if state.capture.active_backend() == TrafficCapture::SystemProxy
+        && !proxy_backup_indicates_ownership(&state.paths.proxy_backup())
+    {
+        let _ = state.capture.set_inactive_after_proxy_restore();
+    }
+    if let Ok(mut cache) = state.proxy_applied_cache.lock() {
+        *cache = None;
+    }
+}
+
 pub fn set_proxy_mode_inner(
     app: &impl AppHost,
     state: &AppState,
@@ -91,6 +102,9 @@ pub fn apply_proxy_mode(
                     &mut live_mode_ok,
                     |op| {
                         if tun_active {
+                            // Close `/traffic` before stopping the elevated core
+                            // so macOS loopback does not linger in CLOSE_WAIT.
+                            detach_traffic(state);
                             // The rebuild + reload fallback cannot signal the elevated
                             // core; route it through the capture controller so TUN health
                             // is re-verified and failures fall back to disable/re-apply.
@@ -102,10 +116,14 @@ pub fn apply_proxy_mode(
                                 op.binary,
                             )
                         } else {
-                            orchestrate_apply_with_cache(
+                            let apply_res = orchestrate_apply_with_cache(
                                 op,
                                 Some(state.profile_parse_cache.as_ref()),
-                            )
+                            );
+                            if apply_res.is_err() {
+                                sync_capture_after_reload_failure(state);
+                            }
+                            apply_res
                         }
                     },
                 );
@@ -118,8 +136,15 @@ pub fn apply_proxy_mode(
             }
         }
     };
+    let running = core.state().status == CoreStatus::Running;
     drop(proxy);
     drop(core);
+    if running {
+        let target = if result.is_ok() { &settings } else { &previous };
+        let _ = attach_traffic(state, target);
+    } else {
+        detach_traffic(state);
+    }
     drop(_orch);
     // The mode is persisted before the apply, so the window must re-read even
     // when the apply failed (the Home selector refreshes on failure too).
@@ -145,15 +170,16 @@ pub fn apply_after_change(
     let mut core = state.core.lock().map_err(|_| lock_poisoned("core"))?;
     let proxy = state.proxy.lock().map_err(|_| lock_poisoned("proxy"))?;
 
-    if state.capture.active_backend() == TrafficCapture::Tun {
+    let apply_result = if state.capture.active_backend() == TrafficCapture::Tun {
         let binary = binary_for(app)?;
+        detach_traffic(state);
         state.capture.apply_while_tun_active(
             settings,
             previous_settings,
             &mut **core,
             proxy.as_ref(),
             binary,
-        )?;
+        )
     } else {
         // Resolve the core binary only when a live reload could happen; a
         // stopped core still regenerates config.json without needing sing-box
@@ -163,7 +189,7 @@ pub fn apply_after_change(
         } else {
             std::path::PathBuf::new()
         };
-        orchestrate_apply_with_cache(
+        let res = orchestrate_apply_with_cache(
             RuntimeOp {
                 app_paths: &state.paths,
                 settings,
@@ -174,17 +200,35 @@ pub fn apply_after_change(
                 capture_intent: state.capture.apply_intent(),
             },
             Some(state.profile_parse_cache.as_ref()),
-        )?;
-    }
+        );
+        if res.is_err() {
+            sync_capture_after_reload_failure(state);
+        } else if let Ok(mut cache) = state.proxy_applied_cache.lock() {
+            *cache = None;
+        }
+        res
+    };
     let running = core.state().status == CoreStatus::Running;
     drop(proxy);
     drop(core);
-    if running {
-        attach_traffic(state, settings)?;
-    } else {
-        detach_traffic(state);
+    match apply_result {
+        Ok(()) => {
+            if running {
+                attach_traffic(state, settings)?;
+            } else {
+                detach_traffic(state);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if running {
+                let _ = attach_traffic(state, previous_settings);
+            } else {
+                detach_traffic(state);
+            }
+            Err(err)
+        }
     }
-    Ok(())
 }
 
 pub fn apply_after_subscription_change(
@@ -289,33 +333,55 @@ pub(super) fn save_settings_inner_with_autostart(
         // into the same transition.
         let mut committed = settings.clone();
         committed.proxy_service_enabled = true;
+        if committed.tun.enabled {
+            // Elevation (helper install/refresh, Windows task setup) is a UI
+            // step run before this save; never prompt while holding
+            // `orchestrate`. Only pick up a helper/task installed just now.
+            state.capture.refresh_backend()?;
+        }
         let binary = binary_for(app)?;
+        detach_traffic(state);
         let mut core = state.core.lock().map_err(|_| lock_poisoned("core"))?;
         let proxy = state.proxy.lock().map_err(|_| lock_poisoned("proxy"))?;
-        state.capture.transition_tun_settings(
+        let transition_res = state.capture.transition_tun_settings(
             &previous_for_apply,
             &committed,
             &mut **core,
             proxy.as_ref(),
             binary,
-        )?;
-        let now_active = state.capture.active_backend();
+        );
         let running = core.state().status == CoreStatus::Running;
         drop(proxy);
         drop(core);
-        if now_active == TrafficCapture::Tun {
-            if running {
-                attach_traffic(state, &committed)?;
-            } else {
-                detach_traffic(state);
-            }
-        } else {
-            // TUN was disabled: the transition restarted the app-managed core
-            // on the previous config, so apply the non-backend parts of the
-            // candidate now.
-            apply_after_change(app, state, &settings, &previous_for_apply)?;
+        if let Ok(mut cache) = state.proxy_applied_cache.lock() {
+            *cache = None;
         }
-        return Ok(());
+        match transition_res {
+            Ok(()) => {
+                clear_transient_recovery_warnings(state);
+                if previous_for_apply.probe_exit_ip != committed.probe_exit_ip {
+                    super::exit_probe::clear();
+                }
+                if running {
+                    attach_traffic(state, &committed)?;
+                } else {
+                    detach_traffic(state);
+                }
+                drop(_orch);
+                broadcast_state_change(app);
+                return Ok(());
+            }
+            Err(err) => {
+                if running {
+                    let _ = attach_traffic(state, &previous_for_apply);
+                } else {
+                    detach_traffic(state);
+                }
+                drop(_orch);
+                broadcast_state_change(app);
+                return Err(err);
+            }
+        }
     }
     if only_check_app_updates_changed(&previous_for_apply, &settings) {
         persist_settings(&state.paths.settings(), &settings, host_platform())?;
@@ -343,29 +409,66 @@ pub(super) fn save_settings_inner_with_autostart(
         // Serialized topology apply (`docs/tun.md`): the pending record is
         // committed only after the requested backend is healthy.
         let binary = binary_for(app)?;
+        detach_traffic(state);
         let mut core = state.core.lock().map_err(|_| lock_poisoned("core"))?;
         let proxy = state.proxy.lock().map_err(|_| lock_poisoned("proxy"))?;
-        state.capture.transition_tun_settings(
+        let transition_res = state.capture.transition_tun_settings(
             &previous_for_apply,
             &settings,
             &mut **core,
             proxy.as_ref(),
             binary,
-        )?;
-        if state.capture.active_backend() == TrafficCapture::Tun {
-            // The transition already built the runtime config from the candidate,
-            // so a second apply would recreate the TUN for nothing. Only the
-            // traffic stream is re-targeted, since endpoints may have changed.
-            attach_traffic(state, &settings)?;
-            Ok(())
-        } else {
-            // TUN was disabled: the disable path restarted the app-managed
-            // core on the previous config; apply the non-backend parts of
-            // the change (ports, mode, rules) now.
-            apply_after_change(app, state, &settings, &previous_for_apply)
+        );
+        let running = core.state().status == CoreStatus::Running;
+        drop(proxy);
+        drop(core);
+        match transition_res {
+            Ok(()) => {
+                if previous_for_apply.probe_exit_ip != settings.probe_exit_ip {
+                    super::exit_probe::clear();
+                }
+                if running {
+                    attach_traffic(state, &settings)?;
+                } else {
+                    detach_traffic(state);
+                }
+                drop(_orch);
+                broadcast_state_change(app);
+                Ok(())
+            }
+            Err(err) => {
+                if running {
+                    let _ = attach_traffic(state, &previous_for_apply);
+                } else {
+                    detach_traffic(state);
+                }
+                drop(_orch);
+                broadcast_state_change(app);
+                Err(err)
+            }
         }
+    } else if active == TrafficCapture::Tun {
+        // Commit settings.json only after TUN re-apply succeeds so a failed
+        // apply that rolls back to `previous_for_apply` never leaves stale
+        // settings persisted on disk.
+        let res = apply_after_change(app, state, &settings, &previous_for_apply);
+        if res.is_ok() {
+            persist_settings(&state.paths.settings(), &settings, host_platform())?;
+            if previous_for_apply.probe_exit_ip != settings.probe_exit_ip {
+                super::exit_probe::clear();
+            }
+        }
+        drop(_orch);
+        broadcast_state_change(app);
+        res
     } else {
         persist_settings(&state.paths.settings(), &settings, host_platform())?;
-        apply_after_change(app, state, &settings, &previous_for_apply)
+        if previous_for_apply.probe_exit_ip != settings.probe_exit_ip {
+            super::exit_probe::clear();
+        }
+        let res = apply_after_change(app, state, &settings, &previous_for_apply);
+        drop(_orch);
+        broadcast_state_change(app);
+        res
     }
 }
