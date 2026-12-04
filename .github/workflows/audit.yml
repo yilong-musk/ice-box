@@ -20,6 +20,7 @@ jobs:
     outputs:
       website_only: ${{ steps.scope.outputs.website_only }}
       website_deps: ${{ steps.scope.outputs.website_deps }}
+      npm_apps: ${{ steps.scope.outputs.npm_apps }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/change-scope
@@ -62,8 +63,9 @@ jobs:
     name: npm audit (${{ matrix.app }})
     needs: scope
     # `matrix` is not available in a job-level if. Skip the whole job when a
-    # website-only pull request did not touch the lockfile; otherwise narrow
-    # the matrix to the website app.
+    # website-only pull request did not touch the lockfile. npm_apps stays a
+    # non-empty array so a skipped job still parses; a website-only run that
+    # does touch the lockfile audits the website app only.
     if: >-
       needs.scope.result == 'success' &&
       (needs.scope.outputs.website_only != 'true' ||
@@ -71,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        app: ${{ fromJSON(needs.scope.outputs.website_only == 'true' && '["website"]' || '["desktop","website"]') }}
+        app: ${{ fromJSON(needs.scope.outputs.npm_apps) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -209,10 +211,12 @@ jobs:
 
   # Required once the main ruleset points at this name. A website-only pull
   # request skips cargo deny and the dependency boundaries; this job accepts
-  # that skip. Push to main requires both to succeed.
+  # that skip. npm audit is skipped only when that pull request also leaves
+  # the website manifest and lockfile alone; any other result has to succeed.
+  # Push to main requires all three to succeed.
   audit:
     name: audit
-    needs: [scope, cargo-deny, dependency-boundaries]
+    needs: [scope, cargo-deny, dependency-boundaries, npm-audit]
     if: always() && !cancelled() && needs.scope.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -221,7 +225,9 @@ jobs:
         env:
           MODE: audit
           WEBSITE_ONLY: ${{ needs.scope.outputs.website_only }}
+          WEBSITE_DEPS: ${{ needs.scope.outputs.website_deps }}
           RESULT_SCOPE: ${{ needs.scope.result }}
           RESULT_DENY: ${{ needs.cargo-deny.result }}
           RESULT_BOUNDARIES: ${{ needs.dependency-boundaries.result }}
+          RESULT_NPM: ${{ needs.npm-audit.result }}
         run: bash scripts/check-ci-job-results.sh

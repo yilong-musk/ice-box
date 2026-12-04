@@ -35,9 +35,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   their required aggregate checks still pass, while the required Linux,
   Android, gate, and audit checks keep running.
 - Website-only pull requests run the Linux gate's frontend half. Packaging,
-  cargo deny, and the dependency-boundary jobs stay queued off; `ci` and
-  `audit` record that those skips were expected. A push to `main` still runs
-  the full set.
+  cargo deny, and the dependency-boundary jobs stay queued off. npm audit
+  stays queued off unless the website manifest or lockfile changed, and
+  `audit` fails when that job fails. `ci` and `audit` record the expected
+  skips. A push to `main` still runs the full set.
 
 ## [0.4.3] - 2026-12-03
 

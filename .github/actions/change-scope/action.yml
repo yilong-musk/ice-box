@@ -13,6 +13,12 @@ outputs:
   website_deps:
     description: Pull request changes the website manifest or lockfile.
     value: ${{ steps.flags.outputs.website_deps }}
+  npm_apps:
+    description: >
+      npm audit matrix as a non-empty JSON array. Website-only is the website
+      app; every other event is desktop and website. Still non-empty when the
+      npm audit job is skipped, so the workflow matrix parses.
+    value: ${{ steps.flags.outputs.npm_apps }}
 
 runs:
   using: composite
@@ -57,12 +63,14 @@ runs:
         docs_only=false
         website_only=false
         website_deps=false
+        npm_apps='["desktop","website"]'
         if [[ "$EVENT_NAME" == "pull_request" ]]; then
           if [[ "$CODE" == "false" ]]; then
             docs_only=true
           fi
           if [[ "$WEBSITE" == "true" && "$OUTSIDE" == "false" ]]; then
             website_only=true
+            npm_apps='["website"]'
           fi
           if [[ "$WEBSITE_DEPS" == "true" ]]; then
             website_deps=true
@@ -72,5 +80,6 @@ runs:
           echo "docs_only=$docs_only"
           echo "website_only=$website_only"
           echo "website_deps=$website_deps"
+          echo "npm_apps=$npm_apps"
         } >> "$GITHUB_OUTPUT"
-        echo "change-scope: docs_only=$docs_only website_only=$website_only website_deps=$website_deps"
+        echo "change-scope: docs_only=$docs_only website_only=$website_only website_deps=$website_deps npm_apps=$npm_apps"

@@ -457,7 +457,9 @@ GitHub:
   `ci` passes only when the packaging jobs that apply to that event succeeded:
   all of them on a push to `main`, the Linux and Android builds on a
   docs-only pull request, and none of them on a website-only pull request.
-  `audit` is the same idea for `cargo deny` and the dependency-boundary jobs.
+  `audit` is the same idea for `cargo deny`, the dependency-boundary jobs, and
+  npm audit. npm audit may be skipped on a website-only pull request that does
+  not change the website manifest or lockfile; otherwise it has to succeed.
   `scripts/verify-ci-status.sh` reads the contexts from the ruleset, so a
   release follows whatever the ruleset still lists.
 - **Secrets**: set `TAURI_SIGNING_PRIVATE_KEY`,

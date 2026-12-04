@@ -57,11 +57,16 @@ expect_fail "website linux failed" "Linux builds result is failure" run_ci true 
 
 expect_ok "docs" run_ci false true success success success success skipped skipped skipped skipped
 expect_fail "docs linux skipped" "Linux builds was skipped" run_ci false true success success skipped success skipped skipped skipped skipped
+expect_ok "website and docs" run_ci true true success success skipped skipped skipped skipped skipped skipped
 
 echo "== audit =="
-expect_ok "audit full" env MODE=audit WEBSITE_ONLY=false RESULT_SCOPE=success RESULT_DENY=success RESULT_BOUNDARIES=success bash "$SCRIPT"
-expect_ok "audit website" env MODE=audit WEBSITE_ONLY=true RESULT_SCOPE=success RESULT_DENY=skipped RESULT_BOUNDARIES=skipped bash "$SCRIPT"
-expect_fail "audit deny skipped" "cargo deny was skipped" env MODE=audit WEBSITE_ONLY=false RESULT_SCOPE=success RESULT_DENY=skipped RESULT_BOUNDARIES=success bash "$SCRIPT"
-expect_fail "audit deny failed" "cargo deny result is failure" env MODE=audit WEBSITE_ONLY=true RESULT_SCOPE=success RESULT_DENY=failure RESULT_BOUNDARIES=skipped bash "$SCRIPT"
+expect_ok "audit full" env MODE=audit WEBSITE_ONLY=false WEBSITE_DEPS=false RESULT_SCOPE=success RESULT_DENY=success RESULT_BOUNDARIES=success RESULT_NPM=success bash "$SCRIPT"
+expect_fail "audit full npm skipped" "npm audit was skipped" env MODE=audit WEBSITE_ONLY=false WEBSITE_DEPS=false RESULT_SCOPE=success RESULT_DENY=success RESULT_BOUNDARIES=success RESULT_NPM=skipped bash "$SCRIPT"
+expect_ok "audit website" env MODE=audit WEBSITE_ONLY=true WEBSITE_DEPS=false RESULT_SCOPE=success RESULT_DENY=skipped RESULT_BOUNDARIES=skipped RESULT_NPM=skipped bash "$SCRIPT"
+expect_fail "audit website npm failed" "npm audit result is failure" env MODE=audit WEBSITE_ONLY=true WEBSITE_DEPS=false RESULT_SCOPE=success RESULT_DENY=skipped RESULT_BOUNDARIES=skipped RESULT_NPM=failure bash "$SCRIPT"
+expect_fail "audit website deps npm failed" "npm audit result is failure" env MODE=audit WEBSITE_ONLY=true WEBSITE_DEPS=true RESULT_SCOPE=success RESULT_DENY=skipped RESULT_BOUNDARIES=skipped RESULT_NPM=failure bash "$SCRIPT"
+expect_fail "audit website deps npm skipped" "npm audit was skipped" env MODE=audit WEBSITE_ONLY=true WEBSITE_DEPS=true RESULT_SCOPE=success RESULT_DENY=skipped RESULT_BOUNDARIES=skipped RESULT_NPM=skipped bash "$SCRIPT"
+expect_fail "audit deny skipped" "cargo deny was skipped" env MODE=audit WEBSITE_ONLY=false WEBSITE_DEPS=false RESULT_SCOPE=success RESULT_DENY=skipped RESULT_BOUNDARIES=success RESULT_NPM=success bash "$SCRIPT"
+expect_fail "audit deny failed" "cargo deny result is failure" env MODE=audit WEBSITE_ONLY=true WEBSITE_DEPS=false RESULT_SCOPE=success RESULT_DENY=failure RESULT_BOUNDARIES=skipped RESULT_NPM=skipped bash "$SCRIPT"
 
 echo "test-check-ci-job-results: OK"
