@@ -485,14 +485,17 @@ GitHub:
 - **Branch protection**: keep the required checks on `main`. Point the
   ruleset at `ci` alone. It needs every other CI job, so per-job contexts add
   nothing and break whenever a job is renamed. `ci` passes only when the jobs
-  that apply to that event succeeded: all of them on a push to `main`;
-  everything but macOS and Windows on a docs-only pull request; and only
-  `gate (linux)` on a website-only pull request, plus `audit` (npm audit of
-  the website) when that pull request changes the website manifest or
-  lockfile. `ci` runs with `if: always()`, because GitHub counts a skipped
-  required check as passed; a failed `changes` job or a cancelled run
-  therefore fails it instead. `scripts/verify-ci-status.sh` reads the
-  contexts from the ruleset, so a release follows whatever the ruleset lists.
+  that apply to that event succeeded: all of them on a push to `main`; only
+  `gate (linux)` (frontend scope) on a docs-only pull request; and only
+  `gate (linux)` (frontend scope) on a website-only pull request, plus `audit`
+  (npm audit of the website) when that pull request changes the website
+  manifest or lockfile. `ci` runs with `if: always() && !cancelled()`, so a
+  failed `changes` job still runs and fails `ci` (GitHub counts a skipped
+  required check as passed), while a cancelled run concludes as `cancelled`
+  (which still blocks merging) instead of marking a superseded run failed.
+  `scripts/verify-ci-status.sh` reads the contexts from the ruleset and
+  requires GitHub Actions check runs to belong to a `push` run on `main`, so a
+  skipped pull-request run on the same SHA can never satisfy a release.
 - **Secrets**: set `TAURI_SIGNING_PRIVATE_KEY`,
   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, `ANDROID_KEYSTORE_BASE64`,
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and
@@ -517,10 +520,14 @@ to the two git calls that fetch and push the tag.
   `# stable` pin is a branch commit that Dependabot does not track. Bump that
   SHA by hand; the Rust version comes from its `toolchain:` input and
   `scripts/check-toolchain-pins.sh`, not from the action.
-- Jobs that install the desktop frontend run `npm ci --ignore-scripts`, so no
-  dependency lifecycle script runs in a job that later receives the signing
-  secrets. CI uses the same flag, so a dependency that needs its install script
-  fails CI before it reaches a release.
+- Jobs that install the desktop frontend or website run
+  `npm ci --ignore-scripts`, so no dependency lifecycle script runs in CI,
+  website deploys, or release jobs that later receive the signing secrets. CI
+  uses the same flag, so a dependency that needs its install script fails CI
+  before it reaches a release.
+- The `audit` action installs the pinned, checksum-verified `cargo-deny` binary
+  (`scripts/install-cargo-deny.sh`) and uses Node 24's bundled npm 11 rather
+  than an ad-hoc global npm install.
 - Release builds restore caches (Rust, npm, Gradle, the Tauri toolsets, and the
   libbox AAR). A tag or `main` run can only read caches written by runs on
   `main`; pull request caches stay scoped to their own ref. This is a
@@ -565,9 +572,9 @@ against `third_party/sing-box/CHECKSUMS.sha256`; the committed checksum
 file is the trust root.
 
 Jobs that compile (any job with a `dtolnay/rust-toolchain` step, directly or
-through a local composite action such as `.github/actions/gate-linux`) run on
-pinned runner images: `macos-26`, `windows-2025`, `ubuntu-26.04` for the Linux
-gate and Android, and
+through a local composite action such as `.github/actions/gate-linux` or
+`.github/actions/audit`) run on pinned runner images: `macos-26`,
+`windows-2025`, `ubuntu-26.04` for the Linux gate, audit, and Android, and
 `ubuntu-22.04` / `ubuntu-22.04-arm` for the Linux bundles, whose glibc is the
 compatibility floor. A `*-latest` label moves to a new OS, SDK, and compiler
 whenever GitHub rolls it forward, which would change what CI tested and what a

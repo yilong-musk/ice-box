@@ -43,6 +43,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       skip: ${{ steps.release.outputs.skip }}
     steps:
@@ -161,7 +162,7 @@ jobs:
 
       - name: Install website dependencies
         if: steps.release.outputs.skip != 'true'
-        run: npm ci
+        run: npm ci --ignore-scripts
         working-directory: apps/website
 
       - name: Make shared dependencies visible to desktop sources
@@ -185,6 +186,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write

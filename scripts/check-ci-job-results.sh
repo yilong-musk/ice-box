@@ -2,18 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Decide whether the `ci` aggregate, the only required check on main, passed.
 #
-# A website-only pull request skips packaging and the Rust audits; it skips
-# the `audit` job entirely unless the website manifest or lockfile changed. A
-# docs-only pull request skips macOS and Windows. A skipped job is accepted
-# only in those cases. Every push to main sets the flags false, so every
-# listed job has to succeed.
+# Docs-only and website-only pull requests skip packaging and the Rust audits;
+# a docs-only pull request skips `audit` too, while a website-only pull request
+# skips `audit` unless the website manifest or lockfile changed. A skipped job
+# is accepted only in those cases. Every push to main sets the flags false, so
+# every listed job has to succeed.
 #
 # Usage: scripts/check-ci-job-results.sh
 # Env:
 #   WEBSITE_ONLY    true or false
-#   WEBSITE_DEPS    true or false. `audit` may be skipped only when
-#                   WEBSITE_ONLY=true and WEBSITE_DEPS=false. Empty does not
-#                   allow that skip.
+#   WEBSITE_DEPS    true or false. `audit` may be skipped on a website-only PR
+#                   only when WEBSITE_DEPS=false. Empty does not allow that skip.
 #   DOCS_ONLY       true or false. Website-only wins when both are true, which
 #                   is a website change that is also documentation.
 #   RESULT_*        success, failure, cancelled, or skipped
@@ -57,7 +56,10 @@ if [[ "$website" == "true" ]]; then
     audit_skip=yes
   fi
 elif [[ "$docs" == "true" ]]; then
+  linux_skip=yes
+  android_skip=yes
   desktop_skip=yes
+  audit_skip=yes
 fi
 
 require "changes" "${RESULT_CHANGES:-}" no

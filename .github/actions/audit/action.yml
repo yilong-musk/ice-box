@@ -18,54 +18,37 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: cargo deny
+    - id: rust-toolchain
       if: ${{ !cancelled() && inputs.rust == 'true' }}
-      uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       with:
-        command: check advisories bans licenses sources
+        toolchain: "1.94.1"
 
-    # deny/headless.toml keeps Tauri and GUI toolkits out of the headless
-    # crates; deny/ice-app.toml keeps Tauri and desktop capture out of ice-app.
-    - name: dependency boundaries (ice-runtime)
-      if: ${{ !cancelled() && inputs.rust == 'true' }}
-      uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-      with:
-        manifest-path: crates/ice-runtime/Cargo.toml
-        arguments: --config deny/headless.toml
-        command: check bans
+    - name: Install cargo-deny
+      id: install-cargo-deny
+      if: ${{ !cancelled() && inputs.rust == 'true' && steps.rust-toolchain.outcome == 'success' }}
+      shell: bash
+      run: bash scripts/install-cargo-deny.sh "$RUNNER_TEMP/cargo-deny"
 
-    - name: dependency boundaries (ice-cli)
-      if: ${{ !cancelled() && inputs.rust == 'true' }}
-      uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-      with:
-        manifest-path: crates/ice-cli/Cargo.toml
-        arguments: --config deny/headless.toml
-        command: check bans
+    - name: cargo deny and dependency boundaries
+      if: ${{ !cancelled() && inputs.rust == 'true' && steps.install-cargo-deny.outcome == 'success' }}
+      shell: bash
+      run: PATH="$RUNNER_TEMP/cargo-deny:$PATH" bash scripts/cargo-deny-audit.sh
 
-    - name: dependency boundaries (ice-app)
-      if: ${{ !cancelled() && inputs.rust == 'true' }}
-      uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-      with:
-        manifest-path: crates/ice-app/Cargo.toml
-        arguments: --config deny/ice-app.toml
-        command: check bans
-
-    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+    # Node 24 bundles npm 11, which uses the bulk advisory endpoint without an
+    # ad-hoc global npm install (Node 22's npm 10 hits the retired endpoint).
+    - id: setup-node
       if: ${{ !cancelled() && inputs.npm-apps != '' }}
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: "22"
+        node-version: "24"
         cache: npm
         cache-dependency-path: |
           apps/desktop/package-lock.json
           apps/website/package-lock.json
 
-    - name: Use npm with the bulk audit endpoint
-      if: ${{ !cancelled() && inputs.npm-apps != '' }}
-      shell: bash
-      run: npm install --global npm@11
-
     - name: npm audit
-      if: ${{ !cancelled() && inputs.npm-apps != '' }}
+      if: ${{ !cancelled() && inputs.npm-apps != '' && steps.setup-node.outcome == 'success' }}
       shell: bash
       env:
         NPM_APPS: ${{ inputs.npm-apps }}

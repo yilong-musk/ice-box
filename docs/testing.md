@@ -71,11 +71,12 @@ the glibc 2.35 floor via `scripts/verify-linux-bundles.sh` and
 and `scripts/test-check-glibc-floor.sh` in the fixture suite). macOS and
 Windows bundles are verified by `scripts/verify-macos-bundle.sh` and
 `scripts/verify-windows-bundle.sh` in both CI and the release workflow.
-Documentation-only pull requests skip the macOS/Windows test and build jobs,
-while the Linux, Android, gate, and audit jobs keep running. Website-only pull
-requests (every change under `apps/website/`, documentation alongside it is
-ignored) run `gate (linux)` with `GATE_SCOPE=frontend` and do not queue
-packaging or the Rust audits; the `audit` job runs only when the website
+Documentation-only pull requests run `gate (linux)` with `GATE_SCOPE=frontend`
+(covering `check-doc-versions.sh`, workflow linting, shellcheck, and the
+fixture scripts including changelog checks) and skip packaging and `audit`.
+Website-only pull requests (every change under `apps/website/`, documentation
+alongside it is ignored) also run `gate (linux)` with `GATE_SCOPE=frontend`
+and skip packaging and the Rust audits; `audit` runs only when the website
 manifest or lockfile changed, and then audits only the website's npm tree.
 The `ci` job, the only required check, accepts exactly those skips and fails
 any other miss, including a failed `changes` job. A push to `main` always runs

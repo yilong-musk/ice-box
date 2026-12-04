@@ -62,8 +62,9 @@ for path in files:
         uses = USES.match(line)
         if uses:
             ref = uses.group(2)
-            # The step's other keys are indented deeper than its "- ".
-            step_indent = indent(line)
+            # The step's keys are indented deeper than its "- "; when `uses:`
+            # follows `- name:` or `- id:`, the `- ` sits two columns left.
+            step_indent = indent(line) if line.lstrip().startswith("-") else indent(line) - 2
             toolchain = None
             for offset in range(number + 1, len(lines)):
                 follower = lines[offset]
