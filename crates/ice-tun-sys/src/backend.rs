@@ -164,6 +164,24 @@ pub trait TunBackend {
     fn attach_journal(&mut self, _path: std::path::PathBuf) {}
 }
 
+/// Shared granular journal update used by all TUN backends.
+pub(crate) fn record_journal_step(
+    path: Option<&std::path::Path>,
+    owner_token: &str,
+    step: &str,
+    mutate: impl FnOnce(&mut TunJournal),
+) -> Result<(), TunError> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    let mut journal = TunJournal::load(path)?
+        .unwrap_or_else(|| TunJournal::new("unknown".into(), owner_token.to_string()));
+    journal.last_completed_step = step.to_string();
+    journal.updated_at = ice_tun_journal::now_rfc3339();
+    mutate(&mut journal);
+    journal.save(path)
+}
+
 /// An empty list is a caller bug: the backend does not invent a second pair.
 pub(crate) fn require_hijack_dns_servers(config: &TunConfig) -> Result<Vec<String>, TunError> {
     if config.hijack_dns_servers.is_empty() {

@@ -44,7 +44,8 @@ pub enum DiskProxyState {
     Applied,
     /// Missing file, or valid file that is neither applied nor pending.
     NotApplied,
-    /// File exists but cannot be parsed. Must not be treated as "off".
+    /// File exists and is unreadable/unparseable or still has `pending_apply`.
+    /// Must not be treated as "off".
     Unknown,
 }
 
@@ -64,6 +65,7 @@ pub fn disk_proxy_state(backup_path: &Path) -> DiskProxyState {
     }
     match ProxyBackupFile::load(backup_path) {
         Ok(record) if record.applied && !record.pending_apply => DiskProxyState::Applied,
+        Ok(record) if record.pending_apply => DiskProxyState::Unknown,
         Ok(_) => DiskProxyState::NotApplied,
         Err(_) => DiskProxyState::Unknown,
     }
@@ -1021,6 +1023,27 @@ mod tests {
         assert_eq!(proxy.restore_calls.get(), 0);
         assert_eq!(disk_proxy_state(&path), DiskProxyState::NotApplied);
 
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pending_apply_reports_unknown_and_indicates_ownership() {
+        let path = temp_backup_path("pending-ownership");
+        let seed = ProxyBackupFile {
+            applied: false,
+            pending_apply: true,
+            applied_at: None,
+            endpoints: ProxyEndpoints {
+                http_host: "127.0.0.1".into(),
+                http_port: 17890,
+                socks_host: None,
+                socks_port: None,
+            },
+            backup: ProxyBackup::default(),
+        };
+        seed.save(&path).unwrap();
+        assert_eq!(disk_proxy_state(&path), DiskProxyState::Unknown);
+        assert!(proxy_backup_indicates_ownership(&path));
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

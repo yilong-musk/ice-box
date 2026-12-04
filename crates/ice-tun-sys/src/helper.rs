@@ -7,7 +7,7 @@
 //! the result. All policy lives in the daemon. An unreachable or unauthorized
 //! helper fails closed with `tun.permission_required` before any OS mutation.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use crate::coordinator::CoreCoordinator;
 use crate::error::{ErrorCode, TunError};
 use crate::helper_protocol::{
     decode_response, encode_request, is_core_session, validate_config_path, HelperCommand,
-    HelperRequest, HelperResponse, CORE_SESSION_FILE, DEFAULT_SOCKET_PATH,
+    HelperRequest, HelperResponse, CORE_SESSION_FILE, DEFAULT_SOCKET_PATH, MAX_FRAME_BYTES,
 };
 
 /// Env override for the helper socket path (dev runners, tests, and the
@@ -100,7 +100,7 @@ pub fn roundtrip_with_timeout(
     request: &HelperRequest,
     timeout: Duration,
 ) -> Result<HelperResponse, TunError> {
-    let stream = UnixStream::connect(socket).map_err(|e| {
+    let mut stream = UnixStream::connect(socket).map_err(|e| {
         TunError::new(
             ErrorCode::TunPermissionRequired,
             format!(
@@ -112,25 +112,31 @@ pub fn roundtrip_with_timeout(
     stream.set_read_timeout(Some(timeout)).ok();
     stream.set_write_timeout(Some(timeout)).ok();
 
-    let mut writer = stream.try_clone().map_err(|e| {
-        TunError::new(
-            ErrorCode::TunApplyFailed,
-            format!("clone helper socket: {e}"),
-        )
-    })?;
     let mut line = encode_request(request)?;
     line.push(b'\n');
-    writer
+    stream
         .write_all(&line)
         .map_err(|e| map_helper_io("write helper request", e))?;
-    writer.flush().ok();
+    stream.flush().ok();
 
-    let mut reader = BufReader::new(stream);
-    let mut response = String::new();
-    reader
-        .read_line(&mut response)
+    let mut reader = BufReader::new(stream).take((MAX_FRAME_BYTES + 3) as u64);
+    let mut response = Vec::new();
+    let bytes_read = reader
+        .read_until(b'\n', &mut response)
         .map_err(|e| map_helper_io("read helper response", e))?;
-    decode_response(response.as_bytes())
+    if bytes_read == 0 {
+        return Err(TunError::new(
+            ErrorCode::TunApplyFailed,
+            "privileged helper closed the connection before sending a response",
+        ));
+    }
+    if bytes_read > MAX_FRAME_BYTES + 2 && !response.ends_with(b"\n") {
+        return Err(TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!("helper response exceeded {MAX_FRAME_BYTES}-byte frame limit"),
+        ));
+    }
+    decode_response(&response)
 }
 
 fn helper_io_timed_out(err: &std::io::Error) -> bool {
@@ -197,10 +203,6 @@ impl HelperCoreCoordinator {
         })
     }
 
-    fn request(&self, command: HelperCommand) -> Result<HelperResponse, TunError> {
-        self.request_with_timeout(command, IPC_TIMEOUT)
-    }
-
     fn request_with_timeout(
         &self,
         command: HelperCommand,
@@ -220,7 +222,7 @@ impl HelperCoreCoordinator {
     /// Truncate the helper's fixed core log in place. The daemon uses its
     /// installed path; the client never supplies one.
     pub fn truncate_core_log(&self) -> Result<(), TunError> {
-        let response = self.request(HelperCommand::TruncateCoreLog)?;
+        let response = self.request_with_timeout(HelperCommand::TruncateCoreLog, START_TIMEOUT)?;
         match response.into_error() {
             Some(err) => Err(err),
             None => Ok(()),
@@ -319,19 +321,63 @@ pub fn helper_reachable(socket: &Path, token: &str) -> bool {
     }
 }
 
-/// UI-status probe: the same read-only `Status` roundtrip with a short
-/// timeout so a dead-but-present daemon fails fast (status is polled every
-/// ~2 s). Returns false when the helper is absent, unauthorized, or stuck.
-pub fn helper_reachable_bounded(socket: &Path, token: &str) -> bool {
+/// Classification of a bounded `Status` probe against the privileged helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HelperProbeOutcome {
+    /// Connected and authenticated (`ok: true`).
+    Authorized,
+    /// Socket connected, but `Status` timed out (daemon is transiently busy);
+    /// callers should keep `HelperCoreCoordinator` so Stop/Start can wait out
+    /// the longer IPC bound instead of downgrading to `DeferredCoreCoordinator`.
+    BusyTimeout,
+    /// Socket unreachable, rejected, or unauthorized.
+    Unavailable,
+}
+
+pub(crate) fn probe_helper_bounded(socket: &Path, token: &str) -> HelperProbeOutcome {
+    let mut stream = match UnixStream::connect(socket) {
+        Ok(stream) => stream,
+        Err(_) => return HelperProbeOutcome::Unavailable,
+    };
+    stream.set_read_timeout(Some(STATUS_PROBE_TIMEOUT)).ok();
+    stream.set_write_timeout(Some(STATUS_PROBE_TIMEOUT)).ok();
+
     let request = HelperRequest {
         v: crate::helper_protocol::PROTOCOL_VERSION,
         token: token.to_string(),
         command: HelperCommand::Status,
     };
-    match roundtrip_with_timeout(socket, &request, STATUS_PROBE_TIMEOUT) {
-        Ok(response) => response.ok,
-        Err(_) => false,
+    let Ok(mut line) = encode_request(&request) else {
+        return HelperProbeOutcome::Unavailable;
+    };
+    line.push(b'\n');
+    if let Err(err) = stream.write_all(&line) {
+        return if helper_io_timed_out(&err) {
+            HelperProbeOutcome::BusyTimeout
+        } else {
+            HelperProbeOutcome::Unavailable
+        };
     }
+    stream.flush().ok();
+
+    let mut reader = BufReader::new(stream).take((MAX_FRAME_BYTES + 3) as u64);
+    let mut response = Vec::new();
+    match reader.read_until(b'\n', &mut response) {
+        Ok(0) => HelperProbeOutcome::Unavailable,
+        Ok(_) => match decode_response(&response) {
+            Ok(resp) if resp.ok => HelperProbeOutcome::Authorized,
+            _ => HelperProbeOutcome::Unavailable,
+        },
+        Err(err) if helper_io_timed_out(&err) => HelperProbeOutcome::BusyTimeout,
+        Err(_) => HelperProbeOutcome::Unavailable,
+    }
+}
+
+/// UI-status probe: the same read-only `Status` roundtrip with a short
+/// timeout so a dead-but-present daemon fails fast (status is polled every
+/// ~2 s). Returns false when the helper is absent, unauthorized, or stuck.
+pub fn helper_reachable_bounded(socket: &Path, token: &str) -> bool {
+    probe_helper_bounded(socket, token) == HelperProbeOutcome::Authorized
 }
 
 #[cfg(test)]

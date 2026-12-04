@@ -712,6 +712,9 @@ impl SudoCoreCoordinator {
 impl CoreCoordinator for SudoCoreCoordinator {
     fn start_with_config(&mut self, config_path: &Path) -> Result<u32, TunError> {
         self.check_permission()?;
+        if self.pid.is_some() || self.child.is_some() {
+            self.stop()?;
+        }
         let protected = elevated_config_dest(config_path);
         write_sanitized_elevated_config(config_path, &protected, &self.log_path)?;
         let child =
@@ -918,8 +921,9 @@ impl SudoCoreCoordinator {
             .as_mut()
             .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
         if launcher_alive {
+            let signal_arg = format!("-{signal}");
             let _ = Command::new("sudo")
-                .args(["-n", "kill", &signal.to_string(), &launcher_pid.to_string()])
+                .args(["-n", "kill", &signal_arg, &launcher_pid.to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

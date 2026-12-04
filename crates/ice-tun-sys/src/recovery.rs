@@ -58,7 +58,14 @@ impl<'a> RecoveryDriver<'a> {
             return Ok(RecoveryOutcome::NothingToDo);
         }
 
-        match self.backend.recover(&journal) {
+        // Always stop any elevated core on a non-clean owned journal before
+        // checking/verifying cleanup, so an orphan started prior to
+        // `INTERFACE_CREATED` is never left alive behind a `clean` journal.
+        let outcome = self
+            .backend
+            .stop_elevated_core()
+            .and_then(|()| self.backend.recover(&journal));
+        match outcome {
             Ok(RecoveryOutcome::Cleaned) => {
                 // The backend may have advanced granular steps; re-read the
                 // journal so the persisted `clean` record is authoritative.

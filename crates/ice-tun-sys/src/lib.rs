@@ -82,21 +82,7 @@ pub fn create_backend(
 ) -> Box<dyn TunBackend + Send> {
     #[cfg(target_os = "macos")]
     {
-        let coordinator: Box<dyn CoreCoordinator + Send> = if dev_sudo_runner_enabled() {
-            match binary {
-                Some(binary) => Box::new(SudoCoreCoordinator::new(binary, log_path)),
-                None => {
-                    tracing::warn!(
-                        "ICE_BOX_TUN_DEV_SUDO is set but no sing-box binary was resolved; TUN transitions stay fail-closed"
-                    );
-                    Box::new(DeferredCoreCoordinator)
-                }
-            }
-        } else if let Some(helper) = helper_coordinator(&config_path) {
-            helper
-        } else {
-            Box::new(DeferredCoreCoordinator)
-        };
+        let coordinator = unix_coordinator(&config_path, binary, log_path);
         Box::new(MacosTunBackend::new(
             owner_token,
             Box::new(ProcessMacOsHost),
@@ -150,21 +136,7 @@ pub fn create_backend(
     }
     #[cfg(target_os = "linux")]
     {
-        let coordinator: Box<dyn CoreCoordinator + Send> = if dev_sudo_runner_enabled() {
-            match binary {
-                Some(binary) => Box::new(SudoCoreCoordinator::new(binary, log_path)),
-                None => {
-                    tracing::warn!(
-                        "ICE_BOX_TUN_DEV_SUDO is set but no sing-box binary was resolved; TUN transitions stay fail-closed"
-                    );
-                    Box::new(DeferredCoreCoordinator)
-                }
-            }
-        } else if let Some(helper) = helper_coordinator(&config_path) {
-            helper
-        } else {
-            Box::new(DeferredCoreCoordinator)
-        };
+        let coordinator = unix_coordinator(&config_path, binary, log_path);
         Box::new(LinuxTunBackend::new(
             owner_token,
             Box::new(ProcessLinuxHost),
@@ -201,31 +173,66 @@ pub fn elevated_core_log_path() -> Option<PathBuf> {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn unix_coordinator(
+    config_path: &std::path::Path,
+    binary: Option<PathBuf>,
+    log_path: PathBuf,
+) -> Box<dyn CoreCoordinator + Send> {
+    if dev_sudo_runner_enabled() {
+        match binary {
+            Some(binary) => Box::new(SudoCoreCoordinator::new(binary, log_path)),
+            None => {
+                tracing::warn!(
+                    "ICE_BOX_TUN_DEV_SUDO is set but no sing-box binary was resolved; TUN transitions stay fail-closed"
+                );
+                Box::new(DeferredCoreCoordinator)
+            }
+        }
+    } else if let Some(helper) = helper_coordinator(config_path) {
+        helper
+    } else {
+        Box::new(DeferredCoreCoordinator)
+    }
+}
+
 /// Try to build the privileged-helper coordinator for `config_path`'s data
 /// dir. Returns `None` (fail-closed, no OS mutation) when the helper is not
-/// installed, not authorized, or unreachable. The probe is read-only: one
-/// `Status` frame over a bounded-timeout connection.
+/// installed, not authorized, or unreachable. If the socket connects and only
+/// the short `Status` probe times out, still wire [`HelperCoreCoordinator`] so
+/// subsequent `Stop`/`Start` calls can wait out the full IPC bound.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn helper_coordinator(config_path: &std::path::Path) -> Option<Box<dyn CoreCoordinator + Send>> {
     let data_dir = config_path.parent()?;
     let socket = crate::helper::helper_socket_path();
     let token = crate::helper::helper_token(data_dir).ok()?;
-    // Bounded probe: a dead-but-present daemon (e.g. mid-Stop) must never
-    // stall app startup, backend refresh, or the Home start path for the full
-    // IPC timeout.
-    if crate::helper::helper_reachable_bounded(&socket, &token) {
-        tracing::info!(socket = %socket.display(), "privileged helper authorized; using it for elevated core runs");
-        Some(Box::new(crate::helper::HelperCoreCoordinator::new(
-            socket,
-            token,
-            data_dir.to_path_buf(),
-        )))
-    } else {
-        tracing::warn!(
-            socket = %socket.display(),
-            "privileged helper not reachable; TUN transitions fail closed with tun.permission_required"
-        );
-        None
+    match crate::helper::probe_helper_bounded(&socket, &token) {
+        crate::helper::HelperProbeOutcome::Authorized => {
+            tracing::info!(socket = %socket.display(), "privileged helper authorized; using it for elevated core runs");
+            Some(Box::new(crate::helper::HelperCoreCoordinator::new(
+                socket,
+                token,
+                data_dir.to_path_buf(),
+            )))
+        }
+        crate::helper::HelperProbeOutcome::BusyTimeout => {
+            tracing::warn!(
+                socket = %socket.display(),
+                "privileged helper Status probe timed out while daemon was busy; wiring helper coordinator with full IPC timeouts"
+            );
+            Some(Box::new(crate::helper::HelperCoreCoordinator::new(
+                socket,
+                token,
+                data_dir.to_path_buf(),
+            )))
+        }
+        crate::helper::HelperProbeOutcome::Unavailable => {
+            tracing::warn!(
+                socket = %socket.display(),
+                "privileged helper not reachable; TUN transitions fail closed with tun.permission_required"
+            );
+            None
+        }
     }
 }
 

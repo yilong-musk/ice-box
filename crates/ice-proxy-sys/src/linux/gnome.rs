@@ -145,7 +145,14 @@ pub fn backup(runner: &dyn LinuxCmdRunner) -> Result<ProxyBackup, ProxySysError>
 
 pub fn apply(runner: &dyn LinuxCmdRunner, endpoints: &ProxyEndpoints) -> Result<(), ProxySysError> {
     let pre_backup = backup(runner)?;
+    apply_with_backup(runner, endpoints, &pre_backup)
+}
 
+pub fn apply_with_backup(
+    runner: &dyn LinuxCmdRunner,
+    endpoints: &ProxyEndpoints,
+    pre_backup: &ProxyBackup,
+) -> Result<(), ProxySysError> {
     let write = || -> Result<(), String> {
         let http_host_val = bracket_ipv6_host(&endpoints.http_host);
         let http_host = format_gvariant_string(&http_host_val);
@@ -202,7 +209,7 @@ pub fn apply(runner: &dyn LinuxCmdRunner, endpoints: &ProxyEndpoints) -> Result<
     };
 
     if let Err(err) = write() {
-        if let Err(restore_err) = restore(runner, &pre_backup) {
+        if let Err(restore_err) = restore(runner, pre_backup) {
             tracing::error!(error = %restore_err, "rollback partial GNOME proxy apply");
         }
         return Err(ProxySysError::ApplyFailed(err));
