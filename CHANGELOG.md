@@ -15,11 +15,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Bundle sing-box 1.14.7. Android libbox builds use `.go-version`
   (1.26.11, the toolchain that release was built with). 1.14.7's `go.mod`
   requires Go 1.26.
+- Quitting while TUN is active keeps the app open with a warning when TUN
+  cleanup cannot be confirmed, instead of exiting with routes or DNS possibly
+  still in place. Retry recovery from Home, then quit again.
+- Uninstalling the privileged helper is refused while a TUN session is still
+  recorded as outstanding; run recovery first. Installing or updating the
+  helper stays allowed so a broken helper can be repaired.
+- The default TUN IPv4 address is `172.19.0.1/30`, and TUN routes also exclude
+  CGNAT (`100.64.0.0/10`), limited broadcast, IPv6 loopback, and IPv6
+  multicast.
+
+### Fixed
+
+- Switching from system proxy to TUN checks TUN availability, recovery state,
+  helper version, and DNS-over-TLS reachability before turning the system proxy
+  off, so a refused switch no longer leaves traffic uncaptured.
+- Switching from TUN back to system proxy restarts the core directly on the
+  new ports, so a combined port change no longer points the OS proxy at a port
+  nothing listens on.
+- A TUN start that fails after the elevated core came up now tears it down and
+  restores DNS and routes before reporting the error; an unconfirmed teardown
+  blocks TUN until recovery instead of being reported as a retryable error.
+- Stopping TUN can no longer stay stuck in "Stopping", and a full disk no
+  longer prevents the elevated core from being stopped.
+- A TUN journal left by another installation blocks TUN with a recovery
+  warning instead of being silently discarded.
+- After sing-box exits unexpectedly or the service stops, the app no longer
+  keeps reporting the system proxy as active once it was restored, and earlier
+  warnings (such as a settings reset) are no longer cleared.
+- Changing settings while TUN is active saves them only after TUN comes back
+  up with them, so a failed re-apply no longer leaves the new values on disk.
+- Status keeps updating during a TUN switch, the TUN switch and helper buttons
+  are disabled until it finishes, and only one authorization prompt can be open
+  at a time.
+- A helper installed or repaired while the app is open is picked up right away,
+  including while the system proxy is active or recovery is pending.
+- macOS picks the network service for the active interface more reliably
+  (including PPP and duplicate hardware ports), keeps DNS changes the user made
+  while TUN was on, and always restores DNS even when a service was removed.
+- Linux no longer leaves the TUN using the system stub resolver, chooses the
+  default interface from the kernel route lookup, and only rewrites a
+  `resolv.conf` that the app manages.
+- Windows parses localized `route print` output using the console code page,
+  breaks ties between equal-prefix default routes by metric, and stops the TUN
+  core gracefully before forcing it.
+- The Windows system proxy backup frees WinInet strings with the allocator
+  that returned them, and a macOS proxy restore falls back to the saved backup
+  when the service list cannot be read.
 
 ### Security
 
 - Release assets carry Sigstore build-provenance attestations
   (`gh attestation verify <file> --repo yilong-musk/ice-box`).
+- The privileged helper checks the caller before reading a request, writes
+  files relative to verified directories without following symlinks, and
+  keeps its macOS token file `0600`. The Linux systemd unit is sandboxed
+  further.
+- The runtime config guard rejects case-variant keys, unknown top-level keys,
+  and out-of-range ports, and the Clash API must listen on loopback.
+- Windows TUN setup runs system tools from `System32` by absolute path,
+  refuses reparse points in protected directories, keeps the TUN config and
+  cache in an ACL-restricted directory, and uses a per-user stop event.
 
 ### Internal
 
