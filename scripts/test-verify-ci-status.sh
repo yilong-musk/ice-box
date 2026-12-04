@@ -22,15 +22,26 @@ fi
 case "$*" in
 *"/rules/branches/main "*)
   case "${FAKE_REQUIRED:-default}" in
-  default) printf '%s\n' "gate + build (Windows nsis)" "gate (linux)" ;;
+  default) printf '%s\n' "ci" "gate (linux)" ;;
   none) ;;
   esac
   exit 0
   ;;
 *" repos/fixture/repo/branches/main "*)
   case "${FAKE_REQUIRED:-default}" in
-  default) printf '%s\n' "gate (linux)" "gate + build (macOS dmg)" ;;
+  default) printf '%s\n' "gate (linux)" "extra" ;;
   none) ;;
+  esac
+  exit 0
+  ;;
+*"/actions/runs?head_sha=0123456789abcdef0123456789abcdef01234567&branch=main&event=push&per_page=100"*)
+  case "${FAKE_CI:-}" in
+  pr-only) ;;
+  error)
+    echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+    exit 1
+    ;;
+  *) printf '%s\n' 200 201 ;;
   esac
   exit 0
   ;;
@@ -40,35 +51,48 @@ case "$*" in
   exit 2
   ;;
 esac
-row() { printf '%s\t%s\t%s\t%s\n' "$@"; }
+row() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$@"; }
 green() {
-  row 10 "gate (linux)" completed success
-  row 11 "gate + build (macOS dmg)" completed success
-  row 12 "gate + build (Windows nsis)" completed success
-  row 13 "test (macOS)" completed success
+  row 10 "gate (linux)" completed success 15368 200
+  row 11 "extra" completed success 99999 0
+  row 12 "ci" completed success 15368 200
+  row 13 "test (macOS)" completed success 15368 200
 }
 case "${FAKE_CI:-}" in
 green) green ;;
 rerun-green)
-  row 5 "gate (linux)" completed failure
+  row 5 "gate (linux)" completed failure 15368 200
   green
   ;;
 rerun-red)
   green
-  row 20 "gate (linux)" completed failure
+  row 20 "gate (linux)" completed failure 15368 200
+  ;;
+pr-only)
+  # Check runs from a pull_request suite (100) must not satisfy a push to main.
+  row 10 "gate (linux)" completed success 15368 100
+  row 11 "extra" completed success 99999 0
+  row 12 "ci" completed success 15368 100
+  ;;
+pr-green-push-red)
+  # Even a higher-id PR check run must not mask a failed push run on main.
+  row 10 "gate (linux)" completed success 15368 200
+  row 11 "extra" completed success 99999 0
+  row 12 "ci" completed failure 15368 200
+  row 99 "ci" completed success 15368 100
   ;;
 pending)
-  row 10 "gate (linux)" in_progress ""
-  row 11 "gate + build (macOS dmg)" completed success
-  row 12 "gate + build (Windows nsis)" completed success
+  row 10 "gate (linux)" in_progress "" 15368 200
+  row 11 "extra" completed success 99999 0
+  row 12 "ci" completed success 15368 200
   ;;
 cancelled)
-  row 10 "gate (linux)" completed cancelled
-  row 11 "gate + build (macOS dmg)" completed success
-  row 12 "gate + build (Windows nsis)" completed success
+  row 10 "gate (linux)" completed cancelled 15368 200
+  row 11 "extra" completed success 99999 0
+  row 12 "ci" completed success 15368 200
   ;;
 missing)
-  row 10 "gate (linux)" completed success
+  row 10 "gate (linux)" completed success 15368 200
   ;;
 error)
   echo "gh: Resource not accessible by integration (HTTP 403)" >&2
@@ -110,12 +134,14 @@ expect_ok rerun-green
 
 echo "== failures =="
 expect_fail rerun-red "concluded 'failure'"
+expect_fail pr-only "'ci' has not run on $SHA (push to main)"
+expect_fail pr-green-push-red "concluded 'failure'"
 expect_fail pending "still in_progress"
 expect_fail cancelled "concluded 'cancelled'"
 expect_fail missing "has not run"
 expect_fail error "HTTP 403"
 # A required check that only the ruleset lists must still be verified.
-expect_fail missing "'gate + build (Windows nsis)' has not run"
+expect_fail missing "'ci' has not run"
 # "test (macOS)" is not required, so its absence or failure does not matter.
 out="$(FAKE_REQUIRED=none run green 2>&1)" && fail "no-required: expected failure"
 grep -Fq "no status checks are required" <<<"$out" ||

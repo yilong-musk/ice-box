@@ -5,14 +5,18 @@
 # the gate result it relies on is the CI run on main for the same SHA.
 #
 # Usage: scripts/verify-ci-status.sh <commit-sha>
-# Needs GH_TOKEN with `checks: read` and `contents: read`, and
-# GITHUB_REPOSITORY (owner/repo).
+# Needs GH_TOKEN with `checks: read`, `actions: read`, and `contents: read`,
+# and GITHUB_REPOSITORY (owner/repo).
 #
 # The required check names are read from GitHub, not listed here: the status
 # checks required on `main` by its branch protection and by any branch ruleset.
 # A rename in ci.yml therefore only has to be mirrored in those settings, and
 # a check added there is verified here too. No required check at all is an
 # error, so a missing setting cannot let an unchecked commit through.
+#
+# GitHub Actions check runs (app id 15368) must belong to a `push` workflow run
+# on `main`, so a pull_request run on the same SHA (which may have skipped jobs
+# for docs-only or website-only changes) can never satisfy a release.
 set -euo pipefail
 
 SHA="${1:-}"
@@ -23,6 +27,7 @@ fi
 REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 
 BRANCH=main
+GITHUB_ACTIONS_APP_ID=15368
 
 # Classic branch protection exposes its required contexts on the branch
 # itself, which only needs read access (the /protection endpoint needs admin).
@@ -45,20 +50,36 @@ while IFS= read -r name; do
   REQUIRED+=("$name")
 done <<<"$required"
 
-# One line per check run: id, name, status, conclusion.
+# Check suites produced by `push` workflow runs on main for this commit.
+push_suites="$(gh api --paginate \
+  "repos/$REPO/actions/runs?head_sha=$SHA&branch=$BRANCH&event=push&per_page=100" \
+  --jq '.workflow_runs[].check_suite_id' | sed '/^$/d' | sort -u | paste -sd, -)"
+
+# One line per check run: id, name, status, conclusion, app_id, check_suite_id.
 runs="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-  --jq '.check_runs[] | [.id, .name, .status, (.conclusion // "")] | @tsv')"
+  --jq '.check_runs[] | [.id, .name, .status, (.conclusion // ""), (.app.id // 0), (.check_suite.id // 0)] | @tsv')"
 
 failed=0
 for name in "${REQUIRED[@]}"; do
   # A re-run creates a new check run with a higher id; the newest one counts.
-  latest="$(printf '%s\n' "$runs" | awk -F'\t' -v n="$name" '$2 == n' | sort -t$'\t' -k1,1n | tail -n 1)"
+  # Ignore GitHub Actions check runs from non-push runs (e.g. pull_request).
+  latest="$(
+    awk -F'\t' -v n="$name" -v gha="$GITHUB_ACTIONS_APP_ID" -v suites="$push_suites" '
+      BEGIN {
+        count = split(suites, arr, ",")
+        for (i = 1; i <= count; i++) {
+          if (arr[i] != "") ok[arr[i]] = 1
+        }
+      }
+      $2 == n && ($5 != gha || ($6 in ok)) { print }
+    ' <<<"$runs" | sort -t$'\t' -k1,1n | tail -n 1
+  )"
   if [[ -z "$latest" ]]; then
-    echo "verify-ci-status: '$name' has not run on $SHA" >&2
+    echo "verify-ci-status: '$name' has not run on $SHA (push to $BRANCH)" >&2
     failed=1
     continue
   fi
-  IFS=$'\t' read -r _ _ status conclusion <<<"$latest"
+  IFS=$'\t' read -r _ _ status conclusion _ _ <<<"$latest"
   if [[ "$status" != completed ]]; then
     echo "verify-ci-status: '$name' is still $status on $SHA; wait for CI to finish" >&2
     failed=1

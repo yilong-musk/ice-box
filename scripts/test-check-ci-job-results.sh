@@ -73,9 +73,10 @@ expect_fail "website deps audit failed" "audit result is failure" run true false
 expect_fail "website unknown deps audit skipped" "audit was skipped" run true false "" success success skipped "${skip6[@]}"
 
 echo "== docs-only =="
-expect_ok "docs" run false true false success success success success success skipped skipped skipped skipped
-expect_fail "docs audit skipped" "audit was skipped" run false true false success success skipped success success skipped skipped skipped skipped
-expect_fail "docs linux skipped" "Linux builds was skipped" run false true false success success success skipped success skipped skipped skipped skipped
+expect_ok "docs" run false true false success success skipped "${skip6[@]}"
+expect_fail "docs gate failed" "gate (linux) result is failure" run false true false success failure skipped "${skip6[@]}"
+expect_fail "docs audit failed" "audit result is failure" run false true false success success failure "${skip6[@]}"
+expect_fail "docs linux failed" "Linux builds result is failure" run false true false success success skipped failure skipped skipped skipped skipped skipped
 expect_ok "website and docs" run true true false success success skipped "${skip6[@]}"
 
 echo "test-check-ci-job-results: OK"

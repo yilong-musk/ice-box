@@ -15,9 +15,8 @@ outputs:
     value: ${{ steps.flags.outputs.website_deps }}
   npm_apps:
     description: >
-      npm audit matrix as a non-empty JSON array. Website-only is the website
-      app; every other event is desktop and website. Still non-empty when the
-      npm audit job is skipped, so the workflow matrix parses.
+      JSON array of apps under apps/ to npm audit. Website-only is the website
+      app; every other event is desktop and website.
     value: ${{ steps.flags.outputs.npm_apps }}
 
 runs:

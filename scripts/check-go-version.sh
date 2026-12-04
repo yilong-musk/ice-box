@@ -45,7 +45,7 @@ for path in files:
         if not USES.match(line):
             continue
         steps += 1
-        step_indent = indent(line)
+        step_indent = indent(line) if line.lstrip().startswith("-") else indent(line) - 2
         version_file = None
         literal = None
         for offset in range(number + 1, len(lines)):

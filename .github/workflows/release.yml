@@ -60,7 +60,8 @@ jobs:
       contents: read
       # scripts/verify-ci-status.sh reads the CI check runs of the commit.
       checks: read
-      # scripts/verify-release-environment.sh reads the environment's rules.
+      # scripts/verify-release-environment.sh reads the environment's rules;
+      # scripts/verify-ci-status.sh verifies push runs on main.
       actions: read
     outputs:
       prerelease: ${{ steps.check.outputs.prerelease }}

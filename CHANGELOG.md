@@ -67,25 +67,33 @@ CI and supply chain:
   `scripts/check-runner-pins.sh` enforces it, including jobs that compile
   through a local composite action such as the Linux gate.
 - `ci` is the only required check on `main`. It aggregates every CI job,
-  including a single `audit` job that runs cargo deny, the three crate
-  dependency boundaries, and npm audit in sequence, and it cannot be skipped,
-  so a failed `changes` job or a cancelled run never counts as passed. A pull
-  request reports 11 checks instead of 22. The `Audit` workflow keeps only
-  its weekly and manual runs, through the same composite action.
-- Documentation-only pull requests skip the macOS and Windows test/build jobs;
-  the Linux, Android, gate, and audit jobs keep running.
+  including a single `audit` job that installs the pinned, checksum-verified
+  `cargo-deny` binary (`scripts/install-cargo-deny.sh`), runs cargo deny and
+  the three crate dependency boundaries, and runs npm audit on Node 24's
+  bundled npm 11 in sequence. `ci` runs with `if: always() && !cancelled()`,
+  so a failed `changes` job still fails it while a cancelled run concludes as
+  `cancelled` rather than turning a superseded PR run red. A pull request
+  reports 11 checks instead of 22. The `Audit` workflow keeps only its weekly
+  and manual runs, through the same composite action.
+- Documentation-only pull requests run the Linux gate's frontend half (doc
+  version checks, workflow lint, shellcheck, and fixtures) and skip packaging
+  and `audit`.
 - Website-only pull requests run the Linux gate's frontend half. Packaging and
   the Rust audits stay queued off, and `audit` runs only npm audit for the
   website, only when its manifest or lockfile changed. `ci` accepts exactly
   those skips. A push to `main` still runs the full set.
 - `CI` no longer cancels superseded runs on `main`, so every main commit
-  keeps the required check result the release preflight reads.
+  keeps the required check result the release preflight reads, and
+  `scripts/verify-ci-status.sh` requires GitHub Actions checks to belong to a
+  `push` run on `main`.
 - Every GitHub Action is pinned to a commit SHA (Dependabot keeps them
   current with a 7-day cooldown, except the branch-pinned
   `dtolnay/rust-toolchain`, which is bumped by hand), no checkout persists
-  the token, and workflow permissions are least-privilege per job.
-- Desktop frontend installs run `npm ci --ignore-scripts`, so no dependency
-  lifecycle script runs in a job that later receives the signing secrets.
+  the token, workflow permissions are least-privilege per job, and every
+  workflow job sets `timeout-minutes`.
+- Desktop frontend and website installs run `npm ci --ignore-scripts`, so no
+  dependency lifecycle script runs in CI, website deploys, or release jobs
+  that later receive the signing secrets.
 - The gate lints `.github/` with actionlint (including ShellCheck on inline
   scripts) and zizmor.
 

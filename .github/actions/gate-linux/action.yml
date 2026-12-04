@@ -77,7 +77,7 @@ runs:
     - name: Install website deps
       shell: bash
       working-directory: apps/website
-      run: npm ci
+      run: npm ci --ignore-scripts
 
     - name: Resolve Playwright version
       id: playwright
