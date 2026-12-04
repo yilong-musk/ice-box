@@ -92,6 +92,7 @@ export const uk: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 або новіша",
   "download.android.note":
     "Поки немає в жодному магазині застосунків. Коли Android запитає, дозвольте встановлення з цього джерела.",
+  "cli.title": "Повністю доручіть керування агенту",
   "download.cli.subtitle":
     "CLI і демон без графічного інтерфейсу для macOS, Windows і Linux — для агентів, серверів і скриптів.",
   "download.cli.shellAria": "Вибрати команду встановлення CLI",

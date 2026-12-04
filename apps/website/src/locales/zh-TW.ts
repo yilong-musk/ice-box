@@ -90,6 +90,7 @@ export const zhTw: Record<MarketingKey, string> = {
   "download.android.requires": "Android 14 或更高",
   "download.android.note":
     "尚未上架應用程式商店，安裝時請依系統提示允許來自此來源的應用程式。",
+  "cli.title": "完全交由Agent操作",
   "download.cli.subtitle":
     "面向 macOS、Windows 與 Linux 的無頭 CLI 與背景服務，適用於 Agent、伺服器與自動化腳本。",
   "download.cli.shellAria": "選擇 CLI 安裝指令",

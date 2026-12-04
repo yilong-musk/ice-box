@@ -21,7 +21,7 @@ const CLI_ARCHIVE_LABELS = {
   "linux-aarch64": "Linux (arm64)",
 };
 
-/** Markup for the headless CLI card under the desktop download panel. */
+/** Markup for the headless CLI install card. */
 export function renderCliDownloadCard({
   icon,
   t,
@@ -34,13 +34,7 @@ export function renderCliDownloadCard({
   return `<div class="download-cli-card reveal" data-cli-card>
         <div class="download-cli-head">
           <span class="download-emblem download-cli-emblem">${icon("terminal", "platform-mark")}</span>
-          <div class="download-pane-identity">
-            <div class="download-pane-title-row">
-              <h3 class="download-cli-title">ice-box CLI</h3>
-              <span class="download-version">${displayVersion}</span>
-            </div>
-            <p class="download-cli-subtitle" ${t("download.cli.subtitle")}></p>
-          </div>
+          <span class="download-version">${displayVersion}</span>
           <div class="download-arch-group" role="group" data-cli-shell-group>
             ${CLI_SHELL_OPTIONS.map(
               ([shell, label]) =>

@@ -183,6 +183,7 @@ root.innerHTML = `
         <a href="#features" ${t("nav.features")}></a>
         <a href="#agent" ${t("nav.agent")}></a>
         <a href="#download" ${t("nav.download")}></a>
+        <a href="#cli">CLI</a>
       </nav>
       <div class="nav-actions">
         <a class="icon-button" href="${REPO_URL}" target="_blank" rel="noreferrer" aria-label="GitHub">${icon("github")}</a>
@@ -387,6 +388,15 @@ root.innerHTML = `
           ).join("")}
         </div>
       </div>
+      <p class="download-more reveal"><a class="text-link" href="${REPO_URL}/releases" target="_blank" rel="noreferrer"><span ${t("download.allReleases")}></span>${icon("arrowRight", "icon icon-xs")}</a></p>
+    </section>
+
+    <section class="section page-wrap cli" id="cli" aria-labelledby="cli-title">
+      <div class="section-head section-head-center reveal">
+        <p class="kicker">CLI</p>
+        <h2 id="cli-title" ${t("cli.title")}></h2>
+        <p class="section-body" ${t("download.cli.subtitle")}></p>
+      </div>
       ${renderCliDownloadCard({
         icon,
         t,
@@ -395,7 +405,6 @@ root.innerHTML = `
         repoUrl: REPO_URL,
         platform: currentPlatform,
       })}
-      <p class="download-more reveal"><a class="text-link" href="${REPO_URL}/releases" target="_blank" rel="noreferrer"><span ${t("download.allReleases")}></span>${icon("arrowRight", "icon icon-xs")}</a></p>
     </section>
   </main>
   <footer class="site-footer">
