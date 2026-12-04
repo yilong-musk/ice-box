@@ -35,8 +35,9 @@ Release pipeline:
   GitHub release before running the full local gate.
 - A failed or cancelled `Release` workflow opens or updates a GitHub issue
   with the run, tag/draft state, job results, and recovery steps. A later
-  successful run of the same kind closes it, and `preflight` / `rehearse`
-  failures share one rolling issue per mode instead of one issue per run.
+  successful run of the same kind closes it. `preflight` failures share one
+  issue per tag and `rehearse` failures one rolling issue, instead of one
+  issue per run.
 - The `Release` workflow takes an optional `sha` input to tag an earlier
   commit on `main`, and its preflight lists the commits that landed after the
   version bump in the job summary, so a delayed release no longer ships them
@@ -63,7 +64,8 @@ CI and supply chain:
   workflow, so the two pipelines cannot drift apart.
 - Jobs that compile run on pinned images (`macos-26`, `windows-2025`,
   `ubuntu-26.04`, `ubuntu-22.04` for the glibc floor) instead of `*-latest`;
-  `scripts/check-runner-pins.sh` enforces it.
+  `scripts/check-runner-pins.sh` enforces it, including jobs that compile
+  through a local composite action such as the Linux gate.
 - Documentation-only pull requests skip the macOS and Windows test/build jobs;
   their required aggregate checks still pass, while the required Linux,
   Android, gate, and audit checks keep running.
@@ -75,8 +77,9 @@ CI and supply chain:
 - `CI` and `Audit` no longer cancel superseded runs on `main`, so every main
   commit keeps the required check results the release preflight reads.
 - Every GitHub Action is pinned to a commit SHA (Dependabot keeps them
-  current with a 7-day cooldown), no checkout persists the token, and
-  workflow permissions are least-privilege per job.
+  current with a 7-day cooldown, except the branch-pinned
+  `dtolnay/rust-toolchain`, which is bumped by hand), no checkout persists
+  the token, and workflow permissions are least-privilege per job.
 - Desktop frontend installs run `npm ci --ignore-scripts`, so no dependency
   lifecycle script runs in a job that later receives the signing secrets.
 - The gate lints `.github/` with actionlint (including ShellCheck on inline

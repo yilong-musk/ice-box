@@ -5,7 +5,8 @@
 # GitHub rolls it forward, which silently changes what CI tests and what the
 # release ships. Jobs that only call APIs or scripts may keep `*-latest`.
 #
-# A job compiles when one of its steps uses dtolnay/rust-toolchain. Its
+# A job compiles when one of its steps uses dtolnay/rust-toolchain, directly
+# or through a local composite action under .github/actions/. Its
 # `runs-on` value, or every `runner:` value of its matrix when `runs-on` reads
 # `matrix.runner`, must not end in `-latest`. Bump the pins deliberately, the
 # release and CI jobs of a platform together.
@@ -25,9 +26,33 @@ JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
 RUNS_ON = re.compile(r"^    runs-on:\s*[\"']?([^\"'#]+?)[\"']?\s*(?:#.*)?$")
 RUNNER = re.compile(r"^\s+(?:-\s+)?runner:\s*[\"']?([^\s\"'#]+)")
 COMPILES = re.compile(r"^\s+(?:-\s+)?uses:\s*[\"']?dtolnay/rust-toolchain@")
+LOCAL_ACTION = re.compile(r"^\s+(?:-\s+)?uses:\s*[\"']?\./(\.github/actions/[^\s\"'#@]+)")
 
 errors = []
 jobs_checked = 0
+action_cache: dict[str, bool] = {}
+
+
+def action_compiles(rel: str, stack: tuple[str, ...] = ()) -> bool:
+    rel = rel.rstrip("/")
+    if rel in action_cache:
+        return action_cache[rel]
+    if rel in stack:
+        return False
+    candidates = [root / rel / "action.yml", root / rel / "action.yaml"]
+    path = next((p for p in candidates if p.is_file()), None)
+    if path is None:
+        errors.append(f"local action ./{rel} has no action.yml")
+        action_cache[rel] = False
+        return False
+    compiles = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if COMPILES.match(line):
+            compiles = True
+        elif (match := LOCAL_ACTION.match(line)) is not None:
+            compiles = action_compiles(match.group(1), stack + (rel,)) or compiles
+    action_cache[rel] = compiles
+    return compiles
 
 
 def check(path: Path, job: dict) -> None:
@@ -80,6 +105,8 @@ for path in sorted((root / ".github" / "workflows").glob("*.y*ml")):
         elif (match := RUNNER.match(line)) is not None:
             job["runners"].append(match.group(1))
         elif COMPILES.match(line):
+            job["compiles"] = True
+        elif (match := LOCAL_ACTION.match(line)) is not None and action_compiles(match.group(1)):
             job["compiles"] = True
     check(path, job)
 

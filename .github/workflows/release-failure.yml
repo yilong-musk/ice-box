@@ -5,9 +5,9 @@ name: Release failure notice
 # queued inside the same run. workflow_run fires after the run completes,
 # including cancellation, so the notice cannot be lost with the release run.
 #
-# One open issue per release tag, plus one rolling issue per dry-run mode
-# (preflight, rehearse), so repeated dry-run failures do not open new issues.
-# A later successful run of the same kind closes its issue.
+# One open issue per release tag, one per preflight tag, and one rolling issue
+# for rehearsals, so repeated failures of the same kind do not open new
+# issues. A later successful run of the same kind closes its issue.
 on:
   workflow_run:
     workflows: ["Release"]
@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
+      # The close path runs without a checkout, so gh cannot infer the repo.
+      GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       RUN_URL: ${{ github.event.workflow_run.html_url }}
       RUN_EVENT: ${{ github.event.workflow_run.event }}
@@ -47,7 +49,7 @@ jobs:
             tag=""
             title="Release rehearse failure"
             ;;
-          *) title="Release $mode failure" ;;
+          *) title="Release $mode failure${tag:+: $tag}" ;;
           esac
           case "$RUN_CONCLUSION" in
           success) action=close ;;

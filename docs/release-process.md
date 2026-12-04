@@ -328,7 +328,7 @@ checks out the commit the preflight validated:
 | `build-windows` | windows-2025 | in parallel with macOS; NSIS (`npm run build:win -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.windows.conf.json`); asserts the `ice-box_<ver>_x64-setup.exe` name and payload, then installs it with `/S /UPDATE` over a fake pre-0.4.2 layout (`scripts/verify-nsis-in-place-update.sh`) so an update that would install beside the previous version fails the build; uploads EXE + `.exe.sig` |
 | `build-linux` | ubuntu-22.04 (x64), ubuntu-22.04-arm (arm64) | in parallel; `.deb` + `.AppImage` (`APPIMAGE_EXTRACT_AND_RUN=1 npm run build:linux -- --config src-tauri/tauri.updater.conf.json`, stacked on `tauri.linux.conf.json`, with `~/.cache/tauri` cached and transient downloads retried); verifies both `.deb` and extracted `.AppImage` payload paths (`usr/bin/ice-box`, `usr/lib/ice-box/sing-box`, `usr/lib/ice-box/ice-helper`, plus `AppRun`), glibc ceiling (`<= 2.35`), and canonical artifact names via `scripts/verify-linux-bundles.sh`; uploads `.deb` + `.AppImage` + `.AppImage.sig` |
 | `build-android` | ubuntu-26.04 | in parallel; signed `arm64-v8a` APK (`scripts/build-android-apk.sh release arm64`) → `scripts/verify-android-apk.sh --release --version <ver>` → upload `ice-box_<ver>_android_arm64.apk` |
-| `publish` | ubuntu-latest | `needs` all four build jobs; detects the release state before downloading artifacts (a published rerun is verification-only); builds the short release body; cryptographically verifies the updater signatures with minisign against the committed pubkey and release version (`--strict --version`); writes `SHA256SUMS`; records Sigstore build provenance for every asset (`actions/attest-build-provenance`, skipped for rehearsals); creates a **draft** release, uploads, compares the draft asset list, then publishes (pre-release when the tag has a suffix; `scripts/release-make-latest.sh` sets `make_latest` only when this final release is the highest published final semver) and runs `scripts/verify-release-assets.sh` |
+| `publish` | ubuntu-latest | `needs` all four build jobs; detects the release state before downloading artifacts (a published rerun is verification-only); builds the short release body; cryptographically verifies the updater signatures with minisign against the committed pubkey and release version (`--strict --version`); writes `SHA256SUMS`; records Sigstore build provenance for every asset (`actions/attest-build-provenance`, skipped for rehearsals; a rerun of the job skips digests an earlier attempt of the same run already attested); creates a **draft** release, uploads, compares the draft asset list, then publishes (pre-release when the tag has a suffix; `scripts/release-make-latest.sh` sets `make_latest` only when this final release is the highest published final semver) and runs `scripts/verify-release-assets.sh` |
 
 The `publish` job uses the `release` environment. Configure required reviewers
 on that environment to make publication wait for a human; see
@@ -339,9 +339,11 @@ A failed or cancelled `Release` run is reported by
 titled `Release failure: <tag>` with the run URL, the tagged commit, whether
 the tag and a draft/published release exist, the per-job results, and the next
 recovery step. A later successful run for the same tag closes that issue.
-Failed `preflight` and `rehearse` runs share one rolling issue per mode
-(`Release preflight failure`, `Release rehearse failure`), which the next
-successful run of that mode closes, so dry runs do not pile up issues. It is a
+Failed `preflight` runs share one issue per tag (`Release preflight failure:
+<tag>`), closed by the next successful preflight of that tag, so a success for
+one version never closes another version's failure. Rehearsals ignore the tag
+and share one rolling `Release rehearse failure` issue, closed by the next
+successful rehearsal. Dry runs therefore do not pile up issues. It is a
 separate `workflow_run` workflow because a cancelled release run cannot
 reliably start a cleanup job that is still queued inside itself.
 
@@ -511,6 +513,10 @@ to the two git calls that fetch and push the tag.
 - Every third-party and GitHub action is pinned to a commit SHA with its
   release in a trailing comment. Dependabot bumps both, with a 7-day cooldown,
   for the workflows and the composite actions under `.github/actions/`.
+  `dtolnay/rust-toolchain` is the exception: it has no release tags, so its
+  `# stable` pin is a branch commit that Dependabot does not track. Bump that
+  SHA by hand; the Rust version comes from its `toolchain:` input and
+  `scripts/check-toolchain-pins.sh`, not from the action.
 - Jobs that install the desktop frontend run `npm ci --ignore-scripts`, so no
   dependency lifecycle script runs in a job that later receives the signing
   secrets. CI uses the same flag, so a dependency that needs its install script
@@ -558,8 +564,10 @@ directly or points at another file. `scripts/fetch-singbox.sh` pins a git ref an
 against `third_party/sing-box/CHECKSUMS.sha256`; the committed checksum
 file is the trust root.
 
-Jobs that compile (any job with a `dtolnay/rust-toolchain` step) run on pinned
-runner images: `macos-26`, `windows-2025`, `ubuntu-26.04` for Android, and
+Jobs that compile (any job with a `dtolnay/rust-toolchain` step, directly or
+through a local composite action such as `.github/actions/gate-linux`) run on
+pinned runner images: `macos-26`, `windows-2025`, `ubuntu-26.04` for the Linux
+gate and Android, and
 `ubuntu-22.04` / `ubuntu-22.04-arm` for the Linux bundles, whose glibc is the
 compatibility floor. A `*-latest` label moves to a new OS, SDK, and compiler
 whenever GitHub rolls it forward, which would change what CI tested and what a
