@@ -796,6 +796,7 @@ run_fixtures_bucket() {
     scripts/test-changelog-release.sh \
     scripts/test-release-notes.sh \
     scripts/test-verify-ci-status.sh \
+    scripts/test-check-ci-job-results.sh \
     scripts/test-verify-release-environment.sh \
     scripts/test-release-preflight.sh \
     scripts/test-verify-updater-signatures.sh \

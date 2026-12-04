@@ -109,6 +109,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
   echo "== CI status fixtures =="
   bash "$ROOT/scripts/test-verify-ci-status.sh"
 
+  echo "== CI job result fixtures =="
+  bash "$ROOT/scripts/test-check-ci-job-results.sh"
+
   echo "== release environment fixtures =="
   bash "$ROOT/scripts/test-verify-release-environment.sh"
 
