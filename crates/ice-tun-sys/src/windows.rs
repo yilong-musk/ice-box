@@ -1521,7 +1521,13 @@ impl TunBackend for WindowsTunBackend {
             }
             Err(err) => return Err(err),
         }
-        let health = self.verify(&applied)?;
+        let refreshed = self
+            .journal_path
+            .as_deref()
+            .and_then(|p| TunJournal::load(p).ok().flatten())
+            .map(|j| AppliedTun::from_journal(&j))
+            .unwrap_or(applied);
+        let health = self.verify(&refreshed)?;
         if health.nothing_owned {
             Ok(RecoveryOutcome::Cleaned)
         } else {

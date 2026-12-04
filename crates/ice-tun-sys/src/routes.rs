@@ -319,6 +319,22 @@ pub fn address_key(cidr_or_address: &str) -> &str {
     cidr_or_address.split('/').next().unwrap_or(cidr_or_address)
 }
 
+/// Canonical equality for two CIDR strings (`"fdfe:dcba:9876:0::1/126"` matches
+/// `"fdfe:dcba:9876::1/126"`). Falls back to exact string comparison when
+/// either side is not a parseable `ip/prefix`.
+pub fn cidr_matches(actual: &str, expected: &str) -> bool {
+    fn parse(s: &str) -> Option<(std::net::IpAddr, u8)> {
+        let (addr, prefix) = s.split_once('/')?;
+        let ip = addr.parse::<std::net::IpAddr>().ok()?;
+        let bits = prefix.parse::<u8>().ok()?;
+        Some((ip, bits))
+    }
+    match (parse(actual), parse(expected)) {
+        (Some(a), Some(b)) => a == b,
+        _ => actual == expected,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

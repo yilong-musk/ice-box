@@ -70,6 +70,16 @@ pub trait LinuxHost {
     fn default_ipv4_interface(&self) -> Result<Option<String>, TunError>;
     fn dns_mode(&self) -> LinuxDnsMode;
     fn dns_servers(&self, service: &str) -> Result<Vec<String>, TunError>;
+    /// Whether `/etc/resolv.conf` carries the ice-box managed marker line.
+    /// `None` on host-free fakes that do not track the marker separately.
+    fn resolv_conf_is_managed(&self) -> Option<bool> {
+        None
+    }
+    /// Single-family check for whether any routes in any table still reference
+    /// `dev <name>`. `Ok(None)` falls back to per-destination `ip route get`.
+    fn has_routes_for_interface(&self, _name: &str) -> Result<Option<bool>, TunError> {
+        Ok(None)
+    }
 }
 
 /// Interface names that must not be pinned as sing-box `route.default_interface`
@@ -186,11 +196,45 @@ impl LinuxHost for ProcessLinuxHost {
     }
 
     fn default_ipv4_interface(&self) -> Result<Option<String>, TunError> {
+        // Prefer `ip -4 route get 1.1.1.1` (respects policy tables and skips
+        // `linkdown` interfaces); fall back to `ip -4 route show default`.
+        if let Ok(out) = run_command("ip", &["-4", "route", "get", "1.1.1.1"]) {
+            if out.status == Some(0) {
+                if let Some(iface) = parse_ip_route_get_dev(&out.stdout) {
+                    if linux_outbound_interface_is_safe(&iface) {
+                        return Ok(Some(iface));
+                    }
+                }
+            }
+        }
         let out = run_command("ip", &["-4", "route", "show", "default"])?;
         if out.status != Some(0) {
             return Ok(None);
         }
         Ok(parse_ip_default_route_interface(&out.stdout))
+    }
+
+    fn resolv_conf_is_managed(&self) -> Option<bool> {
+        let raw = std::fs::read_to_string("/etc/resolv.conf").ok()?;
+        Some(raw.contains(crate::install_paths::MANAGED_RESOLV_CONF_MARKER))
+    }
+
+    fn has_routes_for_interface(&self, name: &str) -> Result<Option<bool>, TunError> {
+        for family in ["-4", "-6"] {
+            let out = run_command(
+                "ip",
+                &[family, "route", "show", "dev", name, "table", "all"],
+            )?;
+            if out.status == Some(0) {
+                if out.stdout.lines().any(|line| !line.trim().is_empty()) {
+                    return Ok(Some(true));
+                }
+            } else if Path::new(&format!("/sys/class/net/{name}")).exists() {
+                // Interface still exists yet `ip route show` failed: fall back.
+                return Ok(None);
+            }
+        }
+        Ok(Some(false))
     }
 
     fn dns_mode(&self) -> LinuxDnsMode {
@@ -337,13 +381,18 @@ pub fn parse_ip_route_get_dev(output: &str) -> Option<String> {
     None
 }
 
-/// Parse `ip -4 route show default` and pick the first safe physical NIC.
+/// Parse `ip -4 route show default` and pick the first safe physical NIC
+/// whose route is not marked `linkdown`.
 pub fn parse_ip_default_route_interface(output: &str) -> Option<String> {
     for line in output.lines() {
-        let mut tokens = line.split_whitespace();
-        while let Some(tok) = tokens.next() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.contains(&"linkdown") {
+            continue;
+        }
+        let mut iter = tokens.into_iter();
+        while let Some(tok) = iter.next() {
             if tok == "dev" {
-                if let Some(iface) = tokens.next() {
+                if let Some(iface) = iter.next() {
                     if linux_outbound_interface_is_safe(iface) {
                         return Some(iface.to_string());
                     }
@@ -674,6 +723,12 @@ impl LinuxTunBackend {
     }
 
     fn owned_routes_remain(&self, applied: &AppliedTun, name: &str) -> Result<bool, TunError> {
+        if !applied.routes.iter().any(|r| r.owned) {
+            return Ok(false);
+        }
+        if let Some(has_routes) = self.host.has_routes_for_interface(name)? {
+            return Ok(has_routes);
+        }
         for route in applied.routes.iter().filter(|r| r.owned) {
             if self.route_resolves_to(&route.destination, name)? {
                 return Ok(true);
@@ -694,16 +749,21 @@ impl LinuxTunBackend {
         let mut last_ipv6_only_failure = false;
         for _ in 0..APPLY_CONVERGE_TRIES {
             let state = self.host.interface_state(name)?;
-            let id_matches = state
+            let id_and_up = state
                 .as_ref()
-                .is_some_and(|interface| interface.ifindex == expected_ifindex);
-            let missing_addresses = if id_matches {
+                .is_some_and(|interface| interface.ifindex == expected_ifindex && interface.up);
+            let missing_addresses = if id_and_up {
                 state.as_ref().map_or_else(
                     || expected_addresses.to_vec(),
                     |interface| {
                         expected_addresses
                             .iter()
-                            .filter(|address| !interface.addresses.contains(*address))
+                            .filter(|address| {
+                                !interface
+                                    .addresses
+                                    .iter()
+                                    .any(|actual| routes::cidr_matches(actual, address))
+                            })
                             .cloned()
                             .collect::<Vec<_>>()
                     },
@@ -711,8 +771,8 @@ impl LinuxTunBackend {
             } else {
                 expected_addresses.to_vec()
             };
-            let v4_addresses_ok = id_matches && !missing_addresses.iter().any(|a| !a.contains(':'));
-            let v6_addresses_ok = id_matches && !missing_addresses.iter().any(|a| a.contains(':'));
+            let v4_addresses_ok = id_and_up && !missing_addresses.iter().any(|a| !a.contains(':'));
+            let v6_addresses_ok = id_and_up && !missing_addresses.iter().any(|a| a.contains(':'));
             let mut missing_v4_route = None;
             if v4_addresses_ok {
                 for destination in expected_routes.iter().filter(|d| !d.contains(':')) {
@@ -808,11 +868,16 @@ impl LinuxTunBackend {
     }
 
     fn dns_matches_after(&self, after: &DnsSnapshot) -> Option<bool> {
-        self.dns_matches_after_retries(after, DNS_PROBE_TRIES, DNS_PROBE_DELAY_MS)
+        self.dns_matches_after_retries(after, DNS_PROBE_TRIES, DNS_PROBE_DELAY_MS, false)
     }
 
     fn dns_matches_after_until_deadline(&self, after: &DnsSnapshot) -> Option<bool> {
-        self.dns_matches_after_retries(after, INTERFACE_APPEAR_TRIES, INTERFACE_APPEAR_DELAY_MS)
+        self.dns_matches_after_retries(
+            after,
+            INTERFACE_APPEAR_TRIES,
+            INTERFACE_APPEAR_DELAY_MS,
+            true,
+        )
     }
 
     fn dns_matches_after_retries(
@@ -820,12 +885,28 @@ impl LinuxTunBackend {
         after: &DnsSnapshot,
         tries: u32,
         delay_ms: u64,
+        wait_for_match: bool,
     ) -> Option<bool> {
         let (service, expected) = dns_snapshot_parts(&after.platform_snapshot);
         let mut last_err = None;
+        let mut saw_ok = false;
         for attempt in 0..tries {
             match self.host.dns_servers(&service) {
-                Ok(current) => return Some(current == expected),
+                Ok(current) => {
+                    let marker_ok = service != LINUX_RESOLV_CONF_SERVICE
+                        || self.host.resolv_conf_is_managed() != Some(false);
+                    if current == expected && marker_ok {
+                        return Some(true);
+                    }
+                    if !wait_for_match {
+                        return Some(false);
+                    }
+                    saw_ok = true;
+                    last_err = None;
+                    if attempt + 1 < tries {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                }
                 Err(err) => {
                     last_err = Some(err);
                     if attempt + 1 < tries {
@@ -841,8 +922,12 @@ impl LinuxTunBackend {
                 tries,
                 "linux tun dns probe failed"
             );
+            None
+        } else if saw_ok {
+            Some(false)
+        } else {
+            None
         }
-        None
     }
 
     /// `(dns_consistent, dns_owned)` for an applied Linux capture.
@@ -1108,10 +1193,11 @@ impl TunBackend for LinuxTunBackend {
         let interface_up = state.as_ref().is_some_and(|st| st.up && id_matches);
         let addresses_present = id_matches
             && state.as_ref().is_some_and(|st| {
-                applied
-                    .expected_addresses
-                    .iter()
-                    .all(|addr| st.addresses.contains(addr))
+                applied.expected_addresses.iter().all(|addr| {
+                    st.addresses
+                        .iter()
+                        .any(|actual| routes::cidr_matches(actual, addr))
+                })
             });
         let mut routes_owned = id_matches;
         if routes_owned {
@@ -1127,7 +1213,9 @@ impl TunBackend for LinuxTunBackend {
         let our_interface_gone = !owned_interface_present(state.as_ref(), expected_id);
         let foreign_reused_name = state.is_some() && our_interface_gone;
         let (dns_consistent, dns_owned) = self.dns_verify_flags(applied, our_interface_gone);
-        let owned_routes_remain = if foreign_reused_name {
+        let owned_routes_remain = if !our_interface_gone {
+            true
+        } else if foreign_reused_name {
             false
         } else {
             self.owned_routes_remain(applied, name)?
@@ -1327,7 +1415,10 @@ impl TunBackend for LinuxTunBackend {
                 // raw-byte backup (preserving search/domain/options, %scope,
                 // and >4 nameservers).
                 match self.host.dns_servers(&service) {
-                    Ok(current) if current == expected => {
+                    Ok(current)
+                        if current == expected
+                            && self.host.resolv_conf_is_managed() != Some(false) =>
+                    {
                         match self.coordinator.set_dns(&service, &[]) {
                             Ok(()) => {
                                 if let Err(err) =
@@ -1386,6 +1477,9 @@ impl TunBackend for LinuxTunBackend {
             return Ok(RecoveryOutcome::NothingToDo);
         }
         let applied = AppliedTun::from_journal(journal);
+        if applied.interface_name.is_none() {
+            self.coordinator.stop()?;
+        }
         let health = self.verify(&applied)?;
         if health.nothing_owned {
             return Ok(RecoveryOutcome::Cleaned);
@@ -1397,7 +1491,13 @@ impl TunBackend for LinuxTunBackend {
             }
             Err(err) => return Err(err),
         }
-        let health = self.verify(&applied)?;
+        let refreshed = self
+            .journal_path
+            .as_deref()
+            .and_then(|p| TunJournal::load(p).ok().flatten())
+            .map(|j| AppliedTun::from_journal(&j))
+            .unwrap_or(applied);
+        let health = self.verify(&refreshed)?;
         if health.nothing_owned {
             Ok(RecoveryOutcome::Cleaned)
         } else {
@@ -1534,11 +1634,16 @@ mod parsing_tests {
             Some("lo")
         );
         let default_routes = "default dev wg0 scope link metric 50\n\
+                              default via 192.168.1.1 dev eth0 proto dhcp metric 100 linkdown\n\
                               default via 192.168.1.1 dev wlp2s0 proto dhcp metric 600\n";
         assert_eq!(
             parse_ip_default_route_interface(default_routes).as_deref(),
             Some("wlp2s0")
         );
+        assert!(routes::cidr_matches(
+            "fdfe:dcba:9876:0::1/126",
+            "fdfe:dcba:9876::1/126"
+        ));
     }
 
     #[test]

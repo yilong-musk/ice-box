@@ -1001,7 +1001,7 @@ mod imp {
     }
 
     /// Header written at the top of a managed static `/etc/resolv.conf`.
-    pub const MANAGED_RESOLV_CONF_MARKER: &str = "# Managed by ice-box TUN";
+    pub use ice_tun_helper_proto::install_paths::MANAGED_RESOLV_CONF_MARKER;
 
     #[cfg(target_os = "linux")]
     const LINUX_RESOLV_CONF_SERVICE: &str = "resolv.conf";

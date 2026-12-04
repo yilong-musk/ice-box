@@ -33,6 +33,9 @@ pub const RESOURCES_DEST_DIR: &str = "/usr/local/libexec/ice-box/resources";
 /// Linux root-only backup of the pre-TUN static `/etc/resolv.conf` bytes.
 pub const RESOLV_CONF_BACKUP_DEST: &str =
     "/usr/local/libexec/ice-box/run/resolv.conf.ice-box-backup";
+/// Marker line written into ice-box-managed static `/etc/resolv.conf` files so
+/// restore and verification distinguish ice-box writes from user/DHCP files.
+pub const MANAGED_RESOLV_CONF_MARKER: &str = "# Managed by ice-box TUN";
 
 /// Well-known helper socket path.
 #[cfg(not(target_os = "linux"))]
