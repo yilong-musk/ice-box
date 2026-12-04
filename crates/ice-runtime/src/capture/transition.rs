@@ -230,16 +230,15 @@ impl CaptureController {
             }
         }
 
-        // One installed core version at a time: when the app ships a new
-        // sing-box, the helper's root-owned copy must be refreshed by the
-        // elevated installer before TUN may use it (the old copy must never
-        // linger as an active core).
-        if crate::helper_install::helper_core_stale(self.resource_dir.as_deref())
+        // The installed helper must match this app before TUN uses it. A core
+        // or helper binary that differs is refreshed by the elevated installer;
+        // the previous copy must not be the one that captures traffic.
+        if crate::helper_install::helper_stale(self.resource_dir.as_deref())
             && !ice_tun_sys::dev_sudo_runner_enabled()
         {
             let app_err = AppError::new(
                 ErrorCode::TunHelperStale,
-                "the helper still runs the old core: update the helper in Settings first",
+                "the installed helper does not match this app: update the helper in Settings first",
             );
             let _ = self.fail_transition(TunStatus::Error, &app_err);
             return Err(app_err);

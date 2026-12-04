@@ -11,7 +11,9 @@
 //! with no agent (or no `pkexec` at all) tries `sudo -n` first, then `sudo -A`
 //! through zenity or kdialog.
 
-use std::os::unix::fs::MetadataExt;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -214,13 +216,7 @@ if command -v kdialog >/dev/null 2>&1; then\n\
   exec kdialog --password 'ice-box needs administrator permission'\n\
 fi\n\
 exit 1\n";
-        std::fs::write(&path, script).map_err(|err| {
-            ElevateError::Io(format!("write sudo askpass {}: {err}", path.display()))
-        })?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).map_err(|err| {
-            ElevateError::Io(format!("chmod sudo askpass {}: {err}", path.display()))
-        })?;
+        create_private_executable(&path, script)?;
         Ok(Self { path })
     }
 
@@ -233,6 +229,38 @@ impl Drop for GraphicalAskpass {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+fn create_private_executable(path: &Path, contents: &str) -> Result<(), ElevateError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|err| {
+            ElevateError::Io(format!("create sudo askpass {}: {err}", path.display()))
+        })?;
+    if let Err(err) = file.write_all(contents.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(ElevateError::Io(format!(
+            "write sudo askpass {}: {err}",
+            path.display()
+        )));
+    }
+    // `File::set_permissions` is `fchmod` on the open descriptor, so a
+    // replaced directory entry cannot redirect it and umask cannot clear
+    // the execute bit.
+    if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o700)) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(ElevateError::Io(format!(
+            "fchmod sudo askpass {}: {err}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn find_in_path(name: &str) -> Option<PathBuf> {
@@ -335,6 +363,32 @@ mod tests {
         assert!(!sudo_needs_password("ERROR: systemd is not running\n"));
         assert!(sudo_askpass_cancelled("sudo: no password was provided\n"));
         assert!(!sudo_askpass_cancelled("sudo: a password is required\n"));
+    }
+
+    #[test]
+    fn askpass_executable_does_not_follow_a_symlink() {
+        let dir = std::env::temp_dir().join(format!(
+            "ice-box-askpass-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target");
+        std::fs::write(&target, b"keep-me").unwrap();
+        let link = dir.join("askpass");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(create_private_executable(&link, "#!/bin/sh\nexit 1\n").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep-me");
+
+        let path = dir.join("real");
+        create_private_executable(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

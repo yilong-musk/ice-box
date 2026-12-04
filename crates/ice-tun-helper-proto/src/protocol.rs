@@ -27,13 +27,14 @@ pub const DEFAULT_SOCKET_PATH: &str = crate::install_paths::SOCKET_PATH;
 /// Hard cap on `SetDns` server count (defence in depth; macOS typically
 /// uses one or two resolvers).
 pub const MAX_DNS_SERVERS: usize = 4;
-/// File name, inside the app data dir, of the session the last successful
-/// `Start` published. The next process reads it so it can `Stop` the core
-/// the previous process started. Mode `0600`.
+/// File name, inside the app data dir, of the session the helper published
+/// for the last successful `Start`. The next process reads it so it can
+/// `Stop` that core. The helper is the only writer. Mode `0600`.
 pub const CORE_SESSION_FILE: &str = "helper-core-session";
 
-/// A core session is 32 lowercase hex characters (16 random bytes). `Start`
-/// stores it and `Stop` must repeat it while that core is still running.
+/// A core session is 32 lowercase hex characters (16 random bytes). The
+/// helper mints one at `Start` and `Stop` must repeat it while that core is
+/// still running.
 pub fn is_core_session(session: &str) -> bool {
     session.len() == 32
         && session
@@ -48,15 +49,18 @@ pub enum HelperCommand {
     /// Liveness + auth probe; returns the running pid, if any.
     Status,
     /// Start the core with the given config path (must be inside the
-    /// installed data directory). `session` is 32 lowercase hex characters
-    /// the client generated for this start. Returns the spawned pid.
-    Start { config: String, session: String },
+    /// installed data directory). The helper mints a session, publishes it,
+    /// and returns it with the spawned pid.
+    Start { config: String },
     /// Stop the core (TERM→KILL grace). While that core is still running,
-    /// `session` must be the one `Start` stored; a different session is
-    /// rejected and the core stays up. With no live child the daemon still
-    /// reclaims an orphan from the pid file, because a restarted daemon no
-    /// longer has the session.
-    Stop { session: String },
+    /// `session` must be the one `Start` stored; a missing or different
+    /// session is rejected and the core stays up. With no live child the
+    /// daemon still reclaims an orphan from the pid file and ignores
+    /// `session`, because a restarted daemon no longer has it.
+    Stop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
     /// Set the system DNS servers of one named network service. An empty
     /// `servers` list clears the per-service DNS override ("Empty"), which
     /// restores the DHCP-assigned resolvers.
@@ -298,13 +302,27 @@ mod tests {
     }
 
     #[test]
+    fn stop_session_roundtrips_present_or_absent() {
+        for session in [None, Some("0123456789abcdef0123456789abcdef".to_string())] {
+            let req = HelperRequest {
+                v: PROTOCOL_VERSION,
+                token: "secret".into(),
+                command: HelperCommand::Stop { session },
+            };
+            let bytes = encode_request(&req).unwrap();
+            let parsed: HelperRequest =
+                serde_json::from_str(&String::from_utf8(bytes).unwrap()).unwrap();
+            assert_eq!(parsed, req);
+        }
+    }
+
+    #[test]
     fn request_frame_roundtrip() {
         let req = HelperRequest {
             v: PROTOCOL_VERSION,
             token: "secret".into(),
             command: HelperCommand::Start {
                 config: "/data/config.json".into(),
-                session: "0123456789abcdef0123456789abcdef".into(),
             },
         };
         let bytes = encode_request(&req).unwrap();
@@ -361,7 +379,6 @@ mod tests {
             token: "t".into(),
             command: HelperCommand::Start {
                 config: "x".repeat(MAX_FRAME_BYTES),
-                session: "0123456789abcdef0123456789abcdef".into(),
             },
         };
         assert!(encode_request(&req).is_err());

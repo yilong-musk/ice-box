@@ -1137,7 +1137,7 @@ pub fn refresh_runtime_probes(state: &AppState) -> bool {
             settings_signature: settings_sig,
             system_proxy_applied,
             helper_installed: cached_helper_installed(state),
-            helper_stale: crate::helper_install::helper_core_stale(state.capture.resource_dir()),
+            helper_stale: crate::helper_install::helper_stale(state.capture.resource_dir()),
             tun_elevation_ready: cached_tun_task_ready(state),
         })
     })();

@@ -145,9 +145,11 @@ A missing helper waits for the user to install it from Settings. When an
 installed helper's core or helper binary does not match this app, launch and
 the next TUN enable run that same installer dialog to refresh the copy.
 Cancelling leaves TUN blocked. Elevation is never silent.
-`Start` carries a 32-character session and `Stop` must repeat it while that
-core is still running; a different session is rejected. A helper that has
-lost its child handle still reclaims an orphan from the pid file.
+`Start` mints a 32-character session, publishes it in the app data dir, and
+returns it. `Stop` must repeat that session while the core is still running;
+a missing or different session is rejected. A helper that has lost its child
+handle still reclaims an orphan from the pid file and does not require the
+session.
 
 The helper carries no Developer ID signature: it keeps its toolchain (linker)
 ad-hoc signature, ships inside the app bundle (`Contents/Resources`), and is

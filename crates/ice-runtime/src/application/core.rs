@@ -66,11 +66,12 @@ pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppErro
         }
     }
     if settings.tun.enabled {
-        // TUN path: make sure the Windows scheduled task exists (imported
+        // TUN path: on Windows, make sure the scheduled task exists (imported
         // settings / auto-save can persist `tun.enabled` without the one-time
-        // UAC setup). No-op on macOS and when the pinned task is already
-        // installed. Then the controller stops the app-managed core and the
-        // backend starts the elevated one (adopted afterwards).
+        // UAC setup). On macOS and Linux, refresh an installed helper whose
+        // core or helper binary does not match this app. Then the controller
+        // stops the app-managed core and the backend starts the elevated one
+        // (adopted afterwards).
         ensure_tun_elevation_inner(app, state)?;
         state.capture.refresh_backend()?;
         // Close the /traffic stream before stopping Diagnostic so macOS
