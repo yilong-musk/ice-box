@@ -33,8 +33,9 @@
 #   fixtures  `bash -n` and shellcheck on changed scripts plus all release/updater/signing/
 #             Android/gate-local fixture suites in parallel
 #
-# `cargo fmt --check`, the Rust toolchain pin check, and the documentation
-# version check run on every invocation. Docs-only changes run nothing else.
+# `cargo fmt --check`, the Rust and Go toolchain pin checks, and the
+# documentation version check run on every invocation. Docs-only changes run
+# nothing else.
 # A path that matches no bucket, a change to this script, or a missing merge
 # base (in branch mode) falls back to --full.
 #
@@ -137,7 +138,7 @@ classify() {
   scripts/gate-local.sh)
     return 1
     ;;
-  *.md | docs/* | LICENSE | NOTICE | .gitignore | .vscode/* | .github/*)
+  *.md | docs/* | LICENSE | NOTICE | .gitignore | .vscode/* | .github/* | .go-version)
     ;;
   apps/desktop/src-tauri/*)
     run_rust=1
@@ -464,7 +465,7 @@ if [[ "$run_any_frontend" == 1 ]]; then
 fi
 [[ "$run_fixtures" == 1 ]] && scope+=(fixtures)
 
-scope_label="${scope[*]:-fmt, toolchain pins, doc versions, NSIS identity only}"
+scope_label="${scope[*]:-fmt, toolchain pins, go pin, doc versions, NSIS identity only}"
 [[ "$full" == 1 ]] && scope_label+=" (full)"
 echo "gate-local: diff = $diff_label"
 echo "gate-local: scope = $scope_label"
@@ -788,6 +789,7 @@ run_fixtures_bucket() {
     scripts/test-gate-local.sh \
     scripts/test-merge-updater-latest.sh \
     scripts/test-check-toolchain-pins.sh \
+    scripts/test-check-go-version.sh \
     scripts/test-check-doc-versions.sh \
     scripts/test-check-nsis-languages.sh \
     scripts/test-check-nsis-install-identity.sh \
@@ -824,6 +826,7 @@ gate_start="$SECONDS"
 batch_reset
 batch_add "cargo fmt --check" cargo fmt --check
 batch_add "rust toolchain pins" bash "$ROOT/scripts/check-toolchain-pins.sh"
+batch_add "go toolchain pin" bash "$ROOT/scripts/check-go-version.sh"
 batch_add "documentation versions" bash "$ROOT/scripts/check-doc-versions.sh"
 batch_add "NSIS languages" bash "$ROOT/scripts/check-nsis-languages.sh"
 batch_add "NSIS install identity" bash "$ROOT/scripts/check-nsis-install-identity.sh"

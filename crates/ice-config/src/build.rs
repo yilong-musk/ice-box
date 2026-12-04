@@ -38,7 +38,7 @@ fn generated_log(platform: HostPlatform) -> Value {
 }
 
 /// Clash API listen + Bearer secret. `mode_list` must not be emitted — the
-/// pinned sing-box 1.14.4 rejects it ("unknown field").
+/// pinned core rejects it ("unknown field").
 fn clash_api_block(template: &LocalTemplate) -> Value {
     json!({
         "external_controller": format!(
@@ -1512,7 +1512,7 @@ fn android_exclude_package(
 /// (DoH / DoT / fake-ip) instead of the system resolver.
 ///
 /// This replaces the TUN inbound `dns_hijack` field, which the pinned
-/// sing-box 1.14.4 rejects as an unknown field (the feature moved to route
+/// core rejects as an unknown field (the feature moved to route
 /// rule actions in sing-box 1.9).
 pub fn tun_dns_hijack_rule() -> Value {
     json!({ "port": [53], "action": "hijack-dns" })

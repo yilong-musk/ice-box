@@ -1259,7 +1259,7 @@ fn create_backend_capability_matches_the_platform_gate() {
     {
         assert!(
             capability.supported,
-            "windows_tun_ready: gate green (pinned 1.14.4)"
+            "windows_tun_ready: gate green (pinned core)"
         );
         assert!(
             capability.dns_hijack,

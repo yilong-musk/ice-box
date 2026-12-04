@@ -1,7 +1,7 @@
 # TUN capture
 
 This document is the desktop TUN path on macOS, Windows, and Linux, with the
-bundled sing-box **1.14.4**. Android captures traffic through the system VPN
+bundled sing-box **1.14.7**. Android captures traffic through the system VPN
 service; see [architecture.md](architecture.md#clients). Desktop capture
 behavior, platform constraints, and recovery rules follow.
 

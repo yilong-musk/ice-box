@@ -26,6 +26,9 @@ esac
 echo "== rust toolchain pins =="
 bash "$ROOT/scripts/check-toolchain-pins.sh"
 
+echo "== go toolchain pin =="
+bash "$ROOT/scripts/check-go-version.sh"
+
 echo "== documentation versions =="
 bash "$ROOT/scripts/check-doc-versions.sh"
 
@@ -84,6 +87,9 @@ if [[ "$SCOPE" == all || "$SCOPE" == frontend ]]; then
 
   echo "== toolchain pin fixtures =="
   bash "$ROOT/scripts/test-check-toolchain-pins.sh"
+
+  echo "== go toolchain pin fixtures =="
+  bash "$ROOT/scripts/test-check-go-version.sh"
 
   echo "== documentation version fixtures =="
   bash "$ROOT/scripts/test-check-doc-versions.sh"

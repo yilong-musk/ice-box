@@ -707,7 +707,7 @@ pub fn current_settings(app_paths: &AppPaths) -> Result<AppSettings, AppError> {
 }
 
 /// True when the on-disk `config.json` (the config the running core was started from)
-/// carries the `clash_mode` route rules. Under the pinned sing-box 1.14.4 the runtime
+/// carries the `clash_mode` route rules. Under the pinned core the runtime
 /// `mode-list` is always `[<default_mode>]`, so a `PATCH /configs` to a different mode is
 /// silently ignored and mode switching must rebuild + reload (SIGHUP on Unix) so the new
 /// `default_mode` is baked in; the `clash_mode` rules make the baked mode take effect at
@@ -1957,7 +1957,7 @@ mod tests {
     #[test]
     fn set_mode_running_patches_and_does_not_reload() {
         // Exercises the forward-compatible PATCH capability gate in isolation: this mock
-        // applies the PATCH (a real 1.14.4 core never does — its runtime mode-list is
+        // applies the PATCH (the pinned core never does — its runtime mode-list is
         // `[<default_mode>]` — so in production this branch is never taken and every mode
         // switch reloads). The gate is kept so a future core that accepts live switches
         // activates without code changes.

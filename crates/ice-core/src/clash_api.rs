@@ -250,7 +250,7 @@ pub fn get_mode(endpoints: &HealthEndpoints) -> Result<String, CoreError> {
 }
 
 /// Switch the Clash runtime mode (`PATCH /configs` with `{"mode": ...}`). sing-box
-/// validates the mode against its runtime `mode-list`, which under the pinned 1.14.4 is
+/// validates the mode against its runtime `mode-list`, which under the pinned core is
 /// always `[<default_mode>]` (an emitted `mode_list` is rejected; the built-in list is just
 /// `default_mode` prepended onto an empty list). A `PATCH` targeting a different mode is
 /// therefore silently ignored — `GET /configs` keeps returning the old mode — so callers

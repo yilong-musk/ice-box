@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   TUN is enabled. Linux falls back from `pkexec` to `sudo` when no polkit
   agent is available. Stopping the elevated core requires the session from
   the start that launched it.
+- Bundle sing-box 1.14.7. Android libbox builds use `.go-version`
+  (1.26.11, the toolchain that release was built with). 1.14.7's `go.mod`
+  requires Go 1.26.
 - Release preflight now refuses a new tag while `CHANGELOG.md` still has
   `[Unreleased]` entries, so a delayed release cannot silently ship unlisted
   changes; an existing tag is exempt so recovery reruns still work.
