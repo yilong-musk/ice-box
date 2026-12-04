@@ -10,7 +10,7 @@ Run commands from the repository root. Development prerequisites are in the
 |---------|----------|
 | `bash scripts/gate-local.sh` | Scoped to uncommitted changes vs `HEAD` (or the whole branch vs `main` when the working tree is clean; pass `--branch` to force full-branch scope, `--serial` for sequential live output, or `--full` for every check). Formatting, the Rust toolchain pin check, the runner image pin check (`scripts/check-runner-pins.sh`: jobs that compile never run on a `*-latest` image), the Go toolchain pin check (`scripts/check-go-version.sh`: every `actions/setup-go` step reads `.go-version`), the documentation version check (`scripts/check-doc-versions.sh`: the sing-box version in the READMEs, `tun.md`, and the `NOTICE` source tag against `third_party/sing-box/VERSION`), and the workflow lint (`scripts/check-workflows.sh`: actionlint and zizmor over `.github/`, when installed) always run; independent buckets run in parallel. For Rust changes, runs one combined `clippy` and unit tests (`--lib --bins`) for the changed crates and their transitive non-shell workspace dependents (plus `ice-tun-sys` integration tests when `ice-tun-sys` is affected, and changed Tauri shells when GTK/WebKit are available); for frontend changes, splits into oxlint (`.oxlintrc.json`) plus parallel desktop/website/mobile typechecks, desktop Vitest, fast version Vitest when the website entry changes, website installer-link tests, and website build + mobile Live Demo smoke (skipping `playwright install` when Chromium is already cached); for script changes, runs `bash -n` and shellcheck (when installed) on changed scripts and all fixture suites in parallel |
 | `bash scripts/gate.sh` | The same Rust toolchain pin, runner image pin, Go toolchain pin, and documentation version checks; all-crate clippy with the workspace lint policy (`Cargo.toml` `[workspace.lints]`: every `unsafe` block needs a `// SAFETY:` note, and `unsafe fn` bodies follow 2024 rules); `cargo run -p ice-codegen -- --check` (generated TypeScript is current); non-desktop Rust library/integration/doc tests plus desktop library tests; oxlint, the workflow lint (`scripts/check-workflows.sh`; the Linux CI gate installs the pinned linters with `scripts/install-workflow-linters.sh`), shellcheck on every tracked `*.sh`, frontend checks, fixtures, the website production build and mobile Live Demo smoke, and the desktop production build |
-| `cargo deny check` (CI `Audit` workflow) | Advisories, licenses, and sources (`deny.toml`), plus crate dependency boundaries: `deny/headless.toml` keeps Tauri and GUI toolkits out of `ice-runtime` and `ice-cli`, and `deny/ice-app.toml` keeps Tauri and desktop capture crates out of `ice-app` |
+| `cargo deny check` (CI `audit` job; weekly `Audit` workflow) | Advisories, licenses, and sources (`deny.toml`), plus crate dependency boundaries: `deny/headless.toml` keeps Tauri and GUI toolkits out of `ice-runtime` and `ice-cli`, and `deny/ice-app.toml` keeps Tauri and desktop capture crates out of `ice-app` |
 | `bash scripts/capture-docs.sh` | Not a gate: refreshes the desktop and Android Home captures and recomposes the README hero |
 
 When the working tree has staged, unstaged, or untracked changes, the local gate
@@ -71,15 +71,15 @@ the glibc 2.35 floor via `scripts/verify-linux-bundles.sh` and
 and `scripts/test-check-glibc-floor.sh` in the fixture suite). macOS and
 Windows bundles are verified by `scripts/verify-macos-bundle.sh` and
 `scripts/verify-windows-bundle.sh` in both CI and the release workflow.
-Documentation-only pull requests skip the macOS/Windows test and build jobs;
-their aggregate checks still pass, while the Linux, Android, gate, and audit
-jobs keep running. Website-only pull requests (every change under
-`apps/website/`, documentation alongside it is ignored) run `gate (linux)` with
-`GATE_SCOPE=frontend` and do not queue packaging, cargo deny, or the dependency
-boundary jobs. npm audit is skipped only when the website manifest and lockfile
-are unchanged; `audit` fails if that job fails or is skipped when the lockfile
-changed. The `ci` and `audit` jobs accept the expected skips. A push to `main`
-always runs the full set, and both aggregates fail unless that full set passed.
+Documentation-only pull requests skip the macOS/Windows test and build jobs,
+while the Linux, Android, gate, and audit jobs keep running. Website-only pull
+requests (every change under `apps/website/`, documentation alongside it is
+ignored) run `gate (linux)` with `GATE_SCOPE=frontend` and do not queue
+packaging or the Rust audits; the `audit` job runs only when the website
+manifest or lockfile changed, and then audits only the website's npm tree.
+The `ci` job, the only required check, accepts exactly those skips and fails
+any other miss, including a failed `changes` job. A push to `main` always runs
+the full set, and `ci` fails unless that full set passed.
 The release
 workflow does not re-run the gate: its preflight requires those CI checks to
 have passed on the release commit (`scripts/verify-ci-status.sh`), runs
