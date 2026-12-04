@@ -853,13 +853,6 @@ pub fn install(data_dir: &Path, core_src: &Path, allowed_uid: u32) -> Result<(),
                 }
                 None => remove_file_if_present(root_token_path),
             }
-            match prev_plist {
-                Some(bytes) => {
-                    let _ = write_atomic_bytes(plist_path, &bytes, 0o644, true);
-                    let _ = launchctl_bootstrap(plist_path);
-                }
-                None => remove_file_if_present(plist_path),
-            }
             match prev_user_token {
                 Some(bytes) => {
                     let _ = write_user_owned_secret_bytes(&token_file, &bytes, allowed_uid);
@@ -871,6 +864,13 @@ pub fn install(data_dir: &Path, core_src: &Path, allowed_uid: u32) -> Result<(),
                         Some(allowed_uid),
                     );
                 }
+            }
+            match prev_plist {
+                Some(bytes) => {
+                    let _ = write_atomic_bytes(plist_path, &bytes, 0o644, true);
+                    let _ = launchctl_bootstrap(plist_path);
+                }
+                None => remove_file_if_present(plist_path),
             }
             return Err(err);
         }

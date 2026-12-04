@@ -28,8 +28,8 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use ice_tun_helper_proto::{
-        validate_config_path, validate_set_dns, HelperCommand, HelperRequest, HelperResponse,
-        CORE_SESSION_FILE, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+        validate_set_dns, HelperCommand, HelperRequest, HelperResponse, CORE_SESSION_FILE,
+        MAX_FRAME_BYTES, PROTOCOL_VERSION,
     };
     use ice_types::{ErrorCode, TunError};
 
@@ -458,16 +458,28 @@ mod imp {
                 Ok(HelperResponse::ok(None))
             }
             HelperCommand::Start { config: path } => {
+                if runner.running_pid().is_some() {
+                    return Err(TunError::new(
+                        ErrorCode::TunApplyFailed,
+                        "elevated core is already running; stop it before starting a new one",
+                    ));
+                }
                 let session = new_core_session()?;
-                let _dir =
+                let dirfd =
                     open_verified_dir(&config.data_dir, config.allowed_uid).map_err(|e| {
                         TunError::new(
                             ErrorCode::TunPermissionRequired,
                             format!("verify data dir: {e}"),
                         )
                     })?;
-                let canonical = validate_config_path(&config.data_dir, path)?;
-                let protected = sanitize_user_config(config, &canonical)?;
+                let verified_root = verified_dir_path(&dirfd).map_err(|e| {
+                    TunError::new(
+                        ErrorCode::TunPermissionRequired,
+                        format!("resolve verified data dir: {e}"),
+                    )
+                })?;
+                let raw = read_config_bytes_in_dir(&dirfd, &verified_root, &config.data_dir, path)?;
+                let protected = sanitize_user_config(config, &verified_root, &raw)?;
                 let pid = runner.start(&config.core_bin, &protected, &config.core_log, &session)?;
                 if let Some(uid) = config.allowed_uid {
                     chown_core_log_to_allowed_uid(&config.core_log, uid);
@@ -660,6 +672,175 @@ mod imp {
         Ok(cur)
     }
 
+    /// Resolve the canonical filesystem path of an already-opened verified
+    /// directory descriptor without re-walking `dir` by name.
+    pub fn verified_dir_path(fd: &OwnedFd) -> Result<PathBuf, String> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::CStr;
+            let mut buf = [0u8; libc::PATH_MAX as usize];
+            // SAFETY: `fd` is open and `buf` has size `PATH_MAX` as required by `F_GETPATH`.
+            let rc = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+            if rc != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let cstr = CStr::from_bytes_until_nul(&buf).map_err(|e| e.to_string())?;
+            Ok(PathBuf::from(std::ffi::OsStr::from_bytes(cstr.to_bytes())))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = fd;
+            Err("resolving verified directory fd path is unsupported on this unix".into())
+        }
+    }
+
+    fn read_config_bytes_in_dir(
+        dirfd: &OwnedFd,
+        verified_root: &Path,
+        config_dir: &Path,
+        requested: &str,
+    ) -> Result<Vec<u8>, TunError> {
+        let req_path = Path::new(requested);
+        if !req_path.is_absolute() {
+            return Err(TunError::new(
+                ErrorCode::TunPermissionRequired,
+                format!("config path must be absolute, got {requested}"),
+            ));
+        }
+        let rel = req_path
+            .strip_prefix(verified_root)
+            .or_else(|_| req_path.strip_prefix(config_dir))
+            .map_err(|_| {
+                TunError::new(
+                    ErrorCode::TunPermissionRequired,
+                    format!("config path must be inside the app data dir: {requested}"),
+                )
+            })?;
+        let mut segments = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::Normal(seg) => segments.push(seg),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(TunError::new(
+                        ErrorCode::TunPermissionRequired,
+                        format!("config path must be inside the app data dir: {requested}"),
+                    ));
+                }
+            }
+        }
+        let Some((leaf, parents)) = segments.split_last() else {
+            return Err(TunError::new(
+                ErrorCode::TunPermissionRequired,
+                format!("config path must be inside the app data dir: {requested}"),
+            ));
+        };
+        let mut cur_owned: Option<OwnedFd> = None;
+        let mut cur_fd = dirfd.as_raw_fd();
+        for seg in parents {
+            let c_seg = CString::new(seg.as_bytes()).map_err(|_| {
+                TunError::new(
+                    ErrorCode::TunPermissionRequired,
+                    format!("NUL byte in config path: {requested}"),
+                )
+            })?;
+            // SAFETY: `cur_fd` is open and `c_seg` is NUL-terminated.
+            let next = unsafe {
+                libc::openat(
+                    cur_fd,
+                    c_seg.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if next < 0 {
+                let err = std::io::Error::last_os_error();
+                let code = if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+                    ErrorCode::TunPermissionRequired
+                } else {
+                    ErrorCode::TunApplyFailed
+                };
+                return Err(TunError::new(
+                    code,
+                    format!("open config {requested}: {err}"),
+                ));
+            }
+            // SAFETY: `next` was validated non-negative above.
+            let owned = unsafe { OwnedFd::from_raw_fd(next) };
+            cur_fd = owned.as_raw_fd();
+            cur_owned = Some(owned);
+        }
+        let c_leaf = CString::new(leaf.as_bytes()).map_err(|_| {
+            TunError::new(
+                ErrorCode::TunPermissionRequired,
+                format!("NUL byte in config path: {requested}"),
+            )
+        })?;
+        // SAFETY: `cur_fd` is open (either `dirfd` or `cur_owned`) and `c_leaf` is NUL-terminated.
+        let fd = unsafe {
+            libc::openat(
+                cur_fd,
+                c_leaf.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        drop(cur_owned);
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            let code = if err.raw_os_error() == Some(libc::ELOOP) {
+                ErrorCode::TunPermissionRequired
+            } else {
+                ErrorCode::TunApplyFailed
+            };
+            return Err(TunError::new(
+                code,
+                format!("open config {requested}: {err}"),
+            ));
+        }
+        // SAFETY: `fd` was validated non-negative above.
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let st = fstat_fd(file.as_raw_fd()).map_err(|err| {
+            TunError::new(
+                ErrorCode::TunApplyFailed,
+                format!("stat config {requested}: {err}"),
+            )
+        })?;
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(TunError::new(
+                ErrorCode::TunApplyFailed,
+                format!("config path is not a regular file: {requested}"),
+            ));
+        }
+        let max_bytes = ice_config_guard::MAX_CONFIG_BYTES;
+        if st.st_size < 0 || st.st_size as usize > max_bytes {
+            return Err(TunError::new(
+                ErrorCode::TunConfigRejected,
+                format!("config {requested} exceeds {max_bytes} bytes"),
+            ));
+        }
+        let mut raw = Vec::new();
+        (&file)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|err| {
+                TunError::new(
+                    ErrorCode::TunApplyFailed,
+                    format!("read config {requested}: {err}"),
+                )
+            })?;
+        if raw.len() > max_bytes {
+            return Err(TunError::new(
+                ErrorCode::TunConfigRejected,
+                format!("config {requested} exceeds {max_bytes} bytes"),
+            ));
+        }
+        Ok(raw)
+    }
+
     fn validate_single_filename(name: &str) -> Result<CString, String> {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             return Err(format!("invalid file name: {name:?}"));
@@ -832,27 +1013,15 @@ mod imp {
         })
     }
 
-    /// Read the user-writable config, sanitise it, and write a copy under the
+    /// Sanitise the already-read user config and write a copy under the
     /// helper-owned run directory. The elevated core is started from that
     /// copy so a swapped `config.json` cannot pass gadgets through.
     fn sanitize_user_config(
         config: &ServerConfig,
-        user_path: &std::path::Path,
+        verified_data_dir: &std::path::Path,
+        raw: &[u8],
     ) -> Result<PathBuf, TunError> {
-        let raw = ice_config_guard::read_config_file_within(user_path, &config.data_dir).map_err(
-            |err| {
-                let code = if err.message.contains("open config")
-                    || err.message.contains("read config")
-                    || err.message.contains("stat config")
-                {
-                    ErrorCode::TunApplyFailed
-                } else {
-                    ErrorCode::TunConfigRejected
-                };
-                TunError::new(code, err.to_string())
-            },
-        )?;
-        let mut cfg: serde_json::Value = serde_json::from_slice(&raw).map_err(|err| {
+        let mut cfg: serde_json::Value = serde_json::from_slice(raw).map_err(|err| {
             TunError::new(
                 ErrorCode::TunConfigRejected,
                 format!("config is not JSON: {err}"),
@@ -869,7 +1038,7 @@ mod imp {
         })?;
         let rule_set_staging = config.protected_run_dir.join("rule-sets");
         let ctx = ice_config_guard::GuardContext {
-            data_dir: config.data_dir.clone(),
+            data_dir: verified_data_dir.to_path_buf(),
             resources_dir: config.resources_dir.clone(),
             log_output: Some(config.core_log.clone()),
             cache_file_path: Some(config.protected_run_dir.join("cache.db")),
@@ -1764,21 +1933,42 @@ mod imp {
         }
         #[cfg(target_os = "macos")]
         {
-            // SAFETY: `proc_bsdinfo` is a POD struct filled by `proc_pidinfo`.
-            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            // SAFETY: `info` has size `size` and `PROC_PIDTBSDINFO` writes at most `size` bytes.
-            let n = unsafe {
-                libc::proc_pidinfo(
-                    pid as libc::c_int,
-                    libc::PROC_PIDTBSDINFO,
+            // `proc_pidinfo(PROC_PIDTBSDINFO)` returns 0 on zombies; query
+            // 64-bit Darwin `kinfo_proc` (`sizeof == 648`, `p_stat` at offset 36)
+            // via `sysctl` so non-child zombies are detected too.
+            const KINFO_PROC_SIZE: usize = 648;
+            const KINFO_P_STAT_OFFSET: usize = 36;
+            const _: () = assert!(std::mem::size_of::<usize>() == 8);
+
+            #[repr(C, align(8))]
+            struct KinfoProcBuf([u8; KINFO_PROC_SIZE]);
+
+            let mut mib = [
+                libc::CTL_KERN,
+                libc::KERN_PROC,
+                libc::KERN_PROC_PID,
+                pid as libc::c_int,
+            ];
+            let mut buf = KinfoProcBuf([0u8; KINFO_PROC_SIZE]);
+            let mut size = KINFO_PROC_SIZE;
+            // SAFETY: `mib` has 4 elements and `buf` is 8-byte aligned for `KINFO_PROC_SIZE` bytes.
+            let rc = unsafe {
+                libc::sysctl(
+                    mib.as_mut_ptr(),
+                    mib.len() as libc::c_uint,
+                    buf.0.as_mut_ptr().cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
                     0,
-                    (&mut info as *mut libc::proc_bsdinfo).cast(),
-                    size,
                 )
             };
-            if n == size {
-                return info.pbi_status != libc::SZOMB;
+            if rc == 0 {
+                if size == 0 {
+                    return false;
+                }
+                if size >= KINFO_PROC_SIZE {
+                    return u32::from(buf.0[KINFO_P_STAT_OFFSET]) != libc::SZOMB;
+                }
             }
             pid_alive(pid)
         }
@@ -3105,6 +3295,7 @@ pub use imp::FixedPeerAuth;
 pub use imp::{
     open_verified_dir, read_bounded_file_in_dir, restore_static_resolv_conf_backup,
     restrict_helper_socket, serve_connection, serve_peer, serve_peer_with_live_pid,
-    try_acquire_connection_slot, unlink_file_in_dir, write_user_owned_file_in_dir, PeerAuth,
-    ProcessCoreRunner, ServerConfig, SocketPeerAuth, MANAGED_RESOLV_CONF_MARKER,
+    try_acquire_connection_slot, unlink_file_in_dir, verified_dir_path,
+    write_user_owned_file_in_dir, PeerAuth, ProcessCoreRunner, ServerConfig, SocketPeerAuth,
+    MANAGED_RESOLV_CONF_MARKER,
 };

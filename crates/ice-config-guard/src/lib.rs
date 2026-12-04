@@ -423,7 +423,8 @@ pub fn read_rule_set_file(path: &Path) -> Result<Vec<u8>, GuardError> {
 }
 
 /// Read a user-supplied config and verify its opened file descriptor resolves
-/// strictly inside `allowed_root` (closes intermediate-directory symlink TOCTOU).
+/// strictly inside `allowed_root` before reading bytes (closes intermediate-dir
+/// symlink TOCTOU).
 pub fn read_config_file_within(path: &Path, allowed_root: &Path) -> Result<Vec<u8>, GuardError> {
     let root_canon = allowed_root.canonicalize().map_err(|err| {
         GuardError::new(
@@ -431,7 +432,7 @@ pub fn read_config_file_within(path: &Path, allowed_root: &Path) -> Result<Vec<u
             format!("canonicalize root {}: {err}", allowed_root.display()),
         )
     })?;
-    let (canon, raw) = open_unfollowed_regular(path, MAX_CONFIG_BYTES)
+    let (canon, file) = open_unfollowed_regular_file(path, MAX_CONFIG_BYTES)
         .map_err(|err| GuardError::new("", format!("open config {}: {err}", path.display())))?;
     let within = canon.starts_with(&root_canon)
         && canon
@@ -446,7 +447,8 @@ pub fn read_config_file_within(path: &Path, allowed_root: &Path) -> Result<Vec<u
             ),
         ));
     }
-    Ok(raw)
+    read_bounded_regular(&file, MAX_CONFIG_BYTES)
+        .map_err(|err| GuardError::new("", format!("read config {}: {err}", path.display())))
 }
 
 /// Hosts allowed as `urltest` / `fallback` health-check targets. A hostname
@@ -1126,14 +1128,28 @@ fn open_local_rule_set(candidate: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     open_unfollowed_regular(candidate, MAX_RULE_SET_BYTES)
 }
 
+fn read_bounded_regular(file: &fs::File, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|err| err.to_string())?;
+    if raw.len() > max_bytes {
+        return Err(format!("exceeds {max_bytes} bytes"));
+    }
+    Ok(raw)
+}
+
 /// Open `path` without following a final-component symlink / reparse point
-/// and read at most `max_bytes`. Named pipes / FIFOs are refused without
-/// blocking on a writer.
-fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Vec<u8>), String> {
+/// and verify it is a regular file within `max_bytes`. Named pipes / FIFOs are
+/// refused without blocking on a writer.
+fn open_unfollowed_regular_file(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(PathBuf, fs::File), String> {
     #[cfg(unix)]
     {
         use std::fs::OpenOptions;
-        use std::io::Read;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 
         let file = OpenOptions::new()
@@ -1148,21 +1164,12 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
         if meta.len() > max_bytes as u64 {
             return Err(format!("exceeds {max_bytes} bytes"));
         }
-        let mut raw = Vec::new();
-        (&file)
-            .take(max_bytes as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(|err| err.to_string())?;
-        if raw.len() > max_bytes {
-            return Err(format!("exceeds {max_bytes} bytes"));
-        }
         let canon = path_of_open_file(&file)?;
-        Ok((canon, raw))
+        Ok((canon, file))
     }
     #[cfg(windows)]
     {
         use std::fs::{File, OpenOptions};
-        use std::io::Read;
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
         use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
         use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
@@ -1176,9 +1183,6 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
             return Err("not a regular file".into());
         }
 
-        // FILE_FLAG_OVERLAPPED so CreateFile does not wait on a planted
-        // named pipe. ReOpenFile then yields a synchronous handle to the
-        // same kernel object (no second path walk).
         let overlapped = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -1209,8 +1213,7 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
         if let Some(err) = reopen_err {
             return Err(err);
         }
-        // SAFETY: `sync` came from `ReOpenFile`, is non-invalid here, and is
-        // now owned by `file`.
+        // SAFETY: `sync` came from `ReOpenFile`, is non-invalid here, and is owned by `file`.
         let file = unsafe { File::from_raw_handle(sync as RawHandle) };
         let meta = file.metadata().map_err(|err| err.to_string())?;
         if meta.file_type().is_symlink()
@@ -1222,22 +1225,20 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
         if meta.len() > max_bytes as u64 {
             return Err(format!("exceeds {max_bytes} bytes"));
         }
-        let mut raw = Vec::new();
-        (&file)
-            .take(max_bytes as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(|err| err.to_string())?;
-        if raw.len() > max_bytes {
-            return Err(format!("exceeds {max_bytes} bytes"));
-        }
         let canon = path_of_open_file(&file)?;
-        Ok((canon, raw))
+        Ok((canon, file))
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, max_bytes);
         Err("opening an unfollowed regular file is unsupported on this platform".into())
     }
+}
+
+fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Vec<u8>), String> {
+    let (canon, file) = open_unfollowed_regular_file(path, max_bytes)?;
+    let raw = read_bounded_regular(&file, max_bytes)?;
+    Ok((canon, raw))
 }
 
 /// Named pipes and mailslots live in device namespaces, not as NTFS files.

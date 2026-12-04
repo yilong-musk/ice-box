@@ -106,10 +106,10 @@ mod unix_main {
             return Err(format!("core binary not found: {core_bin}"));
         }
         let data_dir_path = PathBuf::from(&data_dir);
-        let _verified = open_verified_dir(&data_dir_path, allowed_uid)
+        let verified = open_verified_dir(&data_dir_path, allowed_uid)
             .map_err(|e| format!("verify data dir {data_dir}: {e}"))?;
-        let data_dir_canon = std::fs::canonicalize(&data_dir_path)
-            .map_err(|e| format!("canonicalize data dir {data_dir}: {e}"))?;
+        let data_dir_canon = ice_helper::verified_dir_path(&verified)
+            .map_err(|e| format!("resolve verified data dir {data_dir}: {e}"))?;
         let actual_sha256 = crate::install::sha256_of_file(PathBuf::from(&core_bin).as_path())?;
         if actual_sha256 != expected_sha256 {
             return Err(format!(

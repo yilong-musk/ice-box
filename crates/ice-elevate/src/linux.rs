@@ -75,6 +75,8 @@ pub fn run_as_admin(tool: &Path, args: &[&str]) -> Result<ElevateOutcome, Elevat
         .arg("--disable-internal-agent")
         .arg(tool)
         .args(args)
+        .env_remove("LC_ALL")
+        .env_remove("LANGUAGE")
         .env("LC_MESSAGES", "C")
         .output()
         .map_err(|err| {
@@ -164,7 +166,10 @@ fn run_sudo(
     args: &[&str],
 ) -> Result<ElevateOutcome, SudoStep> {
     let mut command = Command::new(sudo);
-    command.env("LC_MESSAGES", "C");
+    command
+        .env_remove("LC_ALL")
+        .env_remove("LANGUAGE")
+        .env("LC_MESSAGES", "C");
     if noninteractive {
         command.arg("-n");
     } else if let Some(askpass) = askpass {
@@ -269,6 +274,18 @@ fn find_trusted_askpass_tool() -> Option<(PathBuf, bool)> {
     None
 }
 
+fn resolve_dialog_locale(
+    lc_all: Option<&str>,
+    lc_messages: Option<&str>,
+    lang: Option<&str>,
+) -> Option<String> {
+    [lc_all, lc_messages, lang]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.is_empty() && !v.contains(['\n', '\r', '\0']))
+        .map(str::to_string)
+}
+
 impl GraphicalAskpass {
     fn create() -> Result<Self, ElevateError> {
         let Some((tool_path, is_zenity)) = find_trusted_askpass_tool() else {
@@ -283,12 +300,13 @@ impl GraphicalAskpass {
         let quoted_tool = shell_single_quote(tool_str);
         // Preserve the user's UI locale inside the dialog while sudo itself runs
         // under `LC_MESSAGES=C` for reliable stderr parsing.
-        let locale_prefix = std::env::var("LC_MESSAGES")
-            .or_else(|_| std::env::var("LANG"))
-            .ok()
-            .filter(|v| !v.is_empty() && !v.contains(['\n', '\r', '\0']))
-            .map(|v| format!("export LC_MESSAGES={}\n", shell_single_quote(&v)))
-            .unwrap_or_default();
+        let lc_all = std::env::var("LC_ALL").ok();
+        let lc_messages = std::env::var("LC_MESSAGES").ok();
+        let lang = std::env::var("LANG").ok();
+        let locale_prefix =
+            resolve_dialog_locale(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
+                .map(|v| format!("export LC_MESSAGES={}\n", shell_single_quote(&v)))
+                .unwrap_or_default();
         let exec_line = if is_zenity {
             format!("exec {quoted_tool} --password --title=ice-box\n")
         } else {
