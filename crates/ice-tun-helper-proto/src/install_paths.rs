@@ -37,6 +37,12 @@ pub const RESOLV_CONF_BACKUP_DEST: &str =
 /// restore and verification distinguish ice-box writes from user/DHCP files.
 pub const MANAGED_RESOLV_CONF_MARKER: &str = "# Managed by ice-box TUN";
 
+/// Returns whether raw `/etc/resolv.conf` bytes begin with the ice-box managed
+/// header marker.
+pub fn is_managed_resolv_conf(bytes: &[u8]) -> bool {
+    bytes.starts_with(MANAGED_RESOLV_CONF_MARKER.as_bytes())
+}
+
 /// Well-known helper socket path.
 #[cfg(not(target_os = "linux"))]
 pub const SOCKET_PATH: &str = "/var/run/ice-box-helper.sock";

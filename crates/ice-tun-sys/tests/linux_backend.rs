@@ -96,6 +96,7 @@ struct HostState {
     next_ifindex: u32,
     fail_interface_state_probe: bool,
     fail_dns_servers_probe: bool,
+    fail_resolv_conf_managed_probe: bool,
 }
 
 impl Default for HostState {
@@ -120,6 +121,7 @@ impl Default for HostState {
             next_ifindex: 10,
             fail_interface_state_probe: false,
             fail_dns_servers_probe: false,
+            fail_resolv_conf_managed_probe: false,
         }
     }
 }
@@ -337,6 +339,19 @@ impl LinuxHost for FakeLinuxHost {
         } else {
             Ok(st.link_dns.get(service).cloned().unwrap_or_default())
         }
+    }
+
+    fn resolv_conf_is_managed(&self) -> Result<Option<bool>, TunError> {
+        let st = self.state.lock().unwrap();
+        if st.fail_resolv_conf_managed_probe {
+            return Err(TunError::new(
+                ErrorCode::TunHealthcheckFailed,
+                "mock /etc/resolv.conf read failed",
+            ));
+        }
+        Ok(Some(ice_tun_sys::install_paths::is_managed_resolv_conf(
+            &st.resolv_conf_bytes,
+        )))
     }
 }
 
@@ -1042,6 +1057,49 @@ fn classify_dns_mode_checks_stub_symlink_uplink_symlink_regular_file_and_loopbac
         classify_dns_mode(true, false, None, None),
         LinuxDnsMode::Unmanaged
     );
+}
+
+#[test]
+fn resolv_conf_marker_probe_error_fails_closed_in_verify_and_restore() {
+    let dir = temp_dir("resolv-marker-probe-err");
+    let host = FakeLinuxHost::with_dns_mode(LinuxDnsMode::StaticResolvConf);
+    host.state.lock().unwrap().resolv_conf_bytes = b"nameserver 192.168.1.1\n".to_vec();
+    let cfg_path = write_tun_config(&dir, &["10.0.0.1/30", "fdfe:dcba:9876::1/126"]);
+    let journal_path = dir.join("tun-state.json");
+    let mut journal = TunJournal::new("t-resolv-err".into(), OWNER.into());
+    journal
+        .record(
+            &journal_path,
+            JournalState::Preparing,
+            steps::JOURNAL_PREPARING,
+            |_| {},
+        )
+        .unwrap();
+
+    let coord = FakeCoreCoordinator::new(host.clone());
+    let set_dns_calls = coord.set_dns_calls.clone();
+    let mut bk = LinuxTunBackend::new(OWNER, Box::new(host.clone()), Box::new(coord), cfg_path)
+        .with_journal(journal_path);
+    let prepared = bk.prepare(&linux_config(true)).expect("prepare");
+    let applied = bk.apply(&prepared).expect("apply");
+    assert!(bk.verify(&applied).expect("verify").all_ok());
+
+    set_dns_calls.lock().unwrap().clear();
+    host.state.lock().unwrap().fail_resolv_conf_managed_probe = true;
+
+    let health = bk.verify(&applied).expect("verify");
+    assert!(!health.dns_consistent);
+    assert!(!health.nothing_owned);
+
+    let err = bk
+        .restore(&applied)
+        .expect_err("marker probe error must fail closed");
+    assert_eq!(err.code, ErrorCode::TunRecoveryRequired);
+    assert!(
+        set_dns_calls.lock().unwrap().is_empty(),
+        "must not blindly restore resolv.conf when managed marker probe fails"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

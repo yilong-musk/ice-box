@@ -70,10 +70,11 @@ pub trait LinuxHost {
     fn default_ipv4_interface(&self) -> Result<Option<String>, TunError>;
     fn dns_mode(&self) -> LinuxDnsMode;
     fn dns_servers(&self, service: &str) -> Result<Vec<String>, TunError>;
-    /// Whether `/etc/resolv.conf` carries the ice-box managed marker line.
-    /// `None` on host-free fakes that do not track the marker separately.
-    fn resolv_conf_is_managed(&self) -> Option<bool> {
-        None
+    /// Whether `/etc/resolv.conf` starts with the ice-box managed header marker.
+    /// `Ok(None)` on host-free fakes that do not track the marker separately;
+    /// `Err` fails closed on read errors.
+    fn resolv_conf_is_managed(&self) -> Result<Option<bool>, TunError> {
+        Ok(None)
     }
     /// Single-family check for whether any routes in any table still reference
     /// `dev <name>`. `Ok(None)` falls back to per-destination `ip route get`.
@@ -196,12 +197,15 @@ impl LinuxHost for ProcessLinuxHost {
     }
 
     fn default_ipv4_interface(&self) -> Result<Option<String>, TunError> {
-        // Prefer `ip -4 route get 1.1.1.1` (respects policy tables and skips
-        // `linkdown` interfaces); fall back to `ip -4 route show default`.
+        // Prefer `ip -4 route get 1.1.1.1` (respects policy tables), while
+        // rejecting `linkdown` NICs via sysfs before falling back to
+        // `ip -4 route show default`.
         if let Ok(out) = run_command("ip", &["-4", "route", "get", "1.1.1.1"]) {
             if out.status == Some(0) {
                 if let Some(iface) = parse_ip_route_get_dev(&out.stdout) {
-                    if linux_outbound_interface_is_safe(&iface) {
+                    if linux_outbound_interface_is_safe(&iface)
+                        && !linux_interface_is_linkdown(&iface)
+                    {
                         return Ok(Some(iface));
                     }
                 }
@@ -214,9 +218,14 @@ impl LinuxHost for ProcessLinuxHost {
         Ok(parse_ip_default_route_interface(&out.stdout))
     }
 
-    fn resolv_conf_is_managed(&self) -> Option<bool> {
-        let raw = std::fs::read_to_string("/etc/resolv.conf").ok()?;
-        Some(raw.contains(crate::install_paths::MANAGED_RESOLV_CONF_MARKER))
+    fn resolv_conf_is_managed(&self) -> Result<Option<bool>, TunError> {
+        let raw = std::fs::read("/etc/resolv.conf").map_err(|err| {
+            TunError::new(
+                ErrorCode::TunHealthcheckFailed,
+                format!("read /etc/resolv.conf: {err}"),
+            )
+        })?;
+        Ok(Some(crate::install_paths::is_managed_resolv_conf(&raw)))
     }
 
     fn has_routes_for_interface(&self, name: &str) -> Result<Option<bool>, TunError> {
@@ -481,9 +490,36 @@ fn owned_interface_present(state: Option<&LinuxInterfaceState>, expected_id: Opt
     }
 }
 
+fn linux_interface_is_linkdown(iface: &str) -> bool {
+    linux_interface_is_linkdown_at(Path::new("/sys/class/net"), iface)
+}
+
+fn linux_interface_is_linkdown_at(sys_net_dir: &Path, iface: &str) -> bool {
+    let dir = sys_net_dir.join(iface);
+    if let Ok(carrier) = std::fs::read_to_string(dir.join("carrier")) {
+        if carrier.trim() == "0" {
+            return true;
+        }
+    }
+    if let Ok(operstate) = std::fs::read_to_string(dir.join("operstate")) {
+        if matches!(
+            operstate.trim(),
+            "down" | "lowerlayerdown" | "notpresent" | "dormant"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 fn record_restore_error(slot: &mut Option<TunError>, err: TunError) {
     if slot.is_none() {
         *slot = Some(err);
+    } else {
+        tracing::warn!(
+            error = %err,
+            "linux restore: suppressing secondary error after earlier failure"
+        );
     }
 }
 
@@ -893,18 +929,32 @@ impl LinuxTunBackend {
         for attempt in 0..tries {
             match self.host.dns_servers(&service) {
                 Ok(current) => {
-                    let marker_ok = service != LINUX_RESOLV_CONF_SERVICE
-                        || self.host.resolv_conf_is_managed() != Some(false);
-                    if current == expected && marker_ok {
-                        return Some(true);
-                    }
-                    if !wait_for_match {
-                        return Some(false);
-                    }
-                    saw_ok = true;
-                    last_err = None;
-                    if attempt + 1 < tries {
-                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    let marker_probe = if service == LINUX_RESOLV_CONF_SERVICE {
+                        self.host.resolv_conf_is_managed()
+                    } else {
+                        Ok(None)
+                    };
+                    match marker_probe {
+                        Ok(managed) => {
+                            let marker_ok = managed != Some(false);
+                            if current == expected && marker_ok {
+                                return Some(true);
+                            }
+                            if !wait_for_match {
+                                return Some(false);
+                            }
+                            saw_ok = true;
+                            last_err = None;
+                            if attempt + 1 < tries {
+                                std::thread::sleep(Duration::from_millis(delay_ms));
+                            }
+                        }
+                        Err(err) => {
+                            last_err = Some(err);
+                            if attempt + 1 < tries {
+                                std::thread::sleep(Duration::from_millis(delay_ms));
+                            }
+                        }
                     }
                 }
                 Err(err) => {
@@ -1414,11 +1464,11 @@ impl TunBackend for LinuxTunBackend {
                 // empty server list so the helper restores the exact pre-TUN
                 // raw-byte backup (preserving search/domain/options, %scope,
                 // and >4 nameservers).
-                match self.host.dns_servers(&service) {
-                    Ok(current)
-                        if current == expected
-                            && self.host.resolv_conf_is_managed() != Some(false) =>
-                    {
+                match (
+                    self.host.dns_servers(&service),
+                    self.host.resolv_conf_is_managed(),
+                ) {
+                    (Ok(current), Ok(managed)) if current == expected && managed != Some(false) => {
                         match self.coordinator.set_dns(&service, &[]) {
                             Ok(()) => {
                                 if let Err(err) =
@@ -1435,7 +1485,7 @@ impl TunBackend for LinuxTunBackend {
                             }
                         }
                     }
-                    Ok(_) => {
+                    (Ok(_), Ok(_)) => {
                         record_restore_error(
                             &mut restore_error,
                             TunError::new(
@@ -1444,7 +1494,7 @@ impl TunBackend for LinuxTunBackend {
                             ),
                         );
                     }
-                    Err(err) => {
+                    (Err(err), _) | (_, Err(err)) => {
                         record_restore_error(&mut restore_error, err);
                     }
                 }
@@ -1491,13 +1541,7 @@ impl TunBackend for LinuxTunBackend {
             }
             Err(err) => return Err(err),
         }
-        let refreshed = self
-            .journal_path
-            .as_deref()
-            .and_then(|p| TunJournal::load(p).ok().flatten())
-            .map(|j| AppliedTun::from_journal(&j))
-            .unwrap_or(applied);
-        let health = self.verify(&refreshed)?;
+        let health = self.verify(&applied)?;
         if health.nothing_owned {
             Ok(RecoveryOutcome::Cleaned)
         } else {
@@ -1664,5 +1708,31 @@ mod parsing_tests {
             parse_resolv_conf_servers(conf),
             vec!["192.168.1.1", "2001:4860:4860::8888"]
         );
+    }
+
+    #[test]
+    fn linux_interface_linkdown_checks_carrier_and_operstate() {
+        let dir = std::env::temp_dir().join(format!(
+            "ice-tun-linux-linkdown-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("eth0")).unwrap();
+        std::fs::write(dir.join("eth0/carrier"), "0\n").unwrap();
+        std::fs::write(dir.join("eth0/operstate"), "down\n").unwrap();
+        assert!(linux_interface_is_linkdown_at(&dir, "eth0"));
+
+        std::fs::create_dir_all(dir.join("wlp2s0")).unwrap();
+        std::fs::write(dir.join("wlp2s0/carrier"), "1\n").unwrap();
+        std::fs::write(dir.join("wlp2s0/operstate"), "up\n").unwrap();
+        assert!(!linux_interface_is_linkdown_at(&dir, "wlp2s0"));
+
+        std::fs::create_dir_all(dir.join("ppp0")).unwrap();
+        std::fs::write(dir.join("ppp0/operstate"), "unknown\n").unwrap();
+        assert!(!linux_interface_is_linkdown_at(&dir, "ppp0"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1170,14 +1170,12 @@ mod imp {
     }
 
     /// Header written at the top of a managed static `/etc/resolv.conf`.
-    pub use ice_tun_helper_proto::install_paths::MANAGED_RESOLV_CONF_MARKER;
+    pub use ice_tun_helper_proto::install_paths::{
+        is_managed_resolv_conf, MANAGED_RESOLV_CONF_MARKER,
+    };
 
     #[cfg(target_os = "linux")]
     const LINUX_RESOLV_CONF_SERVICE: &str = "resolv.conf";
-
-    fn is_managed_resolv_conf(bytes: &[u8]) -> bool {
-        bytes.starts_with(MANAGED_RESOLV_CONF_MARKER.as_bytes())
-    }
 
     fn ensure_not_symlink(path: &Path) -> Result<(), TunError> {
         match std::fs::symlink_metadata(path) {
