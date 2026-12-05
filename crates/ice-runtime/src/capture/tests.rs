@@ -648,6 +648,11 @@ fn enable_tun_fail_closed_when_apply_mutated_but_failed() {
         "an unverified mutation must fail closed"
     );
     assert_eq!(c.active_backend(), TrafficCapture::Inactive);
+    assert_eq!(
+        core.state().status,
+        CoreStatus::Stopped,
+        "must not restart Diagnostic core while TUN recovery is outstanding"
+    );
     let journal = TunJournal::load(&paths.tun_state()).unwrap().unwrap();
     assert!(
         journal.interface_name.is_some(),
@@ -661,9 +666,11 @@ fn enable_tun_fail_closed_when_apply_mutated_but_failed() {
         .expect_err("retry before recovery");
     assert_eq!(err.code, ErrorCode::TunRecoveryRequired.as_str());
 
-    // Recovery converges the journal and re-enables capture.
+    // Recovery converges the journal; once the Diagnostic core is started
+    // again, TUN capture can be re-enabled.
     c.recover(&mut core).expect("recover");
     assert_eq!(c.tun_status(), TunStatus::Disabled);
+    core.status.set(CoreStatus::Running);
     {
         let mut backend = c.backend.lock().unwrap();
         let fake = backend
@@ -1400,5 +1407,36 @@ fn recover_foreign_journal_fails_closed_with_warning() {
     );
     assert_eq!(c.tun_status(), TunStatus::RecoveryRequired);
     assert_eq!(c.active_backend(), TrafficCapture::Inactive);
+    let _ = fs::remove_dir_all(paths.root());
+}
+
+#[test]
+fn recover_keeps_system_proxy_active_across_recovery_required() {
+    let paths = temp_paths("recover-keep-proxy");
+    let mut stuck = FakeTunBackend::new(OWNER);
+    stuck.faults.fail_restore_after_mutations = Some(0);
+    let c = CaptureController::with_backend_for_tests(paths.clone(), Box::new(stuck));
+    let mut journal = TunJournal::new("t-stuck".into(), c.owner.clone());
+    journal
+        .record(
+            &paths.tun_state(),
+            JournalState::Applied,
+            steps::VERIFY_APPLIED,
+            |j| {
+                j.interface_name = Some("utun420".into());
+            },
+        )
+        .unwrap();
+    c.set_system_proxy_active().unwrap();
+    seed_applied_proxy(&paths);
+
+    let mut core = TrackCore::running();
+    let _ = c.recover(&mut core);
+    assert_eq!(c.tun_status(), TunStatus::RecoveryRequired);
+    assert_eq!(
+        c.active_backend(),
+        TrafficCapture::SystemProxy,
+        "TUN RecoveryRequired must not clear an active SystemProxy backend"
+    );
     let _ = fs::remove_dir_all(paths.root());
 }

@@ -357,7 +357,7 @@ pub(super) fn save_settings_inner_with_autostart(
             *cache = None;
         }
         match transition_res {
-            Ok(()) => {
+            Ok(true) => {
                 clear_transient_recovery_warnings(state);
                 if previous_for_apply.probe_exit_ip != committed.probe_exit_ip {
                     super::exit_probe::clear();
@@ -370,6 +370,16 @@ pub(super) fn save_settings_inner_with_autostart(
                 drop(_orch);
                 broadcast_state_change(app);
                 return Ok(());
+            }
+            Ok(false) => {
+                clear_transient_recovery_warnings(state);
+                if previous_for_apply.probe_exit_ip != committed.probe_exit_ip {
+                    super::exit_probe::clear();
+                }
+                let res = apply_after_change(app, state, &committed, &previous_for_apply);
+                drop(_orch);
+                broadcast_state_change(app);
+                return res;
             }
             Err(err) => {
                 if running {
@@ -423,7 +433,7 @@ pub(super) fn save_settings_inner_with_autostart(
         drop(proxy);
         drop(core);
         match transition_res {
-            Ok(()) => {
+            Ok(_) => {
                 if previous_for_apply.probe_exit_ip != settings.probe_exit_ip {
                     super::exit_probe::clear();
                 }
@@ -453,7 +463,22 @@ pub(super) fn save_settings_inner_with_autostart(
         // settings persisted on disk.
         let res = apply_after_change(app, state, &settings, &previous_for_apply);
         if res.is_ok() {
-            persist_settings(&state.paths.settings(), &settings, host_platform())?;
+            if let Err(commit_err) =
+                persist_settings(&state.paths.settings(), &settings, host_platform())
+            {
+                let rollback_res = apply_after_change(app, state, &previous_for_apply, &settings);
+                drop(_orch);
+                broadcast_state_change(app);
+                return match rollback_res {
+                    Ok(()) => Err(commit_err),
+                    Err(rollback_err) => Err(AppError::new(
+                        ErrorCode::TunRecoveryRequired,
+                        format!(
+                            "settings commit failed ({commit_err}) and TUN rollback failed ({rollback_err})"
+                        ),
+                    )),
+                };
+            }
             if previous_for_apply.probe_exit_ip != settings.probe_exit_ip {
                 super::exit_probe::clear();
             }

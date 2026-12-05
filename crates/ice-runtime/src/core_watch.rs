@@ -20,60 +20,62 @@ const DNS_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// Uses `try_lock` on the orchestrate mutex so start/stop/apply are never blocked by
 /// `networksetup` restore or TUN cleanup. Skips when a mutation is in flight (watchdog retries).
 pub fn reconcile_unexpected_core_exit(state: &AppState) {
-    // Hold one orchestrate guard across reaping and capture teardown so a
-    // concurrent start/stop cannot interleave between reap and restore.
-    let Ok(_orch) = state.orchestrate.try_lock() else {
-        return;
-    };
-    let (reaped, needs_restore) = {
-        let Ok(mut core) = state.core.lock() else {
+    {
+        // Hold one orchestrate guard across reaping and capture teardown so a
+        // concurrent start/stop cannot interleave between reap and restore.
+        let Ok(_orch) = state.orchestrate.try_lock() else {
             return;
         };
-        let reaped = core.reap_exited_child(&state.paths.pid());
-        let needs_restore = reaped && core.state().status == CoreStatus::Error;
-        (reaped, needs_restore)
-    };
-
-    if !reaped {
-        return;
-    }
-
-    state.traffic.set_endpoints(None);
-    state.runtime_status.invalidate_probes();
-
-    if !needs_restore {
-        return;
-    }
-
-    // TUN capture was claimed: run the controller's idempotent release
-    // (journal + Diagnostic config) instead of the proxy-backup path.
-    if state.capture.active_backend() == TrafficCapture::Tun {
-        let settings = current_settings(&state.paths).unwrap_or_default();
-        let warning = {
+        let (reaped, needs_restore) = {
             let Ok(mut core) = state.core.lock() else {
                 return;
             };
-            state
-                .capture
-                .handle_unexpected_core_exit(&mut **core, &settings)
+            let reaped = core.reap_exited_child(&state.paths.pid());
+            let needs_restore = reaped && core.state().status == CoreStatus::Error;
+            (reaped, needs_restore)
         };
-        replace_transient_recovery_warning(state, warning);
-        return;
-    }
 
-    let warning = {
-        let Ok(proxy) = state.proxy.lock() else {
+        if !reaped {
             return;
-        };
-        restore_proxy_after_unexpected_core_exit(&state.paths, proxy.as_ref())
-    };
-    if let Ok(mut cache) = state.proxy_applied_cache.lock() {
-        *cache = None;
+        }
+
+        state.traffic.set_endpoints(None);
+
+        if needs_restore {
+            // TUN capture was claimed: run the controller's idempotent release
+            // (journal + Diagnostic config) instead of the proxy-backup path.
+            if state.capture.active_backend() == TrafficCapture::Tun {
+                let settings = current_settings(&state.paths).unwrap_or_default();
+                let warning = {
+                    let Ok(mut core) = state.core.lock() else {
+                        return;
+                    };
+                    state
+                        .capture
+                        .handle_unexpected_core_exit(&mut **core, &settings)
+                };
+                replace_transient_recovery_warning(state, warning);
+            } else {
+                let warning = {
+                    let Ok(proxy) = state.proxy.lock() else {
+                        return;
+                    };
+                    restore_proxy_after_unexpected_core_exit(&state.paths, proxy.as_ref())
+                };
+                if let Ok(mut cache) = state.proxy_applied_cache.lock() {
+                    *cache = None;
+                }
+                if warning.is_none()
+                    && !proxy_backup_indicates_ownership(&state.paths.proxy_backup())
+                {
+                    let _ = state.capture.set_inactive_after_proxy_restore();
+                }
+                replace_transient_recovery_warning(state, warning);
+            }
+        }
     }
-    if warning.is_none() && !proxy_backup_indicates_ownership(&state.paths.proxy_backup()) {
-        let _ = state.capture.set_inactive_after_proxy_restore();
-    }
-    replace_transient_recovery_warning(state, warning);
+    state.runtime_status.invalidate_probes();
+    state.runtime_status.request_refresh();
 }
 
 /// While TUN capture is active, self-heal a drifted system DNS after wake /
@@ -285,6 +287,7 @@ mod tests {
             launch_proxy_restore_attempted: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),
+            launch_bootstrap_lock: std::sync::Mutex::new(()),
             live_cache: crate::application::LiveCache::default(),
         })
     }

@@ -127,8 +127,8 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
     {
         return Ok(());
     }
-    crate::helper_install::refuse_while_tun_active(state, true)?;
     let _elevation = crate::helper_install::begin_elevation()?;
+    crate::helper_install::refuse_while_tun_active(state, true)?;
     let install_args = vec![
         "--install".to_string(),
         "--data".to_string(),
@@ -188,8 +188,8 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
 
 #[cfg(target_os = "windows")]
 pub fn remove_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Result<(), AppError> {
-    crate::helper_install::refuse_while_tun_active(state, false)?;
     let _elevation = crate::helper_install::begin_elevation()?;
+    crate::helper_install::refuse_while_tun_active(state, false)?;
     let (launcher, _) = tun_task_paths(app, state)?;
     if !ice_tun_sys::tun_task_exists() && !launcher.is_file() {
         return Ok(());

@@ -542,9 +542,9 @@ fn wait_for_helper_ready(data_dir: &Path) -> Result<(), AppError> {
 // is not evidence the installed copy is old.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-type FileSig = Option<(SystemTime, u64)>;
+type FileSig = (SystemTime, u64);
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-type CachedDigest = Option<(FileSig, Option<String>)>;
+type CachedDigest = Option<(FileSig, String)>;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 static BUNDLE_CORE_SHA: OnceLock<Option<String>> = OnceLock::new();
@@ -557,7 +557,7 @@ static INSTALLED_HELPER_SHA: Mutex<CachedDigest> = Mutex::new(None);
 static HELPER_REFRESH: Mutex<()> = Mutex::new(());
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn digest_file_sig(path: &Path) -> FileSig {
+fn digest_file_sig(path: &Path) -> Option<FileSig> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -567,23 +567,48 @@ fn digest_file_sig(path: &Path) -> FileSig {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn cached_file_sha(slot: &Mutex<CachedDigest>, path: &Path) -> Option<String> {
-    let sig = digest_file_sig(path);
+    let Some(quick_sig) = digest_file_sig(path) else {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        return None;
+    };
     {
         let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_sig, cached_hash)) = guard.as_ref() {
-            if *cached_sig == sig {
-                return cached_hash.clone();
+            if *cached_sig == quick_sig {
+                return Some(cached_hash.clone());
             }
         }
     }
-    let value = if sig.is_some() {
-        sha256_of_file(path)
-    } else {
-        None
-    };
+    // Open once and read metadata from the same descriptor so sig and digest
+    // describe the exact same file; never cache transient read errors.
+    let (file_sig, digest) = sha256_and_sig_of_file(path)?;
     let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some((sig, value.clone()));
-    value
+    *guard = Some((file_sig, digest.clone()));
+    Some(digest)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sha256_and_sig_of_file(path: &Path) -> Option<(FileSig, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let sig = (meta.modified().ok()?, meta.len());
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some((sig, format!("{:x}", hasher.finalize())))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -764,8 +789,8 @@ pub fn install_helper_inner(
             "helper install is only supported on macOS and Linux",
         ));
     }
-    refuse_while_tun_active(state, true)?;
     let _elevation = begin_elevation()?;
+    refuse_while_tun_active(state, true)?;
     let (helper, core) = resolve_install_inputs(host)?;
     let data_dir = state.paths.root();
     if !host.interactive_elevation() {
@@ -843,8 +868,8 @@ pub fn uninstall_helper_inner(
             "helper uninstall is only supported on macOS and Linux",
         ));
     }
-    refuse_while_tun_active(state, false)?;
     let _elevation = begin_elevation()?;
+    refuse_while_tun_active(state, false)?;
     // Prefer the installed root copy; fall back to the bundled binary.
     let installed_helper = PathBuf::from(ice_tun_sys::install_paths::HELPER_BIN_DEST);
     let data_dir = state.paths.root();

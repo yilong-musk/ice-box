@@ -171,6 +171,42 @@ impl CaptureController {
         }
     }
 
+    fn mark_tun_recovery_required(&self, err: &AppError) -> Result<(), AppError> {
+        if self.active_backend() == TrafficCapture::SystemProxy
+            || proxy_backup_indicates_ownership(&self.paths.proxy_backup())
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| lock_poisoned("capture state"))?;
+            inner.active = TrafficCapture::SystemProxy;
+            inner.tun_status = TunStatus::RecoveryRequired;
+            inner.tun_error = Some(err.clone());
+            inner.transition_id = None;
+            Ok(())
+        } else {
+            self.fail_transition(TunStatus::RecoveryRequired, err)
+        }
+    }
+
+    fn ensure_diagnostic_core_running(
+        &self,
+        settings: &AppSettings,
+        core: &mut dyn CoreHandle,
+        binary: PathBuf,
+    ) -> Result<(), AppError> {
+        let changed = self.rewrite_config(settings, CaptureIntent::Diagnostic)?;
+        if core.state().status != CoreStatus::Running || changed {
+            if core.state().status == CoreStatus::Running {
+                let _ = core.stop(&self.paths.pid());
+                let _ = wait_for_core_ports_released(settings);
+            }
+            let core_paths = build_core_paths(&self.paths, settings, binary)?;
+            core.start(&core_paths).map_err(AppError::from)?;
+        }
+        Ok(())
+    }
+
     /// Recovery (inside the orchestration lock, `docs/tun.md`): discard an
     /// interrupted settings transaction, then run the journal recovery
     /// driver. Never enables capture. Returns a UI warning when anything
@@ -202,7 +238,7 @@ impl CaptureController {
                         ErrorCode::TunRecoveryRequired,
                         format!("TUN recovery could not be verified ({})", app_err.message),
                     );
-                    let _ = self.fail_transition(TunStatus::RecoveryRequired, &recovery_err);
+                    let _ = self.mark_tun_recovery_required(&recovery_err);
                     return Err(recovery_err);
                 }
             }
@@ -215,7 +251,9 @@ impl CaptureController {
                 // Diagnostic config so a later automatic core start can never
                 // recreate TUN from a stale runtime file.
                 if outcome == RecoveryOutcome::Cleaned {
-                    if self.active_backend() == TrafficCapture::Tun {
+                    if self.active_backend() == TrafficCapture::Tun
+                        || core.state().status == CoreStatus::Error
+                    {
                         let _ = core.stop(&self.paths.pid());
                     }
                     let settings =
@@ -242,30 +280,15 @@ impl CaptureController {
                     ErrorCode::TunRecoveryRequired,
                     "TUN journal belongs to another installation; manual cleanup is required before enabling capture",
                 );
-                if self.active_backend() == TrafficCapture::SystemProxy
-                    || proxy_backup_indicates_ownership(&self.paths.proxy_backup())
-                {
-                    let mut inner = self
-                        .inner
-                        .lock()
-                        .map_err(|_| lock_poisoned("capture state"))?;
-                    inner.active = TrafficCapture::SystemProxy;
-                    inner.tun_status = TunStatus::RecoveryRequired;
-                    inner.tun_error = Some(err);
-                    inner.transition_id = None;
-                } else {
-                    let _ = self.fail_transition(TunStatus::RecoveryRequired, &err);
-                }
+                let _ = self.mark_tun_recovery_required(&err);
                 warnings.push(UiMessage::new("recover.tunCleanupRetry"));
             }
             RecoveryOutcome::RecoveryRequired => {
-                let _ = self.fail_transition(
-                    TunStatus::RecoveryRequired,
-                    &AppError::new(
-                        ErrorCode::TunRecoveryRequired,
-                        "TUN cleanup unconfirmed; new TUN activation is blocked",
-                    ),
+                let err = AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    "TUN cleanup unconfirmed; new TUN activation is blocked",
                 );
+                let _ = self.mark_tun_recovery_required(&err);
                 warnings.push(UiMessage::new("recover.tunCleanupRetry"));
             }
         }
@@ -276,8 +299,9 @@ impl CaptureController {
     /// active, or a TUN topology change that keeps it enabled (`docs/tun.md`).
     /// Writes the pending record first and commits `settings.json` only after
     /// the new backend is healthy; on failure it rolls back, and an uncertain
-    /// rollback leaves both backends disabled in `RecoveryRequired`. When the
-    /// active backend already matches the candidate, no transition runs.
+    /// rollback leaves both backends disabled in `RecoveryRequired`. Returns
+    /// `Ok(true)` when a backend transition ran, or `Ok(false)` when the active
+    /// backend already matched the candidate and only settings were persisted.
     pub fn transition_tun_settings(
         &self,
         previous: &AppSettings,
@@ -285,7 +309,7 @@ impl CaptureController {
         core: &mut dyn CoreHandle,
         proxy: &dyn SystemProxy,
         binary: PathBuf,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         // Pre-reconcile the candidate against the active profile so
         // `generate_config` never persists settings mid-transition.
         let candidate = self.reconciled_candidate(candidate);
@@ -308,7 +332,7 @@ impl CaptureController {
         if !transition_needed {
             save_settings_for(&self.paths.settings(), &candidate, host_platform())?;
             let _ = fs::remove_file(self.paths.pending_settings());
-            return Ok(());
+            return Ok(false);
         }
 
         if active == TrafficCapture::SystemProxy && !previous.tun.enabled && candidate.tun.enabled {
@@ -362,7 +386,7 @@ impl CaptureController {
                 match save_settings_for(&self.paths.settings(), &committed, host_platform()) {
                     Ok(()) => {
                         let _ = fs::remove_file(self.paths.pending_settings());
-                        Ok(())
+                        Ok(true)
                     }
                     Err(commit_err) => {
                         // settings.json could not be committed: roll the
@@ -438,17 +462,10 @@ impl CaptureController {
             TrafficCapture::Inactive => {}
         }
         if previous.tun.enabled {
+            self.ensure_diagnostic_core_running(previous, core, binary.clone())?;
             self.enable_tun(previous, core, binary).map(|_| ())
         } else if previous_active == TrafficCapture::SystemProxy {
-            let changed = self.rewrite_config(previous, CaptureIntent::Diagnostic)?;
-            if core.state().status != CoreStatus::Running || changed {
-                if core.state().status == CoreStatus::Running {
-                    let _ = core.stop(&self.paths.pid());
-                    let _ = wait_for_core_ports_released(previous);
-                }
-                let core_paths = build_core_paths(&self.paths, previous, binary)?;
-                core.start(&core_paths).map_err(AppError::from)?;
-            }
+            self.ensure_diagnostic_core_running(previous, core, binary)?;
             self.enable_system_proxy(previous, core, proxy)
         } else {
             Ok(())
@@ -499,9 +516,9 @@ impl CaptureController {
                 // journal before attempting the old configuration; otherwise
                 // the fail-closed activation guard would block the rollback.
                 let rollback = match self.recover(core) {
-                    Ok(_) if self.tun_status() != TunStatus::RecoveryRequired => {
-                        self.enable_tun(previous, core, binary)
-                    }
+                    Ok(_) if self.tun_status() != TunStatus::RecoveryRequired => self
+                        .ensure_diagnostic_core_running(previous, core, binary.clone())
+                        .and_then(|()| self.enable_tun(previous, core, binary)),
                     Ok(_) => Err(AppError::new(
                         ErrorCode::TunRecoveryRequired,
                         "TUN recovery remains unverified after apply failure",
@@ -553,17 +570,10 @@ impl CaptureController {
             }
         }
         if previous.tun.enabled {
+            self.ensure_diagnostic_core_running(previous, core, binary.clone())?;
             self.enable_tun(previous, core, binary).map(|_| ())
         } else if previous_active == TrafficCapture::SystemProxy {
-            let changed = self.rewrite_config(previous, CaptureIntent::Diagnostic)?;
-            if core.state().status != CoreStatus::Running || changed {
-                if core.state().status == CoreStatus::Running {
-                    let _ = core.stop(&self.paths.pid());
-                    let _ = wait_for_core_ports_released(previous);
-                }
-                let core_paths = build_core_paths(&self.paths, previous, binary)?;
-                core.start(&core_paths).map_err(AppError::from)?;
-            }
+            self.ensure_diagnostic_core_running(previous, core, binary)?;
             self.enable_system_proxy(previous, core, proxy)
         } else {
             Ok(())

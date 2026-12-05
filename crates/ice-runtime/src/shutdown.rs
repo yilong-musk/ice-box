@@ -150,6 +150,9 @@ pub(crate) fn graceful_stop_locked(state: &AppState, binary: PathBuf) -> Result<
                 *cache = None;
             }
             replace_transient_recovery_warning(state, Some(err.ui_message()));
+            if let Some(warning) = tun_warning {
+                crate::application::append_recovery_warning(state, warning);
+            }
             Err(err)
         }
         Err(err) => {
@@ -159,6 +162,12 @@ pub(crate) fn graceful_stop_locked(state: &AppState, binary: PathBuf) -> Result<
             // Stop did not finish; drop the collector if Clash API is gone so
             // the supervisor cannot keep retrying a dead port.
             detach_traffic_if_core_not_live(state, status);
+            if let Some(warning) = tun_warning {
+                replace_transient_recovery_warning(state, Some(warning));
+            }
+            if let Some(tun_err) = tun_err {
+                return Err(tun_err);
+            }
             Err(err)
         }
     }
@@ -323,6 +332,7 @@ mod tests {
             launch_proxy_restore_attempted: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),
+            launch_bootstrap_lock: std::sync::Mutex::new(()),
             live_cache: crate::application::LiveCache::default(),
         }
     }
@@ -618,6 +628,102 @@ mod tests {
             .iter()
             .any(|msg| msg.key == "recover.tunShutdownUnconfirmed"));
 
+        let _ = std::fs::remove_dir_all(state.paths.root());
+    }
+
+    #[test]
+    fn graceful_stop_surfaces_tun_error_and_warning_when_core_stop_also_fails() {
+        use ice_tun_sys::fake::FakeTunBackend;
+
+        struct TunStopFailCore {
+            status: CoreStatus,
+            fail_stop_after_enable: bool,
+        }
+        impl CoreHandle for TunStopFailCore {
+            fn state(&self) -> CoreState {
+                CoreState {
+                    status: self.status,
+                    message: None,
+                    inbound_host: Some("127.0.0.1".into()),
+                    inbound_port: Some(17890),
+                }
+            }
+            fn start(&mut self, _paths: &CorePaths) -> Result<(), CoreError> {
+                self.status = CoreStatus::Running;
+                Ok(())
+            }
+            fn stop(&mut self, _pid_path: &Path) -> Result<(), CoreError> {
+                if self.fail_stop_after_enable {
+                    return Err(CoreError::SpawnFailed("EPERM killing root core".into()));
+                }
+                self.status = CoreStatus::Stopped;
+                Ok(())
+            }
+            fn reload(&mut self, _paths: &CorePaths) -> Result<ReloadOutcome, CoreError> {
+                Ok(ReloadOutcome::Restarted)
+            }
+            fn adopt_external(&mut self, _pid: u32, _paths: &CorePaths) -> Result<(), CoreError> {
+                self.status = CoreStatus::Running;
+                self.fail_stop_after_enable = true;
+                Ok(())
+            }
+            fn clear_needs_proxy_restore(&mut self) {}
+            fn needs_proxy_restore(&self) -> bool {
+                false
+            }
+            fn reclaim_orphan_pid(&mut self, _p: &Path, _b: &[&Path]) -> Result<(), CoreError> {
+                Ok(())
+            }
+            fn reap_exited_child(&mut self, _p: &Path) -> bool {
+                false
+            }
+        }
+
+        let mut state = temp_state_with_core(
+            "tun-and-core-stop-fail",
+            Box::new(OkProxy),
+            Box::new(TunStopFailCore {
+                status: CoreStatus::Running,
+                fail_stop_after_enable: false,
+            }),
+        );
+        let mut backend = FakeTunBackend::new("ice-box:test");
+        backend.faults.fail_restore_after_mutations = Some(0);
+        state.capture =
+            CaptureController::with_backend_for_tests(state.paths.clone(), Box::new(backend));
+
+        let settings = ice_config::AppSettings {
+            mixed_port: 17890,
+            clash_api_port: 19090,
+            tun: ice_config::TunSettings {
+                enabled: true,
+                interface_name: Some("utun420".into()),
+                dns_hijack: false,
+                ..ice_config::TunSettings::default()
+            },
+            ..ice_config::AppSettings::default()
+        };
+        let mock_binary = state.paths.root().join("mock-sing-box");
+        std::fs::write(&mock_binary, b"mock").unwrap();
+        std::fs::write(state.paths.config(), b"{}").unwrap();
+        {
+            let mut core = state.core.lock().unwrap();
+            state
+                .capture
+                .enable_tun(&settings, &mut **core, mock_binary.clone())
+                .expect("enable tun");
+        }
+
+        let err = graceful_stop(&state, mock_binary).expect_err("must return TUN error");
+        assert_eq!(err.code, ErrorCode::TunRecoveryRequired.as_str());
+        let warnings = state.proxy_recovery_warning.lock().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.key == "recover.tunShutdownUnconfirmed"),
+            "TUN shutdown warning must not be dropped when core.stop also fails: {warnings:?}"
+        );
+        drop(warnings);
         let _ = std::fs::remove_dir_all(state.paths.root());
     }
 }

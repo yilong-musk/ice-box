@@ -44,9 +44,34 @@ pub fn start_core_inner(app: &impl AppHost, state: &AppState) -> Result<(), AppE
 /// Start proxy service: ensure core is running on the Diagnostic config, then
 /// start the configured capture backend (system proxy or TUN, `docs/tun.md`).
 pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppError> {
-    let _orch = lock_orchestrate(state)?;
     ensure_start_is_allowed(state)?;
-    let mut settings = current_settings(&state.paths)?;
+    // Wait for `auto_start_on_launch` (including any stale helper refresh
+    // outside `orchestrate`) before racing recovery or core startup.
+    {
+        let _bootstrap = state
+            .launch_bootstrap_lock
+            .lock()
+            .map_err(|_| lock_poisoned("launch bootstrap"))?;
+    }
+    ensure_start_is_allowed(state)?;
+    // Run interactive elevation (Windows scheduled-task setup or macOS/Linux
+    // stale helper refresh) outside `orchestrate` so quit and status reads stay
+    // responsive while an OS authorization dialog is open.
+    let mut tun_elevation_checked = false;
+    let (_orch, mut settings) = loop {
+        if !tun_elevation_checked && current_settings(&state.paths)?.tun.enabled {
+            ensure_tun_elevation_inner(app, state)?;
+            tun_elevation_checked = true;
+        }
+        let orch = lock_orchestrate(state)?;
+        ensure_start_is_allowed(state)?;
+        let settings = current_settings(&state.paths)?;
+        if settings.tun.enabled && !tun_elevation_checked {
+            drop(orch);
+            continue;
+        }
+        break (orch, settings);
+    };
     {
         let mut core = state.core.lock().map_err(|_| lock_poisoned("core"))?;
         if core.state().status != CoreStatus::Running {
@@ -66,13 +91,8 @@ pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppErro
         }
     }
     if settings.tun.enabled {
-        // TUN path: on Windows, make sure the scheduled task exists (imported
-        // settings / auto-save can persist `tun.enabled` without the one-time
-        // UAC setup). On macOS and Linux, refresh an installed helper whose
-        // core or helper binary does not match this app. Then the controller
-        // stops the app-managed core and the backend starts the elevated one
-        // (adopted afterwards).
-        ensure_tun_elevation_inner(app, state)?;
+        // Elevation setup ran outside `orchestrate` above; refresh the backend
+        // to pick up any newly installed helper/task before enabling TUN.
         state.capture.refresh_backend()?;
         // Close the /traffic stream before stopping Diagnostic so macOS
         // loopback is not left in CLOSE_WAIT for the elevated core's bind.
@@ -219,6 +239,10 @@ pub fn auto_start_on_launch(
         }
     }
     let mut notify = Notify(orch_acquired);
+    let _bootstrap = state
+        .launch_bootstrap_lock
+        .lock()
+        .map_err(|_| lock_poisoned("launch bootstrap"))?;
     let orch = lock_orchestrate(state)?;
     if let Some(tx) = notify.0.take() {
         let _ = tx.send(());
@@ -366,6 +390,14 @@ pub fn restore_proxy_service_on_launch(
     app: &impl AppHost,
     state: &AppState,
 ) -> Result<(), AppError> {
+    // Wait for `auto_start_on_launch` (including any stale helper refresh that
+    // runs outside `orchestrate`) before checking or enabling launch capture.
+    {
+        let _bootstrap = state
+            .launch_bootstrap_lock
+            .lock()
+            .map_err(|_| lock_poisoned("launch bootstrap"))?;
+    }
     if !take_launch_proxy_restore(state)? {
         return Ok(());
     }

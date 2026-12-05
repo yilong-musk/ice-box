@@ -151,6 +151,9 @@ pub struct CaptureController {
     owner: String,
     resource_dir: Option<PathBuf>,
     backend: Mutex<Box<dyn TunBackend + Send>>,
+    /// Serializes `refresh_backend()` so concurrent callers cannot overwrite
+    /// a freshly created backend with an older one.
+    refresh_lock: Mutex<()>,
     /// Cached static capability report. Reads never take the backend lock, so
     /// status polls cannot queue behind a transition (the backend mutex is
     /// held for the whole enable/disable convergence window).
@@ -280,6 +283,7 @@ impl CaptureController {
             owner,
             resource_dir,
             backend: Mutex::new(backend),
+            refresh_lock: Mutex::new(()),
             capability: Mutex::new(capability),
             inner: Mutex::new(CaptureInner {
                 active: TrafficCapture::Inactive,
@@ -337,6 +341,7 @@ impl CaptureController {
             owner,
             resource_dir: None,
             backend: Mutex::new(backend),
+            refresh_lock: Mutex::new(()),
             capability: Mutex::new(capability),
             inner: Mutex::new(CaptureInner {
                 active: TrafficCapture::Inactive,
@@ -386,6 +391,10 @@ impl CaptureController {
         if self.injected_backend {
             return Ok(());
         }
+        let _refresh = self
+            .refresh_lock
+            .lock()
+            .map_err(|_| lock_poisoned("capture refresh"))?;
         {
             let inner = self
                 .inner

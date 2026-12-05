@@ -173,6 +173,10 @@ pub struct AppState {
     pub clash_live_mode_cache: Mutex<bool>,
     /// The UI's post-paint capture restore runs once per process.
     pub launch_proxy_restore_attempted: Arc<AtomicBool>,
+    /// Held across `auto_start_on_launch` (including helper refresh outside
+    /// `orchestrate`) so `restore_proxy_service_on_launch` waits for launch
+    /// recovery and core start without blocking quit or status reads.
+    pub launch_bootstrap_lock: Mutex<()>,
     /// Shared Clash group cache, Home interest flag, and the slow memory sample.
     pub live_cache: application::LiveCache,
 }
@@ -225,6 +229,7 @@ impl AppState {
             tun_task_cache: Mutex::new(None),
             clash_live_mode_cache: Mutex::new(true),
             launch_proxy_restore_attempted: Arc::new(AtomicBool::new(false)),
+            launch_bootstrap_lock: Mutex::new(()),
             live_cache: application::LiveCache::default(),
         }))
     }

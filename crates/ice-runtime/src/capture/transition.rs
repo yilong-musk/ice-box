@@ -359,6 +359,13 @@ impl CaptureController {
             return Err(app_err);
         }
 
+        // Publish `Preparing` *before* reading `elevation_in_flight()` so
+        // concurrent elevation (`begin_elevation()` then `refuse_while_tun_active`)
+        // cannot slip past both guards (Dekker mutual exclusion).
+        let transition_id = Uuid::new_v4().to_string();
+        self.begin_transition(TunStatus::Preparing, transition_id)?;
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+
         if crate::helper_install::elevation_in_flight() {
             let app_err = AppError::new(
                 ErrorCode::TunApplyFailed,
@@ -371,10 +378,10 @@ impl CaptureController {
         // Reclaim a leftover root-owned core before a new capture (idempotent); it
         // would otherwise hold the inbound / Clash API ports and fail the start.
         // Runs after the active-backend checks, so a live TUN is never stopped.
-        backend.stop_elevated_core().map_err(map_tun)?;
-
-        let transition_id = Uuid::new_v4().to_string();
-        self.begin_transition(TunStatus::Preparing, transition_id)?;
+        if let Err(err) = backend.stop_elevated_core().map_err(map_tun) {
+            let _ = self.fail_transition(TunStatus::Error, &err);
+            return Err(err);
+        }
 
         let result = self.enable_tun_inner(settings, core, binary.clone(), &mut **backend);
         match result {
@@ -387,11 +394,11 @@ impl CaptureController {
             }
             Err(err) => {
                 let outstanding = self.journal_has_outstanding_records().unwrap_or(true);
-                // Fail closed: no backend claimed. If the app-managed core was
-                // released, wait briefly for CLOSE_WAIT sockets to drain and
-                // bring it back on the Diagnostic config (best effort) so the
-                // previous service state is restored.
-                if core.state().status == CoreStatus::Stopped {
+                // Fail closed: no backend claimed. Only restart the app-managed
+                // Diagnostic core when no TUN mutation is outstanding — otherwise
+                // an elevated core / TUN routes may still be alive and restarting
+                // Diagnostic would race its ports or obscure RecoveryRequired.
+                if !outstanding && core.state().status == CoreStatus::Stopped {
                     let _ = self.rewrite_config(settings, CaptureIntent::Diagnostic);
                     let core_paths = build_core_paths_best_effort(&self.paths, settings, binary);
                     if !wait_for_core_ports_released(settings) {
