@@ -302,6 +302,28 @@ function demoConnections(): ConnectionsResponse {
   };
 }
 
+/** Matches `HOME_CONNECTION_LIMIT` in ice-runtime. The Home card scrolls these. */
+const HOME_CONNECTION_LIMIT = 100;
+
+function demoConnectionStats(): ConnectionStats {
+  const live = demoConnections();
+  const connections = [...live.connections]
+    .sort(
+      (a, b) =>
+        b.upload + b.download - (a.upload + a.download) ||
+        (b.start_ms ?? 0) - (a.start_ms ?? 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    )
+    .slice(0, HOME_CONNECTION_LIMIT);
+  return {
+    running: live.running,
+    count: live.connections.length,
+    upload_total: live.upload_total,
+    download_total: live.download_total,
+    connections,
+  };
+}
+
 function closeDemoConnections(match: (live: LiveDemoConnection) => boolean): void {
   const now = demoNowMs();
   for (const live of liveDemoConnections()) {
@@ -777,8 +799,7 @@ export const api = {
   },
   async getConnectionStats(): Promise<ConnectionStats> {
     await delay(40);
-    const { running: live, connections, upload_total, download_total } = demoConnections();
-    return { running: live, count: connections.length, upload_total, download_total };
+    return demoConnectionStats();
   },
   async closeConnection(id: string): Promise<void> {
     await delay(40);

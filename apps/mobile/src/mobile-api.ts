@@ -83,6 +83,7 @@ export const api = {
     count: 0,
     upload_total: 0,
     download_total: 0,
+    connections: [],
   }),
   closeConnection: async () => {},
   closeAllConnections: async () => {},

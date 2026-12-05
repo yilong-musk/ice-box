@@ -191,6 +191,7 @@ vi.mock("./api/client", () => ({
       count: 0,
       upload_total: 0,
       download_total: 0,
+      connections: [],
     }),
     listConnections: vi.fn().mockResolvedValue({
       running: true,

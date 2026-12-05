@@ -103,9 +103,8 @@ export const en = {
   "home.retryRecovery": "Retry Recovery",
   "home.proxyStatus": "Proxy Status",
   "home.inboundTitle": "Inbound",
-  "home.outboundTitle": "Landing probe",
+  "home.outboundTitle": "Exit",
   "home.outboundTyped": "{tag} ({type})",
-  "home.outbound.node": "Node",
   "home.outbound.ip": "Exit IP",
   "home.landing.probing": "Probing…",
   "home.landing.off": "Off",
@@ -131,8 +130,8 @@ export const en = {
     "System proxy and TUN capture are not supported on this platform",
   "home.modeAria": "Outbound Mode",
   "home.tunMode": "TUN Mode",
+  "home.allowLan": "Allow LAN",
   "home.trafficTitle": "Traffic",
-  "home.trafficDesc": "Up/down over the last 60 seconds",
   "home.stats.connections": "Connections",
   "home.stats.upload": "Total Upload",
   "home.stats.download": "Total Download",
@@ -466,8 +465,6 @@ export const en = {
     "A live up/down curve appears after the proxy service starts (last {n} seconds).",
   "traffic.samplingInterrupted": "Sampling interrupted: {error}",
   "traffic.chartAria": "Up/down traffic curve",
-  "traffic.peak":
-    "Peak scale {rate} · last {n} seconds (continuous background sampling)",
 
   // --- validation ---
   "validation.listen": "must be a loopback address (127.0.0.1, localhost or ::1)",

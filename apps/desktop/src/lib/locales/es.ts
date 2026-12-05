@@ -104,9 +104,8 @@ export const es: Record<MessageKey, string> = {
   "home.retryRecovery": "Reintentar recuperación",
   "home.proxyStatus": "Estado del proxy",
   "home.inboundTitle": "Entrada",
-  "home.outboundTitle": "Sondeo de salida",
+  "home.outboundTitle": "Salida",
   "home.outboundTyped": "{tag} ({type})",
-  "home.outbound.node": "Nodo",
   "home.outbound.ip": "IP de salida",
   "home.landing.probing": "Sondeando…",
   "home.landing.off": "Desactivado",
@@ -133,8 +132,8 @@ export const es: Record<MessageKey, string> = {
     "El proxy del sistema y la captura por TUN no son compatibles con esta plataforma",
   "home.modeAria": "Modo de salida",
   "home.tunMode": "Modo TUN",
+  "home.allowLan": "Compartir LAN",
   "home.trafficTitle": "Tráfico",
-  "home.trafficDesc": "Subida y bajada de los últimos 60 segundos",
   "home.stats.connections": "Conexiones",
   "home.stats.upload": "Subida total",
   "home.stats.download": "Bajada total",
@@ -475,8 +474,6 @@ export const es: Record<MessageKey, string> = {
     "Al iniciar el servicio proxy aparece una curva de subida y bajada en vivo (últimos {n} segundos).",
   "traffic.samplingInterrupted": "Muestreo interrumpido: {error}",
   "traffic.chartAria": "Curva de tráfico de subida y bajada",
-  "traffic.peak":
-    "Escala pico {rate} · últimos {n} segundos (muestreo continuo en segundo plano)",
 
   // --- validation ---
   "validation.listen": "debe ser una dirección loopback (127.0.0.1, localhost o ::1)",
