@@ -42,9 +42,12 @@ impl ProxyBackupFile {
 pub enum DiskProxyState {
     /// Valid file with `applied` and not `pending_apply`.
     Applied,
+    /// Valid file with `pending_apply` set (interrupted apply; still owns
+    /// recovery/exclusivity, but must not short-circuit live-applied checks).
+    PendingApply,
     /// Missing file, or valid file that is neither applied nor pending.
     NotApplied,
-    /// File exists and is unreadable/unparseable or still has `pending_apply`.
+    /// File exists and is unreadable or unparseable.
     /// Must not be treated as "off".
     Unknown,
 }
@@ -54,7 +57,7 @@ pub fn is_proxy_applied_on_disk(backup_path: &Path) -> bool {
     disk_proxy_state(backup_path) == DiskProxyState::Applied
 }
 
-/// `Applied` or `Unknown` — fail-closed ownership for TUN exclusivity / restore.
+/// `Applied`, `PendingApply`, or `Unknown` — fail-closed ownership for TUN exclusivity / restore.
 pub fn proxy_backup_indicates_ownership(backup_path: &Path) -> bool {
     !matches!(disk_proxy_state(backup_path), DiskProxyState::NotApplied)
 }
@@ -65,7 +68,7 @@ pub fn disk_proxy_state(backup_path: &Path) -> DiskProxyState {
     }
     match ProxyBackupFile::load(backup_path) {
         Ok(record) if record.applied && !record.pending_apply => DiskProxyState::Applied,
-        Ok(record) if record.pending_apply => DiskProxyState::Unknown,
+        Ok(record) if record.pending_apply => DiskProxyState::PendingApply,
         Ok(_) => DiskProxyState::NotApplied,
         Err(_) => DiskProxyState::Unknown,
     }
@@ -78,7 +81,7 @@ pub fn is_proxy_live_applied(
     endpoints: &ProxyEndpoints,
 ) -> bool {
     match disk_proxy_state(backup_path) {
-        DiskProxyState::NotApplied => false,
+        DiskProxyState::NotApplied | DiskProxyState::PendingApply => false,
         DiskProxyState::Unknown => proxy.live_matches_endpoints(endpoints).unwrap_or(false),
         DiskProxyState::Applied => {
             let Ok(record) = ProxyBackupFile::load(backup_path) else {
@@ -1027,23 +1030,45 @@ mod tests {
     }
 
     #[test]
-    fn pending_apply_reports_unknown_and_indicates_ownership() {
+    fn pending_apply_reports_pending_indicates_ownership_and_is_not_live() {
+        struct MatchingProxy;
+        impl SystemProxy for MatchingProxy {
+            fn backup(&self) -> Result<ProxyBackup, ProxySysError> {
+                Ok(ProxyBackup {
+                    enabled: true,
+                    http: Some("127.0.0.1:17890".into()),
+                    https: Some("127.0.0.1:17890".into()),
+                    socks: None,
+                    extra: serde_json::json!({}),
+                })
+            }
+            fn apply(&self, _endpoints: &ProxyEndpoints) -> Result<(), ProxySysError> {
+                Ok(())
+            }
+            fn restore(&self, _backup: &ProxyBackup) -> Result<(), ProxySysError> {
+                Ok(())
+            }
+        }
+
         let path = temp_backup_path("pending-ownership");
+        let endpoints = ProxyEndpoints {
+            http_host: "127.0.0.1".into(),
+            http_port: 17890,
+            socks_host: None,
+            socks_port: None,
+        };
         let seed = ProxyBackupFile {
             applied: false,
             pending_apply: true,
             applied_at: None,
-            endpoints: ProxyEndpoints {
-                http_host: "127.0.0.1".into(),
-                http_port: 17890,
-                socks_host: None,
-                socks_port: None,
-            },
+            endpoints: endpoints.clone(),
             backup: ProxyBackup::default(),
         };
         seed.save(&path).unwrap();
-        assert_eq!(disk_proxy_state(&path), DiskProxyState::Unknown);
+        assert_eq!(disk_proxy_state(&path), DiskProxyState::PendingApply);
         assert!(proxy_backup_indicates_ownership(&path));
+        assert!(!is_proxy_applied_on_disk(&path));
+        assert!(!is_proxy_live_applied(&MatchingProxy, &path, &endpoints));
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

@@ -507,7 +507,7 @@ impl SystemProxy for WindowsSystemProxy {
         let Some(winhttp) = state.winhttp else {
             return self.apply(endpoints);
         };
-        if state.connections.is_empty() {
+        if !state.connections.iter().any(|c| c.name.is_none()) {
             return self.apply(endpoints);
         }
         apply_live_with_rollback(

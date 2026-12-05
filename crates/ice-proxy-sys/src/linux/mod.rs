@@ -422,10 +422,21 @@ impl<R: LinuxCmdRunner> SystemProxy for LinuxSystemProxy<R> {
         endpoints: &ProxyEndpoints,
         backup: &ProxyBackup,
     ) -> Result<(), ProxySysError> {
+        let recorded = backup.extra.get("backend").and_then(|v| v.as_str());
         match &self.backend {
-            LinuxProxyBackend::Gnome => gnome::apply_with_backup(&self.runner, endpoints, backup),
+            LinuxProxyBackend::Gnome => {
+                if recorded == Some("gnome") && backup.extra.get("gnome").is_some() {
+                    gnome::apply_with_backup(&self.runner, endpoints, backup)
+                } else {
+                    gnome::apply(&self.runner, endpoints)
+                }
+            }
             LinuxProxyBackend::Kde(tools) => {
-                kde::apply_with_backup(&self.runner, tools, endpoints, backup)
+                if recorded == Some("kde") && backup.extra.get("kde").is_some() {
+                    kde::apply_with_backup(&self.runner, tools, endpoints, backup)
+                } else {
+                    kde::apply(&self.runner, tools, endpoints)
+                }
             }
             LinuxProxyBackend::Unsupported => Err(ProxySysError::NotImplemented("apply")),
         }

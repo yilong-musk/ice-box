@@ -165,7 +165,13 @@ impl TunJournal {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(libc::O_NOFOLLOW);
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         }
         let mut file = match opts.open(path) {
             Ok(file) => file,
@@ -183,6 +189,17 @@ impl TunJournal {
                 format!("stat tun journal {}: {err}", path.display()),
             )
         })?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(TunError::new(
+                    ErrorCode::TunApplyFailed,
+                    format!("tun journal {} is a reparse point", path.display()),
+                ));
+            }
+        }
         if !meta.is_file() {
             return Err(TunError::new(
                 ErrorCode::TunApplyFailed,
@@ -226,21 +243,27 @@ impl TunJournal {
                 .and_then(|s| s.to_str())
                 .unwrap_or("tun-state")
         ));
-        let result = (|| -> std::io::Result<()> {
-            let text = serde_json::to_string_pretty(self)?;
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-            }
-            let mut file = opts.open(&tmp)?;
+        let text = serde_json::to_string_pretty(self).map_err(|err| {
+            TunError::new(
+                ErrorCode::TunApplyFailed,
+                format!("serialize tun journal: {err}"),
+            )
+        })?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = opts.open(&tmp)?;
+        let write_result = (|| -> std::io::Result<()> {
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
             Ok(())
         })();
-        if let Err(err) = result {
+        drop(file);
+        if let Err(err) = write_result {
             let _ = fs::remove_file(&tmp);
             return Err(TunError::from(err));
         }

@@ -665,9 +665,8 @@ pub fn cached_proxy_service_posture(
     running: bool,
 ) -> ProxyServicePosture {
     let recorded = running.then(|| match disk_proxy_state(&state.paths.proxy_backup()) {
-        DiskProxyState::Applied => true,
+        DiskProxyState::Applied | DiskProxyState::PendingApply | DiskProxyState::Unknown => true,
         DiskProxyState::NotApplied => false,
-        DiskProxyState::Unknown => true,
     });
     let live = if running && state.system_proxy_available {
         settings.and_then(|settings| {

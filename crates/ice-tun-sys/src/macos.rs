@@ -1436,7 +1436,7 @@ impl TunBackend for MacosTunBackend {
             return Ok(RecoveryOutcome::NothingToDo);
         }
         let applied = AppliedTun::from_journal(journal);
-        if applied.interface_name.is_none() {
+        if applied.interface_name.is_none() && applied.dns_after.is_none() {
             self.coordinator.stop()?;
         }
         // kill -9 residue: the kernel already removed the adapter and flushed

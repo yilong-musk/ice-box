@@ -1477,7 +1477,7 @@ impl TunBackend for LinuxTunBackend {
             return Ok(RecoveryOutcome::NothingToDo);
         }
         let applied = AppliedTun::from_journal(journal);
-        if applied.interface_name.is_none() {
+        if applied.interface_name.is_none() && applied.dns_after.is_none() {
             self.coordinator.stop()?;
         }
         let health = self.verify(&applied)?;

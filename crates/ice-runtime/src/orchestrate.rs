@@ -670,7 +670,7 @@ fn sync_system_proxy_after_reload(
 ) -> Result<(), AppError> {
     match disk_proxy_state(&app_paths.proxy_backup()) {
         DiskProxyState::NotApplied => return Ok(()),
-        DiskProxyState::Applied => {}
+        DiskProxyState::Applied | DiskProxyState::PendingApply => {}
         DiskProxyState::Unknown => {
             if !is_proxy_live_applied(proxy, &app_paths.proxy_backup(), new_endpoints) {
                 return Ok(());

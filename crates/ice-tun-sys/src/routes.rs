@@ -86,30 +86,10 @@ pub fn format_ipv6(groups: [u16; 8]) -> String {
 /// (macOS `route -n get` accepts an address, not CIDR notation; Windows
 /// `route print` is probed the same way.)
 pub fn route_probe_address(destination: &str) -> String {
-    let Some((address, prefix)) = destination.split_once('/') else {
-        return destination.to_string();
-    };
-    let Ok(prefix) = prefix.parse::<u8>() else {
-        return address.to_string();
-    };
-    if let Ok(parsed) = address.parse::<std::net::Ipv4Addr>() {
-        if prefix == 32 {
-            return parsed.to_string();
-        }
-        let value = u32::from(parsed).saturating_add(1);
-        return std::net::Ipv4Addr::from(value).to_string();
-    }
-    if let Ok(parsed) = address.parse::<std::net::Ipv6Addr>() {
-        if prefix == 128 {
-            return parsed.to_string();
-        }
-        let mut value = u128::from(parsed).saturating_add(1);
-        if value == 1 {
-            value = 2;
-        }
-        return std::net::Ipv6Addr::from(value).to_string();
-    }
-    address.to_string()
+    route_probe_addresses(destination)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| destination.to_string())
 }
 
 /// Multiple probe addresses spread across a destination prefix, used when a
@@ -172,8 +152,9 @@ pub fn route_probe_addresses(destination: &str) -> Vec<String> {
         for offset in probe_offsets(size) {
             let mut val = base.saturating_add(offset);
             // Skip loopback `::1` when probing `::/N` prefixes (mirrors
-            // `route_probe_address` so `::/1` probes `::2` instead of `lo0`).
-            if val == 1 {
+            // `route_probe_address` so `::/1` probes `::2` instead of `lo0`),
+            // unless `::1` is the only non-zero address inside the prefix (`::/127`).
+            if val == 1 && size > 2 {
                 val = 2;
             }
             let addr = std::net::Ipv6Addr::from(val).to_string();
@@ -349,11 +330,19 @@ mod tests {
     #[test]
     fn route_probe_address_converts_cidr_to_non_reserved_member() {
         assert_eq!(route_probe_address("1.0.0.0/8"), "1.0.0.1");
-        assert_eq!(route_probe_address("10.0.0.2/30"), "10.0.0.3");
+        assert_eq!(route_probe_address("10.0.0.2/30"), "10.0.0.1");
+        assert_eq!(route_probe_address("192.168.1.255/24"), "192.168.1.1");
+        assert_eq!(route_probe_address("10.0.0.1/99"), "10.0.0.1");
         assert_eq!(route_probe_address("::/1"), "::2");
+        assert_eq!(route_probe_address("::/127"), "::1");
+        assert_eq!(route_probe_addresses("::/127"), ["::1"]);
         assert_eq!(route_probe_address("8000::/1"), "8000::1");
         assert_eq!(
             route_probe_address("fdfe:dcba:9876::1/128"),
+            "fdfe:dcba:9876::1"
+        );
+        assert_eq!(
+            route_probe_address("fdfe:dcba:9876::1/200"),
             "fdfe:dcba:9876::1"
         );
         assert_eq!(route_probe_address("not-a-cidr"), "not-a-cidr");

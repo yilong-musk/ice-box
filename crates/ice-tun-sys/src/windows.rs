@@ -1506,6 +1506,9 @@ impl TunBackend for WindowsTunBackend {
             return Ok(RecoveryOutcome::NothingToDo);
         }
         let applied = AppliedTun::from_journal(journal);
+        if applied.interface_name.is_none() && applied.dns_after.is_none() {
+            self.coordinator.stop()?;
+        }
         // Kill residue: the adapter may already be gone (driver cleanup on
         // process death); verification alone proves cleanup.
         let health = self.verify(&applied)?;
