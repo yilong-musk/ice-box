@@ -19,6 +19,7 @@ const getMcpStatus = vi.fn();
 const listNodes = vi.fn();
 const getSettings = vi.fn();
 const getTrafficSnapshot = vi.fn();
+const getConnectionStats = vi.fn();
 const setProxyMode = vi.fn();
 const start = vi.fn();
 const stop = vi.fn();
@@ -36,11 +37,10 @@ const listenStateChanged = vi.fn();
 let stateChangedHandler: (() => void) | null = null;
 
 /** The desktop Home memory card. */
-/** The current-node row in the proxy status card (the landing probe card no
- * longer repeats the node). */
+/** The phone Home still shows the selected node. Desktop proxy status shows
+ * Allow LAN instead. */
 function currentNodeRow(container: HTMLElement): HTMLElement {
-  return within(container).getByTestId("home-proxy-current-node")
-    .parentElement as HTMLElement;
+  return within(container).getByTestId("home-current-node");
 }
 
 function memoryCard(container: HTMLElement): HTMLElement {
@@ -57,6 +57,7 @@ vi.mock("../api/client", () => ({
     getSettings: (...args: unknown[]) => getSettings(...args),
     getTrafficSnapshot: (...args: unknown[]) => getTrafficSnapshot(...args),
     getTrafficSince: (...args: unknown[]) => getTrafficSnapshot(...args),
+    getConnectionStats: (...args: unknown[]) => getConnectionStats(...args),
     setProxyMode: (...args: unknown[]) => setProxyMode(...args),
     start: (...args: unknown[]) => start(...args),
     stop: (...args: unknown[]) => stop(...args),
@@ -169,6 +170,13 @@ describe("Home", () => {
       tun: tunSettings,
     });
     getTrafficSnapshot.mockResolvedValue({ points: [], latest: null, peak: null });
+    getConnectionStats.mockResolvedValue({
+      running: true,
+      count: 0,
+      upload_total: 0,
+      download_total: 0,
+      connections: [],
+    });
     start.mockResolvedValue(undefined);
     stop.mockResolvedValue(undefined);
     stopSystemProxy.mockResolvedValue(undefined);
@@ -597,7 +605,7 @@ describe("Home", () => {
     expect(row.className).not.toContain("text-destructive");
   });
 
-  it("shows the current node in the proxy status card instead of MCP", async () => {
+  it("shows Allow LAN in the proxy status card instead of the current node", async () => {
     getStatus.mockResolvedValue({
       core: {
         status: "running",
@@ -624,14 +632,187 @@ describe("Home", () => {
     const view = within(container);
 
     await waitFor(() => {
-      expect(view.getByTestId("home-proxy-current-node")).toHaveTextContent("Proxies → HK-1");
+      expect(view.getByTestId("home-allow-lan")).toBeInTheDocument();
     });
-    expect(view.getByTestId("home-proxy-current-node")).toHaveAttribute(
-      "title",
-      "Proxies → HK-1",
+    expect(view.getByRole("switch", { name: t("home.allowLan") })).toHaveAttribute(
+      "aria-checked",
+      "false",
     );
+    expect(view.queryByTestId("home-proxy-current-node")).toBeNull();
     expect(view.queryByTestId("home-health-mcp")).toBeNull();
     expect(getMcpStatus).not.toHaveBeenCalled();
+  });
+
+  it("saves Allow LAN from the proxy status switch", async () => {
+    getStatus.mockResolvedValue({
+      core: {
+        status: "running",
+        message: null,
+        inbound_host: "127.0.0.1",
+        inbound_port: 17890,
+      },
+      subscription_count: 1,
+      proxy_recovery_warning: null,
+      system_proxy_applied: true,
+      system_proxy_recorded: true,
+      system_proxy_available: true,
+      ...tunStatus,
+    });
+    getSettings.mockResolvedValue({
+      mixed_listen: "127.0.0.1",
+      mixed_port: 17890,
+      clash_api_listen: "127.0.0.1",
+      clash_api_port: 19090,
+      selected_tag: null,
+      auto_set_system_proxy: true,
+      proxy_service_enabled: true,
+      allow_lan: false,
+      proxy_mode: "rule",
+      tun: tunSettings,
+    });
+
+    let allowLan = false;
+    getSettings.mockImplementation(async () => ({
+      mixed_listen: "127.0.0.1",
+      mixed_port: 17890,
+      clash_api_listen: "127.0.0.1",
+      clash_api_port: 19090,
+      selected_tag: null,
+      auto_set_system_proxy: true,
+      proxy_service_enabled: true,
+      allow_lan: allowLan,
+      proxy_mode: "rule" as const,
+      tun: tunSettings,
+    }));
+    saveSettings.mockImplementation(async (patch: { allow_lan?: boolean }) => {
+      if (typeof patch.allow_lan === "boolean") allowLan = patch.allow_lan;
+    });
+
+    const { container } = render(<Home />);
+    const view = within(container);
+    const toggle = await view.findByRole("switch", { name: t("home.allowLan") });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    const readsBefore = getSettings.mock.calls.length;
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(saveSettings).toHaveBeenCalledWith({ allow_lan: true });
+      expect(getSettings.mock.calls.length).toBeGreaterThan(readsBefore);
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("rolls Allow LAN back when the save fails", async () => {
+    getStatus.mockResolvedValue({
+      core: {
+        status: "running",
+        message: null,
+        inbound_host: "127.0.0.1",
+        inbound_port: 17890,
+      },
+      subscription_count: 1,
+      proxy_recovery_warning: null,
+      system_proxy_applied: true,
+      system_proxy_recorded: true,
+      system_proxy_available: true,
+      ...tunStatus,
+    });
+    getSettings.mockResolvedValue({
+      mixed_listen: "127.0.0.1",
+      mixed_port: 17890,
+      clash_api_listen: "127.0.0.1",
+      clash_api_port: 19090,
+      selected_tag: null,
+      auto_set_system_proxy: true,
+      proxy_service_enabled: true,
+      allow_lan: false,
+      proxy_mode: "rule",
+      tun: tunSettings,
+    });
+    saveSettings.mockRejectedValue("lan failed");
+
+    const { container } = render(<Home />);
+    const view = within(container);
+    const toggle = await view.findByRole("switch", { name: t("home.allowLan") });
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(view.getByRole("alert")).toHaveTextContent("lan failed");
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+    });
+  });
+
+  it("holds polls and other controls while Allow LAN is saving", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      getStatus.mockResolvedValue({
+        core: {
+          status: "running",
+          message: null,
+          inbound_host: "127.0.0.1",
+          inbound_port: 17890,
+        },
+        subscription_count: 1,
+        proxy_recovery_warning: null,
+        system_proxy_applied: true,
+        system_proxy_recorded: true,
+        system_proxy_available: true,
+        ...tunStatus,
+      });
+      getSettings.mockResolvedValue({
+        mixed_listen: "127.0.0.1",
+        mixed_port: 17890,
+        clash_api_listen: "127.0.0.1",
+        clash_api_port: 19090,
+        selected_tag: null,
+        auto_set_system_proxy: true,
+        proxy_service_enabled: true,
+        allow_lan: false,
+        proxy_mode: "rule",
+        tun: tunSettings,
+      });
+      let release: () => void = () => {};
+      saveSettings.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+
+      const { container } = render(<Home />);
+      const view = within(container);
+      const toggle = await view.findByRole("switch", { name: t("home.allowLan") });
+      const settingsReads = getSettings.mock.calls.length;
+      const statusReads = getStatus.mock.calls.length;
+
+      fireEvent.click(toggle);
+      await waitFor(() => {
+        expect(toggle).toHaveAttribute("aria-checked", "true");
+        expect(view.getByTestId("home-power-button")).toBeDisabled();
+        expect(view.getByRole("radio", { name: t("home.mode.global") })).toBeDisabled();
+        expect(view.getByRole("switch", { name: t("home.tunMode") })).toBeDisabled();
+      });
+
+      expect(stateChangedHandler).toEqual(expect.any(Function));
+      stateChangedHandler?.();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(RUNTIME_STATUS_FALLBACK_MS);
+      });
+      expect(getSettings.mock.calls.length).toBe(settingsReads);
+      expect(getStatus.mock.calls.length).toBe(statusReads);
+
+      fireEvent.click(view.getByRole("radio", { name: t("home.mode.global") }));
+      fireEvent.click(view.getByTestId("home-power-button"));
+      expect(setProxyMode).not.toHaveBeenCalled();
+      expect(stopSystemProxy).not.toHaveBeenCalled();
+
+      release();
+      await waitFor(() => {
+        expect(view.getByTestId("home-power-button")).toBeEnabled();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves core status to the logo in the phone shell", async () => {
@@ -780,6 +961,7 @@ describe("Home", () => {
   });
 
   it("updates outbound when the shared node snapshot changes", async () => {
+    phoneShell.value = true;
     getStatus.mockResolvedValue({
       core: { status: "stopped", message: null, inbound_host: null, inbound_port: null },
       subscription_count: 1,
@@ -828,6 +1010,7 @@ describe("Home", () => {
   });
 
   it("keeps a node switch that lands while Home is refetching settings", async () => {
+    phoneShell.value = true;
     const nodeList = [
       { tag: "node-a", outbound_type: "socks", group_now: null, group_all: null },
       { tag: "node-b", outbound_type: "vmess", group_now: null, group_all: null },
@@ -902,6 +1085,7 @@ describe("Home", () => {
   });
 
   it("lets a later status sample replace the shared node snapshot", async () => {
+    phoneShell.value = true;
     const statusFor = (tag: string, type: string, sampledAt: number) => ({
       core: { status: "stopped", message: null, inbound_host: null, inbound_port: null },
       subscription_count: 1,
@@ -1032,6 +1216,8 @@ describe("Home", () => {
     expect(view.queryByRole("button", { name: t("home.power.stopSystem") })).toBeNull();
     fireEvent.click(view.getByRole("button", { name: t("home.goToSubs") }));
     expect(onNavigate).toHaveBeenCalledWith("subs");
+    fireEvent.click(view.getByRole("button", { name: t("home.openConnections") }));
+    expect(onNavigate).toHaveBeenCalledWith("connections");
   });
 
   it("hides proxy-off hint when core running but proxy simply not started", async () => {
@@ -2380,7 +2566,7 @@ describe("Home", () => {
     });
     expect(view.getByTestId("home-outbound-ip")).toHaveAttribute("data-selectable");
     expect(view.getByTestId("home-inbound-address")).toHaveAttribute("data-selectable");
-    expect(view.getByTestId("home-proxy-current-node")).toHaveAttribute("data-selectable");
+    expect(view.getByTestId("home-allow-lan")).toHaveAttribute("aria-checked", "false");
 
     fireEvent.click(view.getByTestId("home-landing-expand"));
     const dialog = await screen.findByTestId("landing-map-dialog");

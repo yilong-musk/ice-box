@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Home connection strip: how many connections the core holds right now and
- * the bytes it has relayed since it started, read from the same source as
- * the Connections page but without the rows (`getConnectionStats`).
+ * Home connection panel: session totals plus the busiest live connections.
+ * `getConnectionStats` already caps the rows at 100 and sorts them; this
+ * card scrolls that list.
  */
 
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Cable, type LucideIcon } from "lucide-react";
-import { api, formatInvokeError } from "@/api/client";
+import { ArrowDown, ArrowUp, ArrowUpRight, Cable, type LucideIcon } from "lucide-react";
+import { api, formatInvokeError, type ConnectionRow } from "@/api/client";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { connectionChain, connectionTarget, processName } from "@/lib/connections";
 import { t } from "@/lib/i18n";
 import { formatBytes } from "@/lib/traffic";
+import { TONE_WASH } from "@/lib/tone";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 1000;
@@ -19,7 +23,12 @@ const POLL_MS = 1000;
  * the traffic chart. */
 const FAILURE_THRESHOLD = 3;
 
-type Stats = { count: number; upload: number; download: number };
+type Snapshot = {
+  count: number;
+  upload: number;
+  download: number;
+  connections: ConnectionRow[];
+};
 
 type Props = {
   running: boolean;
@@ -28,6 +37,8 @@ type Props = {
   /** Hold the last figures without polling, e.g. while the mode switch or a
    * start/stop is in flight; the traffic chart pauses on the same states. */
   paused?: boolean;
+  /** Opens the Connections page. The corner button is omitted when absent. */
+  onOpen?: () => void;
   className?: string;
 };
 
@@ -42,32 +53,28 @@ function StatCell({
   icon: LucideIcon;
   label: string;
   value: string;
-  /** Chip and value colour; matches the Home traffic chart series. */
   tone: "neutral" | "down" | "up";
   testId: string;
   className?: string;
 }) {
   return (
-    <div className={cn("flex min-w-0 flex-1 items-center gap-2 px-3 first:ps-0 last:pe-0", className)}>
+    <div className={cn("flex w-full min-w-0 items-center justify-start gap-1.5 px-3", className)}>
       <span
         aria-hidden="true"
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-md",
+          "flex size-5 shrink-0 items-center justify-center rounded-md",
           TONE_CHIP[tone],
         )}
       >
-        <Icon className="size-3.5" />
+        <Icon className="size-3" />
       </span>
       <div className="flex min-w-0 flex-col">
-        <span className="truncate text-[11px] font-medium leading-4 text-muted-foreground">
+        <span className="truncate text-[10px] font-medium leading-3 text-muted-foreground">
           {label}
         </span>
         <span
           dir="ltr"
-          className={cn(
-            "truncate font-mono text-[15px] font-semibold leading-6 tracking-tight tabular-nums rtl:text-right",
-            TONE_VALUE[tone],
-          )}
+          className="truncate font-mono text-xs font-semibold leading-4 tracking-tight tabular-nums text-foreground rtl:text-right"
           title={value}
           data-testid={testId}
         >
@@ -84,20 +91,78 @@ const TONE_CHIP = {
   up: "bg-traffic-up/10 text-traffic-up",
 } as const;
 
-const TONE_VALUE = {
-  neutral: "text-foreground",
-  // Figures stay neutral; only the arrow chip carries the direction colour.
-  down: "text-foreground",
-  up: "text-foreground",
-} as const;
+function ConnectionLine({
+  row,
+  usage,
+}: {
+  row: ConnectionRow;
+  /** Upload plus download relative to the largest total in the preview, 0 to 1. */
+  usage: number;
+}) {
+  const target = connectionTarget(row) || t("common.dash");
+  const process = processName(row.process_path);
+  const chain = connectionChain(row);
+  const detail = [process, chain].filter(Boolean).join(" · ") || t("common.dash");
+  return (
+    <div
+      role="listitem"
+      className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-0.5 py-1"
+      data-testid="home-connection-row"
+    >
+      {usage > 0 ? (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-y-0 start-0 bg-linear-to-r rtl:bg-linear-to-l",
+            TONE_WASH.ok,
+          )}
+          style={{ width: `${usage * 100}%` }}
+          data-testid="home-connection-usage"
+        />
+      ) : null}
+      <div className="relative min-w-0">
+        <span
+          className="block truncate text-xs font-medium"
+          title={target}
+          data-testid="home-connection-target"
+          data-selectable=""
+        >
+          {target}
+        </span>
+        <p
+          className="truncate text-[11px] leading-4 text-muted-foreground"
+          title={detail}
+          data-testid="home-connection-detail"
+          data-selectable=""
+        >
+          {detail}
+        </p>
+      </div>
+      <span
+        dir="ltr"
+        className="relative whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground"
+        data-testid="home-connection-traffic"
+      >
+        <span className="text-traffic-down">↓</span> {formatBytes(row.download)}{" "}
+        <span className="text-traffic-up">↑</span> {formatBytes(row.upload)}
+      </span>
+    </div>
+  );
+}
 
-export function ConnectionStatsCard({ running, active, paused = false, className }: Props) {
-  const [stats, setStats] = useState<Stats | null>(null);
+export function ConnectionStatsCard({
+  running,
+  active,
+  paused = false,
+  onOpen,
+  className,
+}: Props) {
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!running) {
-      setStats(null);
+      setSnapshot(null);
       setError(null);
       return;
     }
@@ -114,12 +179,13 @@ export function ConnectionStatsCard({ running, active, paused = false, className
           if (!cancelled) {
             failures = 0;
             setError(null);
-            setStats(
+            setSnapshot(
               next.running
                 ? {
                     count: next.count,
                     upload: next.upload_total,
                     download: next.download_total,
+                    connections: next.connections,
                   }
                 : null,
             );
@@ -129,7 +195,7 @@ export function ConnectionStatsCard({ running, active, paused = false, className
           // core stopped answering, so stale numbers must not look live.
           failures += 1;
           if (!cancelled && failures >= FAILURE_THRESHOLD) {
-            setStats(null);
+            setSnapshot(null);
             setError(formatInvokeError(e));
           }
         }
@@ -144,36 +210,82 @@ export function ConnectionStatsCard({ running, active, paused = false, className
   }, [running, active, paused]);
 
   const dash = "—";
+  const rows = snapshot?.connections ?? [];
+  const maxTotal = rows.reduce((max, row) => Math.max(max, row.upload + row.download), 0);
+  const empty = !running
+    ? t("connections.stopped")
+    : error
+      ? t("traffic.samplingInterrupted", { error })
+      : snapshot && rows.length === 0
+        ? t("connections.empty")
+        : null;
+
   return (
     <Card
       size="sm"
-      className={cn("w-full min-w-0", className)}
-      title={error ? t("traffic.samplingInterrupted", { error }) : undefined}
+      className={cn("min-h-0 w-full min-w-0", className)}
       data-testid="home-connection-stats"
     >
-      <CardContent className="flex items-center divide-x divide-border/70 rtl:divide-x-reverse">
-        <StatCell
-          icon={Cable}
-          label={t("home.stats.connections")}
-          value={stats ? String(stats.count) : dash}
-          tone="neutral"
-          testId="home-stats-connections"
-          className="flex-none pe-4"
-        />
-        <StatCell
-          icon={ArrowDown}
-          label={t("home.stats.download")}
-          value={stats ? formatBytes(stats.download) : dash}
-          tone="down"
-          testId="home-stats-download"
-        />
-        <StatCell
-          icon={ArrowUp}
-          label={t("home.stats.upload")}
-          value={stats ? formatBytes(stats.upload) : dash}
-          tone="up"
-          testId="home-stats-upload"
-        />
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+        <div className="-mx-(--card-spacing) flex shrink-0 items-start">
+          <div className="grid min-w-0 flex-1 grid-cols-3 divide-x divide-border/70 rtl:divide-x-reverse">
+            <StatCell
+              icon={Cable}
+              label={t("home.stats.connections")}
+              value={snapshot ? String(snapshot.count) : dash}
+              tone="neutral"
+              testId="home-stats-connections"
+            />
+            <StatCell
+              icon={ArrowDown}
+              label={t("home.stats.download")}
+              value={snapshot ? formatBytes(snapshot.download) : dash}
+              tone="down"
+              testId="home-stats-download"
+            />
+            <StatCell
+              icon={ArrowUp}
+              label={t("home.stats.upload")}
+              value={snapshot ? formatBytes(snapshot.upload) : dash}
+              tone="up"
+              testId="home-stats-upload"
+            />
+          </div>
+          {onOpen ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="-mt-1.5 me-1.5 shrink-0 text-muted-foreground"
+              aria-label={t("home.openConnections")}
+              title={t("home.openConnections")}
+              data-testid="home-open-connections"
+              onClick={onOpen}
+            >
+              <ArrowUpRight className="rtl:-scale-x-100" />
+            </Button>
+          ) : null}
+        </div>
+        {empty ? (
+          <p
+            className="my-auto text-pretty text-center text-xs text-muted-foreground"
+            data-testid="home-connections-empty"
+          >
+            {empty}
+          </p>
+        ) : (
+          <ScrollArea type="scroll" scrollHideDelay={600} className="min-h-0 flex-1 overflow-hidden">
+            <div role="list" aria-label={t("connections.listAria")} className="flex flex-col">
+              {rows.map((row) => (
+                <ConnectionLine
+                  key={row.id}
+                  row={row}
+                  usage={maxTotal > 0 ? (row.upload + row.download) / maxTotal : 0}
+                />
+              ))}
+            </div>
+          </ScrollArea>
+        )}
       </CardContent>
     </Card>
   );

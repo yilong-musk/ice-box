@@ -42,9 +42,13 @@ pub struct ConnectionsResponse {
     pub connections: Vec<ConnectionRow>,
 }
 
-/// Connection count and relayed bytes for the Home strip: the totals of
-/// [`ConnectionsResponse`] without the rows, so a once-a-second poll does not
-/// carry every connection across the IPC bridge.
+/// Rows the Home card will scroll. A once-a-second poll carries at most this
+/// many connections across the IPC bridge.
+const HOME_CONNECTION_LIMIT: usize = 100;
+
+/// Connection count, relayed bytes, and the busiest live connections for the
+/// Home card. `connections` is capped at `HOME_CONNECTION_LIMIT`; `count`
+/// is the full total.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct ConnectionStats {
     /// False while the core is not running; the figures are then zero.
@@ -54,6 +58,8 @@ pub struct ConnectionStats {
     /// Bytes the core has relayed since it started.
     pub upload_total: u64,
     pub download_total: u64,
+    /// Busiest connections, most traffic first. Not the full table.
+    pub connections: Vec<ConnectionRow>,
 }
 
 #[derive(Deserialize)]
@@ -209,7 +215,30 @@ fn connection_stats(snapshot: &ice_core::ConnectionsSnapshot) -> ConnectionStats
         count: snapshot.connections.len(),
         upload_total: snapshot.upload_total,
         download_total: snapshot.download_total,
+        connections: busiest_connections(snapshot),
     }
+}
+
+/// Most traffic first. Equal totals break to the newest start, then to the id,
+/// matching the Connections page `total` sort so the list does not reshuffle
+/// between polls.
+fn busiest_connections(snapshot: &ice_core::ConnectionsSnapshot) -> Vec<ConnectionRow> {
+    let mut order: Vec<usize> = (0..snapshot.connections.len()).collect();
+    order.sort_by(|&left, &right| {
+        let a = &snapshot.connections[left];
+        let b = &snapshot.connections[right];
+        let total = |info: &ice_core::ConnectionInfo| info.upload.saturating_add(info.download);
+        let stamp = |info: &ice_core::ConnectionInfo| start_millis(&info.start).unwrap_or(0);
+        total(b)
+            .cmp(&total(a))
+            .then_with(|| stamp(b).cmp(&stamp(a)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    order.truncate(HOME_CONNECTION_LIMIT);
+    order
+        .into_iter()
+        .map(|index| connection_row(snapshot.connections[index].clone()))
+        .collect()
 }
 
 /// The running core's Clash API. The traffic stream already follows it, so a
@@ -436,6 +465,7 @@ mod tests {
                 count: 1,
                 upload_total: 10,
                 download_total: 20,
+                connections: vec![connection_row(snapshot.connections[0].clone())],
             }
         );
         let response = connections_response(snapshot);
@@ -448,5 +478,74 @@ mod tests {
         let json = serde_json::to_value(row).expect("json");
         assert_eq!(json["destination_port"], "443");
         assert_eq!(json["process_path"], "/usr/bin/curl");
+    }
+
+    fn info(id: &str, upload: u64, download: u64, start: &str) -> ice_core::ConnectionInfo {
+        ice_core::ConnectionInfo {
+            id: id.into(),
+            network: "tcp".into(),
+            inbound: "mixed/mixed-in".into(),
+            source: String::new(),
+            host: format!("{id}.example"),
+            destination_ip: String::new(),
+            destination_port: "443".into(),
+            process_path: String::new(),
+            upload,
+            download,
+            start: start.into(),
+            chains: Vec::new(),
+            rule: "final".into(),
+        }
+    }
+
+    #[test]
+    fn home_list_orders_the_busiest_rows_first() {
+        let at = "2026-11-10T03:40:00Z";
+        let later = "2026-11-10T04:40:00Z";
+        let snapshot = ice_core::ConnectionsSnapshot {
+            upload_total: 1,
+            download_total: 2,
+            connections: vec![
+                info("id-b", 10, 0, at),
+                info("small", 1, 0, at),
+                info("tie-old", 20, 20, at),
+                info("id-a", 10, 0, at),
+                info("top", 80, 0, at),
+                info("tie-new", 20, 20, later),
+            ],
+        };
+        let stats = connection_stats(&snapshot);
+        assert_eq!(stats.count, 6);
+        assert_eq!(
+            stats
+                .connections
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["top", "tie-new", "tie-old", "id-a", "id-b", "small"]
+        );
+    }
+
+    #[test]
+    fn home_list_caps_at_one_hundred() {
+        let at = "2026-11-10T03:40:00Z";
+        let snapshot = ice_core::ConnectionsSnapshot {
+            upload_total: 1,
+            download_total: 2,
+            connections: (0..=super::HOME_CONNECTION_LIMIT)
+                .map(|n| info(&format!("c{n:03}"), n as u64, 0, at))
+                .collect(),
+        };
+        let stats = connection_stats(&snapshot);
+        assert_eq!(stats.count, super::HOME_CONNECTION_LIMIT + 1);
+        assert_eq!(stats.connections.len(), super::HOME_CONNECTION_LIMIT);
+        assert_eq!(
+            stats.connections[0].id,
+            format!("c{:03}", super::HOME_CONNECTION_LIMIT)
+        );
+        assert_eq!(
+            stats.connections.last().map(|row| row.id.as_str()),
+            Some("c001")
+        );
     }
 }

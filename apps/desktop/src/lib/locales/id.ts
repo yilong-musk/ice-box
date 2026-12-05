@@ -104,9 +104,8 @@ export const id: Record<MessageKey, string> = {
   "home.retryRecovery": "Coba Ulang Pemulihan",
   "home.proxyStatus": "Status Proksi",
   "home.inboundTitle": "Inbound",
-  "home.outboundTitle": "Deteksi keluar",
+  "home.outboundTitle": "Keluar",
   "home.outboundTyped": "{tag} ({type})",
-  "home.outbound.node": "Node",
   "home.outbound.ip": "IP keluar",
   "home.landing.probing": "Mendeteksi…",
   "home.landing.off": "Mati",
@@ -133,8 +132,9 @@ export const id: Record<MessageKey, string> = {
     "Proksi sistem dan pengambilalihan TUN tidak didukung di platform ini",
   "home.modeAria": "Mode Outbound",
   "home.tunMode": "Mode TUN",
+  "home.allowLan": "Berbagi LAN",
+  "home.openConnections": "Buka Koneksi",
   "home.trafficTitle": "Trafik",
-  "home.trafficDesc": "Unggah/unduh selama 60 detik terakhir",
   "home.stats.connections": "Koneksi",
   "home.stats.upload": "Total Unggah",
   "home.stats.download": "Total Unduh",
@@ -475,8 +475,6 @@ export const id: Record<MessageKey, string> = {
     "Grafik unggah/unduh langsung akan tampil setelah layanan proksi dimulai ({n} detik terakhir).",
   "traffic.samplingInterrupted": "Pengambilan sampel terhenti: {error}",
   "traffic.chartAria": "Grafik trafik unggah/unduh",
-  "traffic.peak":
-    "Skala puncak {rate} · {n} detik terakhir (pengambilan sampel latar belakang berkelanjutan)",
 
   // --- validation ---
   "validation.listen": "harus berupa alamat loopback (127.0.0.1, localhost, atau ::1)",

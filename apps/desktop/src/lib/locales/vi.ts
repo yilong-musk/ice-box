@@ -104,9 +104,8 @@ export const vi: Record<MessageKey, string> = {
   "home.retryRecovery": "Thử khôi phục lại",
   "home.proxyStatus": "Trạng thái Proxy",
   "home.inboundTitle": "Đầu vào",
-  "home.outboundTitle": "Dò đầu ra",
+  "home.outboundTitle": "Lối ra",
   "home.outboundTyped": "{tag} ({type})",
-  "home.outbound.node": "Nút",
   "home.outbound.ip": "IP đầu ra",
   "home.landing.probing": "Đang dò…",
   "home.landing.off": "Tắt",
@@ -133,8 +132,9 @@ export const vi: Record<MessageKey, string> = {
     "Nền tảng này không hỗ trợ bắt lưu lượng bằng proxy hệ thống hoặc TUN",
   "home.modeAria": "Chế độ đầu ra",
   "home.tunMode": "Chế độ TUN",
+  "home.allowLan": "Chia sẻ LAN",
+  "home.openConnections": "Mở kết nối",
   "home.trafficTitle": "Lưu lượng",
-  "home.trafficDesc": "Tải lên/tải xuống trong 60 giây qua",
   "home.stats.connections": "Kết nối",
   "home.stats.upload": "Tổng tải lên",
   "home.stats.download": "Tổng tải xuống",
@@ -468,8 +468,6 @@ export const vi: Record<MessageKey, string> = {
     "Biểu đồ tải lên/tải xuống trực tiếp sẽ hiện sau khi bật dịch vụ proxy ({n} giây gần nhất).",
   "traffic.samplingInterrupted": "Lấy mẫu bị gián đoạn: {error}",
   "traffic.chartAria": "Biểu đồ lưu lượng tải lên/tải xuống",
-  "traffic.peak":
-    "Mức đỉnh {rate} · {n} giây gần nhất (lấy mẫu liên tục trong nền)",
 
   // --- validation ---
   "validation.listen": "phải là địa chỉ loopback (127.0.0.1, localhost hoặc ::1)",

@@ -452,9 +452,9 @@ export interface CoreApi {
   listenTrafficSample(handler: (payload: TrafficPoint) => void): Promise<() => void>;
   start(): Promise<void>;
   stop(): Promise<void>;
-  /** Empty while the core is stopped. */
+  /** Empty while the core is stopped. The Connections page owns this list. */
   listConnections(): Promise<ConnectionsResponse>;
-  /** Count and bytes without the rows (Home strip). */
+  /** Home list: session totals plus the busiest 100 rows, not the full table. */
   getConnectionStats(): Promise<ConnectionStats>;
   closeConnection(id: string): Promise<void>;
   closeAllConnections(): Promise<void>;
@@ -517,13 +517,16 @@ export interface ConnectionRow {
   rule: string;
 }
 
-/** Totals of {@link ConnectionsResponse} without the rows. */
+/** Session totals plus the busiest connections for the Home card.
+ * `connections` is capped at 100; `count` is the full live total. */
 export interface ConnectionStats {
   /** False while stopped; the figures are then zero. */
   running: boolean;
   count: number;
   upload_total: number;
   download_total: number;
+  /** Busiest connections, most traffic first. Not the full table. */
+  connections: ConnectionRow[];
 }
 
 export interface ConnectionsResponse {

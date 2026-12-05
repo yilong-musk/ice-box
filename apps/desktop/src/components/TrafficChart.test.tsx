@@ -93,30 +93,7 @@ describe("TrafficChart", () => {
     await waitFor(() => {
       expect(getTrafficSince).toHaveBeenCalled();
     });
-    expect(
-      view.getByText(t("traffic.peak", { rate: formatRate(80), n: 60 })),
-    ).toBeInTheDocument();
     expect(view.getByTestId("traffic-rate-down")).toHaveTextContent(`↓ ${formatRate(80)}`);
-  });
-
-  it("uses the 60-second window peak for the y scale", async () => {
-    getTrafficSince.mockResolvedValue(
-      snap(
-        [{ up: 80 * 1024, down: 40 * 1024, t: 1_000 }],
-        { up: 80 * 1024, down: 40 * 1024 },
-        { up: 2 * 1024 * 1024, down: 512 * 1024 },
-      ),
-    );
-    const { container } = render(<TrafficChart running={true} />);
-    const view = within(container);
-    await waitFor(() => {
-      expect(getTrafficSince).toHaveBeenCalled();
-    });
-    expect(
-      view.getByText(
-        t("traffic.peak", { rate: formatRate(2 * 1024 * 1024), n: 60 }),
-      ),
-    ).toBeInTheDocument();
   });
 
   it("does not flash an error when a snapshot fails transiently", async () => {
@@ -236,9 +213,6 @@ describe("TrafficChart", () => {
     });
 
     expect(view.getByTestId("traffic-rate-down")).toHaveTextContent(`↓ ${formatRate(peak)}`);
-    expect(
-      view.getByText(t("traffic.peak", { rate: formatRate(peak), n: 60 })),
-    ).toBeInTheDocument();
     expect(getTrafficSince).toHaveBeenCalledTimes(1);
   });
 
@@ -331,9 +305,6 @@ describe("TrafficChart", () => {
 
     const view = within(container);
     expect(view.getByTestId("traffic-rate-down")).toHaveTextContent(`↓ ${formatRate(liveDown)}`);
-    expect(
-      view.getByText(t("traffic.peak", { rate: formatRate(liveDown), n: 60 })),
-    ).toBeInTheDocument();
   });
 
   it("does not lower the peak when a snapshot shares the live cursor", async () => {
@@ -360,10 +331,6 @@ describe("TrafficChart", () => {
       onSample({ up: 10, down: liveDown, t: 5_000 });
     });
     expect(view.getByTestId("traffic-rate-down")).toHaveTextContent(`↓ ${formatRate(liveDown)}`);
-    expect(
-      view.getByText(t("traffic.peak", { rate: formatRate(liveDown), n: 60 })),
-    ).toBeInTheDocument();
-
     await act(async () => {
       vi.advanceTimersByTime(1000);
       await Promise.resolve();
@@ -371,9 +338,6 @@ describe("TrafficChart", () => {
 
     expect(getTrafficSince).toHaveBeenLastCalledWith(5_000);
     expect(view.getByTestId("traffic-rate-down")).toHaveTextContent(`↓ ${formatRate(liveDown)}`);
-    expect(
-      view.getByText(t("traffic.peak", { rate: formatRate(liveDown), n: 60 })),
-    ).toBeInTheDocument();
     unmount();
   });
 
@@ -401,9 +365,6 @@ describe("TrafficChart", () => {
     });
 
     expect(view.getByTestId("traffic-rate-down")).toHaveTextContent(`↓ ${formatRate(6)}`);
-    expect(
-      view.getByText(t("traffic.peak", { rate: formatRate(9 * 1024), n: 60 })),
-    ).toBeInTheDocument();
     unmount();
   });
 
