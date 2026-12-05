@@ -104,9 +104,8 @@ export const uk: Record<MessageKey, string> = {
   "home.retryRecovery": "Повторити відновлення",
   "home.proxyStatus": "Стан проксі",
   "home.inboundTitle": "Вхід",
-  "home.outboundTitle": "Перевірка виходу",
+  "home.outboundTitle": "Вихід",
   "home.outboundTyped": "{tag} ({type})",
-  "home.outbound.node": "Вузол",
   "home.outbound.ip": "IP виходу",
   "home.landing.probing": "Перевірка…",
   "home.landing.off": "Вимк.",
@@ -134,8 +133,8 @@ export const uk: Record<MessageKey, string> = {
     "Перехоплення через системний проксі та TUN не підтримується на цій платформі",
   "home.modeAria": "Режим виходу",
   "home.tunMode": "Режим TUN",
+  "home.allowLan": "Доступ з LAN",
   "home.trafficTitle": "Трафік",
-  "home.trafficDesc": "Віддача й завантаження за останні 60 с",
   "home.stats.connections": "З'єднання",
   "home.stats.upload": "Усього віддано",
   "home.stats.download": "Усього завантажено",
@@ -480,8 +479,6 @@ export const uk: Record<MessageKey, string> = {
     "Живий графік швидкості з'явиться після запуску проксі-служби (останні {n} с).",
   "traffic.samplingInterrupted": "Збір даних перервано: {error}",
   "traffic.chartAria": "Графік трафіку віддачі та завантаження",
-  "traffic.peak":
-    "Пікова шкала {rate} · останні {n} с (безперервний фоновий збір)",
 
   // --- validation ---
   "validation.listen": "має бути loopback-адресою (127.0.0.1, localhost або ::1)",

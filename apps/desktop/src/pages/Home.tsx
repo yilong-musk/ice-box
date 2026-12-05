@@ -35,7 +35,6 @@ import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -162,8 +161,12 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   const tunInstallStartServiceRef = useRef(false);
   const modeBusyRef = useRef(false);
   const pendingRef = useRef(false);
-  const tunSaveRef = useRef(false);
-  const [tunSaving, setTunSaving] = useState(false);
+  /** One settings write is in flight (TUN or Allow LAN). Polls and the other
+   * controls wait it out. */
+  const settingsSaveRef = useRef(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  /** Optimistic Allow LAN state while a settings save is in flight. */
+  const [lanOverride, setLanOverride] = useState<boolean | null>(null);
   const activeRef = useRef(active);
   const settingsRef = useRef<AppSettings | null>(null);
   const [copiedCliProxy, flashCopiedCliProxy] = useTransient(false);
@@ -215,8 +218,9 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
             setProxyMode(nextSettings.proxy_mode);
           }
           if (s) noteStatus(s);
-          if (!tunSaveRef.current) {
+          if (!settingsSaveRef.current) {
             setTunOverride(null);
+            setLanOverride(null);
           }
           setError(null);
           return;
@@ -229,8 +233,9 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
           setSettings((prev) => keepIfSame(prev, nextSettings));
           setProxyMode(nextSettings.proxy_mode);
         }
-        if (!tunSaveRef.current) {
+        if (!settingsSaveRef.current) {
           setTunOverride(null);
+          setLanOverride(null);
         }
         setError(null);
       } catch (e) {
@@ -240,7 +245,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
           activeRef.current &&
           !modeBusyRef.current &&
           !pendingRef.current &&
-          !tunSaveRef.current
+          !settingsSaveRef.current
         ) {
           setError(formatInvokeError(e));
         }
@@ -280,8 +285,9 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   useEffect(() => {
     if (!runtime?.status) return;
     noteStatus(runtime.status);
-    if (!tunSaveRef.current) {
+    if (!settingsSaveRef.current) {
       setTunOverride(null);
+      setLanOverride(null);
     }
   }, [runtime?.status, noteStatus]);
 
@@ -298,7 +304,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
       .listenStateChanged(() => {
         // A hidden Home stays mounted with its listeners; it re-reads on return.
         if (!activeRef.current) return;
-        if (pendingRef.current || modeBusyRef.current || tunSaveRef.current) {
+        if (pendingRef.current || modeBusyRef.current || settingsSaveRef.current) {
           return;
         }
         pollGenRef.current += 1;
@@ -347,7 +353,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
     // A hidden Home stays mounted (App.tsx KeptPane) and does not poll.
     const id = active
       ? window.setInterval(() => {
-          if (pendingRef.current || modeBusyRef.current || tunSaveRef.current) {
+          if (pendingRef.current || modeBusyRef.current || settingsSaveRef.current) {
             return;
           }
           if (document.visibilityState === "hidden") return;
@@ -391,6 +397,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   }, [busy, onBusyChange]);
 
   async function run(action: () => Promise<void>) {
+    if (settingsSaveRef.current || modeBusyRef.current) return;
     // Invalidate in-flight poll so mid-start API misses cannot flash a red error.
     pollGenRef.current += 1;
     runtime?.bumpGeneration();
@@ -412,14 +419,15 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
     }
   }
 
-  /** Persist the TUN desire (and optional elevation / helper install). The
-   * save path applies the live switch transactionally when a capture backend
-   * is active; with the service off it only records the next-start choice. */
-  async function persistTunDesire(action: () => Promise<void>) {
+  /** One settings write for the Home switches. The save reloads the core, so
+   * polls and the other controls wait until the trailing refresh settles.
+   * Optimistic switch state lives in the overrides and is dropped here. */
+  async function persistSettings(action: () => Promise<void>) {
+    if (settingsSaveRef.current || pendingRef.current || modeBusyRef.current) return;
     pollGenRef.current += 1;
     runtime?.bumpGeneration();
-    tunSaveRef.current = true;
-    setTunSaving(true);
+    settingsSaveRef.current = true;
+    setSettingsSaving(true);
     setError(null);
     try {
       await action();
@@ -431,14 +439,15 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
       await refresh(undefined, { settings: true });
       setError(message);
     } finally {
-      tunSaveRef.current = false;
-      setTunSaving(false);
+      settingsSaveRef.current = false;
+      setSettingsSaving(false);
       setTunOverride(null);
+      setLanOverride(null);
     }
   }
 
   async function onSetMode(mode: ProxyMode) {
-    if (mode === proxyMode) return;
+    if (mode === proxyMode || settingsSaveRef.current || pendingRef.current) return;
     const gen = nextGeneration();
     // Invalidate in-flight poll so a mid-reload sample cannot flash a red error.
     pollGenRef.current += 1;
@@ -483,13 +492,13 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   // (`docs/tun.md`: the setting remains a desired value, never a misleading state).
   const canEnableProxy =
     !busy &&
-    !tunSaving &&
+    !settingsSaving &&
     !proxyLive &&
     !tunActive &&
     status?.tun_status !== "recovery_required" &&
     (configuredTun ? tunAvailable : proxyAvailable);
   const canDisableProxy =
-    !busy && !tunSaving && running && (proxyRecorded || (tunActive && tunAvailable));
+    !busy && !settingsSaving && running && (proxyRecorded || (tunActive && tunAvailable));
   // Treat live or on-disk recorded as "on" so out-of-sync can still restore.
   const proxyOn = proxyLive || (proxyRecorded && running) || tunActive;
   const canToggleProxy = proxyOn ? canDisableProxy : canEnableProxy;
@@ -521,8 +530,8 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   const originCountry = snapshotWins ? null : statusOutbound?.origin_country;
   const landingFlag = landingIp ? countryFlagEmoji(landingCountry) : null;
   // Landing probe: the exit IP and region a destination sees, measured
-  // through the mixed inbound (`probe_exit_ip`). The node itself is shown in
-  // the proxy status card.
+  // through the mixed inbound (`probe_exit_ip`). Desktop shows that IP on
+  // this card. The selected node is the phone shell's current-node row.
   const probeEnabled = settings?.probe_exit_ip !== false;
   const landingPending = running && probeEnabled && !landingIp;
   const landingMapState: LandingMapState = landingIp
@@ -570,6 +579,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   const vpnState = VPN_STATE[tunnel] ?? VPN_STATE.stopped;
 
   function onToggleProxy() {
+    if (settingsSaveRef.current) return;
     if (phone) {
       void run(() => (vpnActive ? api.stop() : api.start()));
       return;
@@ -628,20 +638,27 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
     });
   }
 
+  /** Allow LAN is the mixed-inbound bind. The settings save path applies it. */
+  function onToggleAllowLan(enabled: boolean) {
+    if (!settings || settingsSaveRef.current) return;
+    setLanOverride(enabled);
+    void persistSettings(() => api.saveSettings({ allow_lan: enabled }));
+  }
+
   /** TUN setting switch on the home page. Enabling without an authorized
    * helper guides the user through install first. The save path applies the
    * live backend switch (same as Settings). */
   function onToggleTunSetting(enabled: boolean) {
-    if (!settings) return;
+    if (!settings || settingsSaveRef.current) return;
     setTunOverride(enabled);
-    void persistTunDesire(() => applyTunDesire(enabled));
+    void persistSettings(() => applyTunDesire(enabled));
   }
 
   function onInstallHelperThenEnableTun() {
-    if (!settings) return;
+    if (!settings || settingsSaveRef.current) return;
     const startService = tunInstallStartServiceRef.current;
     tunInstallStartServiceRef.current = false;
-    void persistTunDesire(async () => {
+    void persistSettings(async () => {
       await api.installHelper();
       if (startService) {
         await api.saveSettings({
@@ -778,7 +795,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
                 type="button"
                 size="sm"
                 onClick={onInstallHelper}
-                disabled={busy || status?.helper_installed === true}
+                disabled={busy || settingsSaving || status?.helper_installed === true}
               >
                 {t("home.installHelper")}
               </Button>
@@ -788,7 +805,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
                 type="button"
                 size="sm"
                 onClick={onEnsureTunElevation}
-                disabled={busy}
+                disabled={busy || settingsSaving}
               >
                 {t("home.ensureTunElevation")}
               </Button>
@@ -798,7 +815,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
               size="sm"
               variant="outline"
               onClick={onFallbackToSystemProxy}
-              disabled={busy}
+              disabled={busy || settingsSaving}
             >
               {t("home.fallbackToSystemProxy")}
             </Button>
@@ -814,7 +831,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
               size="sm"
               variant="outline"
               onClick={onRecoverTun}
-              disabled={busy}
+              disabled={busy || settingsSaving}
             >
               {t("home.retryRecovery")}
             </Button>
@@ -828,7 +845,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
           "grid gap-3",
           phone
             ? "grid-cols-1"
-            : "min-h-0 flex-1 grid-cols-3 grid-rows-[auto_auto_minmax(0,1fr)]",
+            : "min-h-0 flex-1 grid-cols-3 grid-rows-[auto_minmax(0,1fr)]",
         )}
       >
         {phone ? (
@@ -881,7 +898,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
               <ProxyModePicker
                 variant="segmented"
                 value={proxyMode}
-                disabled={modeBusy || busy}
+                disabled={modeBusy || busy || settingsSaving}
                 onChange={(mode) => void onSetMode(mode)}
               />
             </CardContent>
@@ -974,8 +991,9 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
                                 // prompt. The first enable triggers a single UAC to
                                 // install it, then the save path applies the live
                                 // switch (or records the next-start desire when off).
+                                if (settingsSaveRef.current) return;
                                 setTunOverride(true);
-                                void persistTunDesire(async () => {
+                                void persistSettings(async () => {
                                   if (status?.tun_elevation_ready !== true) {
                                     await api.ensureTunElevation();
                                   }
@@ -990,7 +1008,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
                           }}
                           disabled={
                             busy ||
-                            tunSaving ||
+                            settingsSaving ||
                             !settings ||
                             status?.tun_available === false
                           }
@@ -1001,21 +1019,24 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
                     )}
                   </div>
                 )}
-                {/* Desktop: the node traffic currently leaves through. */}
                 {!phone && (
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="whitespace-nowrap text-xs font-medium text-muted-foreground">
-                      {t("home.outbound.node")}
-                    </span>
+                  <div className="flex items-center gap-3">
                     <span
-                      dir="auto"
-                      className="min-w-0 truncate text-sm"
-                      title={currentNodeLabel}
-                      data-testid="home-proxy-current-node"
-                      data-selectable=""
+                      className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground"
+                      title={t("settings.allowLanHint")}
                     >
-                      {currentNodeLabel}
+                      {t("home.allowLan")}
                     </span>
+                    <div className="flex shrink-0 items-center">
+                      <Switch
+                        checked={lanOverride ?? settings?.allow_lan === true}
+                        onCheckedChange={(pressed) => onToggleAllowLan(pressed)}
+                        disabled={busy || settingsSaving || !settings}
+                        size="lg"
+                        aria-label={t("home.allowLan")}
+                        data-testid="home-allow-lan"
+                      />
+                    </div>
                   </div>
                 )}
               </div>
@@ -1042,7 +1063,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
             <ProxyModePicker
               variant="list"
               value={proxyMode}
-              disabled={modeBusy || busy}
+              disabled={modeBusy || busy || settingsSaving}
               onChange={(mode) => void onSetMode(mode)}
             />
           </CardContent>
@@ -1052,7 +1073,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
         {!phone && <MemoryCard memory={memory} coreRunning={running} />}
 
         {!phone && (
-          <div className="flex min-w-0 flex-col gap-3 col-start-1 row-span-2 row-start-2 min-h-0 overflow-y-auto">
+          <div className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">
             <Card
               size="sm"
               className="flex w-full min-h-fit min-w-0 flex-1 flex-col"
@@ -1171,63 +1192,62 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
         )}
 
         {!phone && (
-          <ConnectionStatsCard
-            className="col-span-2 col-start-2 row-start-2"
-            running={running}
-            active={active}
-            paused={modeBusy || busy}
-          />
-        )}
-
-        {!phone && (
-          <Card
-            size="sm"
-            className="col-span-2 col-start-2 row-start-3 flex min-h-0 w-full min-w-0 flex-col"
-          >
-            <CardHeader className="shrink-0">
-              <CardTitle className="text-xs font-medium text-muted-foreground">
-                {t("home.trafficTitle")}
-              </CardTitle>
-              <CardDescription>{t("home.trafficDesc")}</CardDescription>
-            </CardHeader>
-            <CardContent className="flex min-h-0 flex-1 flex-col">
-              {!hasNodes && !running ? (
-                <EmptyState
-                  framed={false}
-                  className="my-auto"
-                  title={emptyTitle}
-                  description={emptyDescription}
-                  actionLabel={t("home.goToSubs")}
-                  onAction={() => onNavigate?.("subs")}
-                />
-              ) : (
-                <>
-                  {!hasNodes ? (
-                    <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium">{emptyTitle}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {t("home.autoSwitchHint")}
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() => onNavigate?.("subs")}
-                      >
-                        {t("home.goToSubs")}
-                      </Button>
-                    </div>
-                  ) : null}
-                  <TrafficChart
-                    className="min-h-0"
-                    running={running}
-                    paused={modeBusy || busy || !active}
+          <div className="col-span-2 col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col gap-3">
+            {/* The connection list takes three fifths of this column; the chart keeps two fifths. */}
+            <ConnectionStatsCard
+              className="min-h-0 flex-[3_1_0%]"
+              running={running}
+              active={active}
+              paused={modeBusy || busy}
+            />
+            <Card
+              size="sm"
+              className="flex min-h-0 w-full min-w-0 flex-[2_1_0%] flex-col"
+            >
+              <CardHeader className="shrink-0">
+                <CardTitle className="text-xs font-medium text-muted-foreground">
+                  {t("home.trafficTitle")}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex min-h-0 flex-1 flex-col">
+                {!hasNodes && !running ? (
+                  <EmptyState
+                    framed={false}
+                    className="my-auto"
+                    title={emptyTitle}
+                    description={emptyDescription}
+                    actionLabel={t("home.goToSubs")}
+                    onAction={() => onNavigate?.("subs")}
                   />
-                </>
-              )}
-            </CardContent>
-          </Card>
+                ) : (
+                  <>
+                    {!hasNodes ? (
+                      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium">{emptyTitle}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {t("home.autoSwitchHint")}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => onNavigate?.("subs")}
+                        >
+                          {t("home.goToSubs")}
+                        </Button>
+                      </div>
+                    ) : null}
+                    <TrafficChart
+                      className="min-h-0"
+                      running={running}
+                      paused={modeBusy || busy || !active}
+                    />
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          </div>
         )}
 
       </div>
@@ -1248,7 +1268,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
           open={tunInstall.open}
           onOpenChange={tunInstall.setOpen}
           onConfirm={tunInstall.confirm}
-          busy={tunSaving}
+          busy={settingsSaving}
           stale={status?.helper_stale === true}
         />
       )}

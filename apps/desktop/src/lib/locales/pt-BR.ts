@@ -104,9 +104,8 @@ export const ptBr: Record<MessageKey, string> = {
   "home.retryRecovery": "Tentar recuperação novamente",
   "home.proxyStatus": "Status do proxy",
   "home.inboundTitle": "Entrada",
-  "home.outboundTitle": "Sonda de saída",
+  "home.outboundTitle": "Saída",
   "home.outboundTyped": "{tag} ({type})",
-  "home.outbound.node": "Nó",
   "home.outbound.ip": "IP de saída",
   "home.landing.probing": "Detectando…",
   "home.landing.off": "Desativado",
@@ -134,8 +133,8 @@ export const ptBr: Record<MessageKey, string> = {
     "A captura por proxy do sistema e TUN não é suportada nesta plataforma",
   "home.modeAria": "Modo de saída",
   "home.tunMode": "Modo TUN",
+  "home.allowLan": "Compartilhar LAN",
   "home.trafficTitle": "Tráfego",
-  "home.trafficDesc": "Upload/download nos últimos 60 segundos",
   "home.stats.connections": "Conexões",
   "home.stats.upload": "Upload total",
   "home.stats.download": "Download total",
@@ -480,8 +479,6 @@ export const ptBr: Record<MessageKey, string> = {
     "Uma curva em tempo real de upload/download aparece após iniciar o serviço de proxy (últimos {n} segundos).",
   "traffic.samplingInterrupted": "Amostragem interrompida: {error}",
   "traffic.chartAria": "Curva de tráfego de upload/download",
-  "traffic.peak":
-    "Escala de pico {rate} · últimos {n} segundos (amostragem contínua em segundo plano)",
 
   // --- validation ---
   "validation.listen": "deve ser um endereço loopback (127.0.0.1, localhost ou ::1)",

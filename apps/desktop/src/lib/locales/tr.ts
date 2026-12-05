@@ -104,9 +104,8 @@ export const tr: Record<MessageKey, string> = {
   "home.retryRecovery": "Kurtarmayı Yeniden Dene",
   "home.proxyStatus": "Proxy Durumu",
   "home.inboundTitle": "Gelen",
-  "home.outboundTitle": "Çıkış yoklaması",
+  "home.outboundTitle": "Çıkış",
   "home.outboundTyped": "{tag} ({type})",
-  "home.outbound.node": "Düğüm",
   "home.outbound.ip": "Çıkış IP'si",
   "home.landing.probing": "Yoklanıyor…",
   "home.landing.off": "Kapalı",
@@ -133,8 +132,8 @@ export const tr: Record<MessageKey, string> = {
     "Sistem proxy ve TUN yakalama bu platformda desteklenmiyor",
   "home.modeAria": "Çıkış Modu",
   "home.tunMode": "TUN Modu",
+  "home.allowLan": "LAN paylaşımı",
   "home.trafficTitle": "Trafik",
-  "home.trafficDesc": "Son 60 saniyedeki yükleme/indirme",
   "home.stats.connections": "Bağlantılar",
   "home.stats.upload": "Toplam Yükleme",
   "home.stats.download": "Toplam İndirme",
@@ -468,8 +467,6 @@ export const tr: Record<MessageKey, string> = {
     "Proxy hizmeti başladıktan sonra canlı yükleme/indirme eğrisi görünür (son {n} saniye).",
   "traffic.samplingInterrupted": "Örnekleme kesintiye uğradı: {error}",
   "traffic.chartAria": "Yükleme/indirme trafik eğrisi",
-  "traffic.peak":
-    "Tepe ölçeği {rate} · son {n} saniye (arka planda sürekli örnekleme)",
 
   // --- validation ---
   "validation.listen": "bir geri döngü (loopback) adresi olmalıdır (127.0.0.1, localhost veya ::1)",
