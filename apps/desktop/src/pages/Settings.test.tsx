@@ -93,7 +93,7 @@ vi.mock("../api/client", () => ({
 const tunSettings = {
   enabled: false,
   interface_name: null,
-  ipv4_address: "10.0.0.1/30",
+  ipv4_address: "172.19.0.1/30",
   ipv6_address: "fdfe:dcba:9876::1/126",
   mtu: 9000,
   auto_route: true,
@@ -1938,5 +1938,41 @@ describe("Settings", () => {
     });
     expect(onAvailableUpdate).toHaveBeenCalledWith(null);
     expect(view.getByRole("button", { name: t("settings.updateInstall") })).toBeInTheDocument();
+  });
+
+  it("disables the TUN switch while a live TUN toggle is in flight", async () => {
+    let resolveSave: (() => void) | null = null;
+    saveSettings.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    getStatus.mockResolvedValue({
+      ...defaultStatus,
+      helper_installed: true,
+    });
+
+    const { container } = render(<Settings />);
+    const view = within(container);
+    const toggle = await waitFor(() => {
+      const el = view.getByLabelText(t("settings.tunEnable"));
+      expect(el).toBeEnabled();
+      return el;
+    });
+
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(toggle).toBeDisabled();
+    });
+    fireEvent.click(toggle);
+    expect(saveSettings).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSave?.();
+    });
+    await waitFor(() => {
+      expect(toggle).toBeEnabled();
+    });
   });
 });

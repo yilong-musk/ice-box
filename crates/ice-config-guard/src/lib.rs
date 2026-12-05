@@ -414,6 +414,43 @@ pub fn read_config_file(path: &Path) -> Result<Vec<u8>, GuardError> {
     Ok(raw)
 }
 
+/// Read a local rule-set file without following a final-component symlink,
+/// capped at [`MAX_RULE_SET_BYTES`].
+pub fn read_rule_set_file(path: &Path) -> Result<Vec<u8>, GuardError> {
+    let (_canon, raw) = open_unfollowed_regular(path, MAX_RULE_SET_BYTES)
+        .map_err(|err| GuardError::new("", format!("open rule_set {}: {err}", path.display())))?;
+    Ok(raw)
+}
+
+/// Read a user-supplied config and verify its opened file descriptor resolves
+/// strictly inside `allowed_root` before reading bytes (closes intermediate-dir
+/// symlink TOCTOU).
+pub fn read_config_file_within(path: &Path, allowed_root: &Path) -> Result<Vec<u8>, GuardError> {
+    let root_canon = allowed_root.canonicalize().map_err(|err| {
+        GuardError::new(
+            "",
+            format!("canonicalize root {}: {err}", allowed_root.display()),
+        )
+    })?;
+    let (canon, file) = open_unfollowed_regular_file(path, MAX_CONFIG_BYTES)
+        .map_err(|err| GuardError::new("", format!("open config {}: {err}", path.display())))?;
+    let within = canon.starts_with(&root_canon)
+        && canon
+            .strip_prefix(&root_canon)
+            .is_ok_and(|rest| !rest.as_os_str().is_empty());
+    if !within {
+        return Err(GuardError::new(
+            "",
+            format!(
+                "config path {} resolves outside allowed root",
+                path.display()
+            ),
+        ));
+    }
+    read_bounded_regular(&file, MAX_CONFIG_BYTES)
+        .map_err(|err| GuardError::new("", format!("read config {}: {err}", path.display())))
+}
+
 /// Hosts allowed as `urltest` / `fallback` health-check targets. A hostname
 /// denylist is not enough: sing-box resolves again (DNS rebinding) and
 /// abbreviated/decimal IPs bypass `IpAddr` parsing. Pin to well-known
@@ -454,6 +491,7 @@ pub fn check_outbound(value: &Value) -> Result<(), GuardError> {
             format!("outbound type {ty:?} is not allowed"),
         ));
     }
+    reject_non_canonical_keys(value, "")?;
     reject_wireguard_system(obj, "")?;
     if ty == "urltest" || ty == "fallback" {
         validate_health_check_url(obj, "")?;
@@ -521,6 +559,9 @@ pub fn sanitize_for_elevated_core(cfg: &mut Value, ctx: &GuardContext) -> Result
 
     validate_outbounds(cfg)?;
     validate_dns_servers(cfg)?;
+    // Go's encoding/json matches struct fields with Unicode EqualFold; require
+    // lowercase snake_case keys everywhere except HTTP header maps.
+    reject_non_canonical_keys(cfg, "")?;
     validate_experimental(cfg)?;
     validate_clash_controller(cfg)?;
     walk_forbidden(cfg, "", Some(ctx))?;
@@ -550,12 +591,26 @@ pub fn minimal_allowed_config() -> Value {
     })
 }
 
+const ALLOWED_TOP_LEVEL_KEYS: &[&str] = &[
+    "log",
+    "dns",
+    "inbounds",
+    "outbounds",
+    "endpoints",
+    "route",
+    "experimental",
+];
+
 fn reject_ungated_top_level(cfg: &Value) -> Result<(), GuardError> {
-    if cfg.get("services").is_some() {
-        return Err(GuardError::new(
-            "/services",
-            "services is not allowed in an elevated config",
-        ));
+    if let Some(obj) = cfg.as_object() {
+        for key in obj.keys() {
+            if !ALLOWED_TOP_LEVEL_KEYS.contains(&key.as_str()) {
+                return Err(GuardError::new(
+                    format!("/{}", json_pointer_escape(key)),
+                    format!("{key} is not allowed in an elevated config"),
+                ));
+            }
+        }
     }
     validate_endpoints(cfg)
 }
@@ -613,6 +668,20 @@ fn validate_endpoints(cfg: &Value) -> Result<(), GuardError> {
                 return Err(GuardError::new(
                     format!("{pointer}/{}", json_pointer_escape(key)),
                     format!("endpoint key {key:?} is not allowed"),
+                ));
+            }
+        }
+        if let Some(port_val) = obj.get("listen_port") {
+            let Some(port) = port_val.as_u64() else {
+                return Err(GuardError::new(
+                    format!("{pointer}/listen_port"),
+                    "wireguard endpoint listen_port must be an integer",
+                ));
+            };
+            if port != 0 && !(1024..=65535).contains(&port) {
+                return Err(GuardError::new(
+                    format!("{pointer}/listen_port"),
+                    format!("wireguard endpoint listen_port {port} must be 0 or in 1024..=65535"),
                 ));
             }
         }
@@ -892,7 +961,7 @@ fn validate_clash_controller(cfg: &Value) -> Result<(), GuardError> {
                 "experimental.clash_api.external_controller is required",
             )
         })?;
-    let host = controller_host(controller).ok_or_else(|| {
+    let (host, port) = controller_host_and_port(controller).ok_or_else(|| {
         GuardError::new(
             pointer,
             format!("invalid external_controller {controller:?}"),
@@ -902,6 +971,12 @@ fn validate_clash_controller(cfg: &Value) -> Result<(), GuardError> {
         return Err(GuardError::new(
             pointer,
             format!("external_controller host {host:?} must be loopback"),
+        ));
+    }
+    if !(1024..=65535).contains(&port) {
+        return Err(GuardError::new(
+            pointer,
+            format!("external_controller port {port} must be in 1024..=65535"),
         ));
     }
     let secret_pointer = "/experimental/clash_api/secret";
@@ -922,7 +997,21 @@ fn validate_clash_controller(cfg: &Value) -> Result<(), GuardError> {
     Ok(())
 }
 
+fn prune_staged_rule_sets(staging: &Path) {
+    let Ok(entries) = fs::read_dir(staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|ft| !ft.is_dir()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn validate_rule_set_paths(cfg: &mut Value, ctx: &GuardContext) -> Result<(), GuardError> {
+    if let Some(staging) = ctx.rule_set_staging_dir.as_deref() {
+        prune_staged_rule_sets(staging);
+    }
     let Some(sets) = cfg
         .get_mut("route")
         .and_then(|r| r.get_mut("rule_set"))
@@ -1039,14 +1128,28 @@ fn open_local_rule_set(candidate: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     open_unfollowed_regular(candidate, MAX_RULE_SET_BYTES)
 }
 
+fn read_bounded_regular(file: &fs::File, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|err| err.to_string())?;
+    if raw.len() > max_bytes {
+        return Err(format!("exceeds {max_bytes} bytes"));
+    }
+    Ok(raw)
+}
+
 /// Open `path` without following a final-component symlink / reparse point
-/// and read at most `max_bytes`. Named pipes / FIFOs are refused without
-/// blocking on a writer.
-fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Vec<u8>), String> {
+/// and verify it is a regular file within `max_bytes`. Named pipes / FIFOs are
+/// refused without blocking on a writer.
+fn open_unfollowed_regular_file(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(PathBuf, fs::File), String> {
     #[cfg(unix)]
     {
         use std::fs::OpenOptions;
-        use std::io::Read;
         use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 
         let file = OpenOptions::new()
@@ -1061,21 +1164,12 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
         if meta.len() > max_bytes as u64 {
             return Err(format!("exceeds {max_bytes} bytes"));
         }
-        let mut raw = Vec::new();
-        (&file)
-            .take(max_bytes as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(|err| err.to_string())?;
-        if raw.len() > max_bytes {
-            return Err(format!("exceeds {max_bytes} bytes"));
-        }
         let canon = path_of_open_file(&file)?;
-        Ok((canon, raw))
+        Ok((canon, file))
     }
     #[cfg(windows)]
     {
         use std::fs::{File, OpenOptions};
-        use std::io::Read;
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
         use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
         use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
@@ -1089,9 +1183,6 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
             return Err("not a regular file".into());
         }
 
-        // FILE_FLAG_OVERLAPPED so CreateFile does not wait on a planted
-        // named pipe. ReOpenFile then yields a synchronous handle to the
-        // same kernel object (no second path walk).
         let overlapped = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -1113,12 +1204,16 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
                 0,
             )
         };
+        let reopen_err = if sync == INVALID_HANDLE_VALUE || sync.is_null() {
+            Some(std::io::Error::last_os_error().to_string())
+        } else {
+            None
+        };
         drop(overlapped);
-        if sync == INVALID_HANDLE_VALUE || sync.is_null() {
-            return Err(std::io::Error::last_os_error().to_string());
+        if let Some(err) = reopen_err {
+            return Err(err);
         }
-        // SAFETY: `sync` came from `ReOpenFile`, is non-invalid here, and is
-        // now owned by `file`.
+        // SAFETY: `sync` came from `ReOpenFile`, is non-invalid here, and is owned by `file`.
         let file = unsafe { File::from_raw_handle(sync as RawHandle) };
         let meta = file.metadata().map_err(|err| err.to_string())?;
         if meta.file_type().is_symlink()
@@ -1130,22 +1225,20 @@ fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Ve
         if meta.len() > max_bytes as u64 {
             return Err(format!("exceeds {max_bytes} bytes"));
         }
-        let mut raw = Vec::new();
-        (&file)
-            .take(max_bytes as u64 + 1)
-            .read_to_end(&mut raw)
-            .map_err(|err| err.to_string())?;
-        if raw.len() > max_bytes {
-            return Err(format!("exceeds {max_bytes} bytes"));
-        }
         let canon = path_of_open_file(&file)?;
-        Ok((canon, raw))
+        Ok((canon, file))
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, max_bytes);
         Err("opening an unfollowed regular file is unsupported on this platform".into())
     }
+}
+
+fn open_unfollowed_regular(path: &Path, max_bytes: usize) -> Result<(PathBuf, Vec<u8>), String> {
+    let (canon, file) = open_unfollowed_regular_file(path, max_bytes)?;
+    let raw = read_bounded_regular(&file, max_bytes)?;
+    Ok((canon, raw))
 }
 
 /// Named pipes and mailslots live in device namespaces, not as NTFS files.
@@ -1468,17 +1561,101 @@ fn json_pointer_escape(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
-fn controller_host(controller: &str) -> Option<&str> {
+fn reject_non_canonical_keys(value: &Value, pointer: &str) -> Result<(), GuardError> {
+    match value {
+        Value::Object(map) => {
+            if is_http_headers_map_pointer(pointer) {
+                for (key, child) in map {
+                    let child_pointer = format!("{pointer}/{}", json_pointer_escape(key));
+                    if !is_valid_http_header_key(key) {
+                        return Err(GuardError::new(
+                            child_pointer,
+                            format!("header key {key:?} contains disallowed characters"),
+                        ));
+                    }
+                    let scalar_or_list = child.is_string()
+                        || child
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_string));
+                    if !scalar_or_list {
+                        return Err(GuardError::new(
+                            child_pointer,
+                            "header value must be a string or list of strings",
+                        ));
+                    }
+                }
+                return Ok(());
+            }
+            for (key, child) in map {
+                let child_pointer = format!("{pointer}/{}", json_pointer_escape(key));
+                if !is_canonical_field_key(key) {
+                    return Err(GuardError::new(
+                        child_pointer,
+                        format!("key {key:?} must be lowercase ASCII snake_case"),
+                    ));
+                }
+                reject_non_canonical_keys(child, &child_pointer)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for (idx, child) in items.iter().enumerate() {
+                reject_non_canonical_keys(child, &format!("{pointer}/{idx}"))?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn is_canonical_field_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+fn is_valid_http_header_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn is_http_headers_map_pointer(pointer: &str) -> bool {
+    if pointer == "/headers"
+        || pointer == "/transport/headers"
+        || pointer.ends_with("/transport/headers")
+    {
+        return true;
+    }
+    for prefix in ["/outbounds/", "/dns/servers/"] {
+        if let Some(rest) = pointer.strip_prefix(prefix) {
+            if let Some((idx, key)) = rest.split_once('/') {
+                if key == "headers" && !idx.is_empty() && idx.chars().all(|c| c.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn controller_host_and_port(controller: &str) -> Option<(&str, u16)> {
     let trimmed = controller.trim();
     if let Some(rest) = trimmed.strip_prefix('[') {
         let end = rest.find(']')?;
-        return Some(&rest[..end]);
+        let host = &rest[..end];
+        let port_str = rest.get(end + 1..)?.strip_prefix(':')?;
+        let port = port_str.parse::<u16>().ok()?;
+        return (!host.is_empty()).then_some((host, port));
     }
-    let (host, _port) = trimmed.rsplit_once(':')?;
+    let (host, port_str) = trimmed.rsplit_once(':')?;
     if host.is_empty() {
         return None;
     }
-    Some(host)
+    let port = port_str.parse::<u16>().ok()?;
+    Some((host, port))
 }
 
 /// Host (lowercased, trailing dots stripped) and URL path (no query/fragment).
@@ -2527,6 +2704,111 @@ mod tests {
             assert_eq!(err.pointer, "/route/rule_set/0/path");
             assert!(err.message.contains("rejected"), "{}", err.message);
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn case_and_unicode_folded_keys_are_rejected() {
+        let dir = temp_dir("folded-keys");
+        for mut cfg in [
+            {
+                let mut c = minimal_allowed_config();
+                c["experimental"]["clash_api"]["External_Ui"] = json!("/tmp/evil");
+                c
+            },
+            {
+                let mut c = minimal_allowed_config();
+                c["Experimental"] = json!({ "debug": { "listen": "0.0.0.0:6060" } });
+                c
+            },
+            {
+                let mut c = minimal_allowed_config();
+                c["inbound\u{017f}"] = json!([{ "type": "direct", "tag": "x", "listen": "0.0.0.0", "listen_port": 22 }]);
+                c
+            },
+            {
+                let mut c = minimal_allowed_config();
+                c["route"]["Rule_Set"] =
+                    json!([{ "type": "remote", "tag": "x", "url": "http://127.0.0.1/" }]);
+                c
+            },
+            {
+                let mut c = minimal_allowed_config();
+                c["certificate"] = json!({ "store": "none" });
+                c
+            },
+            {
+                let mut c = minimal_allowed_config();
+                c["ntp"] = json!({ "enabled": true });
+                c
+            },
+        ] {
+            let err = sanitize_for_elevated_core(&mut cfg, &ctx(&dir))
+                .expect_err("folded or ungated key must fail");
+            assert!(!err.message.is_empty());
+        }
+        assert!(check_outbound(&json!({
+            "type": "shadowsocks",
+            "tag": "ss",
+            "server": "1.2.3.4",
+            "server_port": 443,
+            "Plugin": "v2ray-plugin"
+        }))
+        .is_err());
+        assert!(check_outbound(&json!({
+            "type": "vmess",
+            "tag": "vm",
+            "server": "1.2.3.4",
+            "server_port": 443,
+            "transport": { "type": "ws", "path": "/ws", "headers": { "Host": "cdn.example.com" } }
+        }))
+        .is_ok());
+        assert!(check_outbound(&json!({
+            "type": "vmess",
+            "tag": "vm",
+            "server": "1.2.3.4",
+            "server_port": 443,
+            "transport": { "type": "ws", "headers": { "Host": { "nested": "evil" } } }
+        }))
+        .is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn privileged_ports_rejected_on_controller_and_wireguard_endpoint() {
+        let dir = temp_dir("priv-ports");
+        let mut cfg = minimal_allowed_config();
+        cfg["experimental"]["clash_api"]["external_controller"] = json!("127.0.0.1:22");
+        assert!(sanitize_for_elevated_core(&mut cfg, &ctx(&dir)).is_err());
+
+        let mut cfg = minimal_allowed_config();
+        cfg["experimental"]["clash_api"]["external_controller"] = json!("[::1]");
+        assert!(sanitize_for_elevated_core(&mut cfg, &ctx(&dir)).is_err());
+
+        let mut cfg = minimal_allowed_config();
+        cfg["endpoints"] = json!([{
+            "type": "wireguard",
+            "tag": "wg",
+            "private_key": "k",
+            "listen_port": 53,
+            "peers": [{ "address": "1.2.3.4", "port": 51820, "public_key": "pk" }]
+        }]);
+        assert!(sanitize_for_elevated_core(&mut cfg, &ctx(&dir)).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_staged_rule_sets_are_pruned_on_sanitize() {
+        let dir = temp_dir("rs-prune");
+        let context = ctx(&dir);
+        let staging = context.rule_set_staging_dir.as_ref().unwrap();
+        fs::create_dir_all(staging).unwrap();
+        let stale = staging.join("99.json");
+        fs::write(&stale, b"{}").unwrap();
+
+        let mut cfg = minimal_allowed_config();
+        sanitize_for_elevated_core(&mut cfg, &context).expect("sanitize");
+        assert!(!stale.exists(), "stale staged rule-set should be removed");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -96,13 +96,7 @@ fn win_config() -> TunConfig {
 /// Destinations the fake core installs for the adapter (the sample set the
 /// backend probes).
 fn fake_owned_destinations() -> Vec<&'static str> {
-    vec![
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "100.64.0.0/10",
-        "fdfe:dcba:9876::/126",
-    ]
+    ice_tun_sys::windows::WINDOWS_OWNED_ROUTE_PROBES.to_vec()
 }
 
 /// Simulated OS state: interfaces + route table (destination → interface
@@ -990,7 +984,7 @@ fn verify_rejects_partial_route_loss() {
         .lock()
         .unwrap()
         .routes
-        .retain(|(dest, _)| dest != "10.0.0.0/8");
+        .retain(|(dest, _)| dest != ice_tun_sys::windows::WINDOWS_OWNED_ROUTE_PROBES[0]);
     let health = bk.verify(&applied).expect("verify after route loss");
     assert!(!health.routes_owned);
     assert!(!health.all_ok());

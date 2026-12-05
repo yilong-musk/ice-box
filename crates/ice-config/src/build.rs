@@ -239,7 +239,7 @@ pub fn minimal_dns_block(platform: HostPlatform) -> Value {
 }
 
 fn minimal_dns_block_for(platform: HostPlatform, intent: CaptureIntent, dot: SelectedDot) -> Value {
-    if windows_tun_dns(platform, intent) {
+    if tun_avoids_local_dns(platform, intent) {
         windows_minimal_dns_block(dot)
     } else {
         local_dns_block()
@@ -247,12 +247,45 @@ fn minimal_dns_block_for(platform: HostPlatform, intent: CaptureIntent, dot: Sel
 }
 
 /// Whether this build must emit the Windows DoT DNS shape.
-///
-/// Only a Windows TUN capture needs it: `local` loops through the adapter and
-/// UDP upstreams are captured by the core's own TUN. The system-proxy path has
-/// neither problem, so it keeps the OS resolver.
 pub fn windows_tun_dns(platform: HostPlatform, intent: CaptureIntent) -> bool {
     platform.is_windows() && intent == CaptureIntent::Tun
+}
+
+/// Whether this TUN build must avoid `type: "local"` DNS.
+///
+/// Windows `local` dials the TUN peer and re-enters the engine; Linux `local`
+/// queries `systemd-resolved` (`127.0.0.53`), whose process is not `sing-box`,
+/// so its upstream UDP/53 enters TUN and hits `hijack-dns` in an infinite loop.
+pub fn tun_avoids_local_dns(platform: HostPlatform, intent: CaptureIntent) -> bool {
+    (platform.is_windows() || platform.is_linux()) && intent == CaptureIntent::Tun
+}
+
+/// Replace `type: "local"` servers with the probed DoT upstream on Linux TUN,
+/// keeping every existing tag (`final`, `domain_resolver`, rules) valid.
+fn rewrite_linux_tun_local_dns(dns: &mut Value, dot: SelectedDot) {
+    let Some(servers) = dns.get_mut("servers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for server in servers.iter_mut() {
+        if server.get("type").and_then(Value::as_str) != Some("local") {
+            continue;
+        }
+        let mut replacement = json!({
+            "type": "tls",
+            "server": dot.primary.address,
+            "server_port": 853,
+            "tls": {
+                "enabled": true,
+                "server_name": dot.primary.server_name,
+            },
+        });
+        if let Some(tag) = server.get("tag").and_then(Value::as_str) {
+            if let Some(obj) = replacement.as_object_mut() {
+                obj.insert("tag".into(), json!(tag));
+            }
+        }
+        *server = replacement;
+    }
 }
 
 fn local_dns_block() -> Value {
@@ -390,6 +423,127 @@ pub(crate) fn reconcile_legacy_dns_rules(
 /// are unreachable. Letting AAAA reach a real resolver keeps `prefer_ipv6`
 /// meaningful; A still gets the fake address. Rules without a `query_type` are
 /// narrowed to A as well, or their AAAA queries still hit the transport.
+fn is_aaaa_query_type(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case("AAAA"))
+        || value.as_u64() == Some(28)
+}
+
+fn strip_aaaa_from_rule_query_type(obj: &mut serde_json::Map<String, Value>) -> Option<bool> {
+    let query_type = obj.get_mut("query_type")?;
+    Some(match query_type {
+        Value::Array(types) => {
+            types.retain(|kind| !is_aaaa_query_type(kind));
+            !types.is_empty()
+        }
+        Value::String(_) | Value::Number(_) => !is_aaaa_query_type(query_type),
+        _ => true,
+    })
+}
+
+fn is_rule_inverted(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.get("invert").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_dns_rule_action_key(key: &str) -> bool {
+    matches!(
+        key,
+        "action"
+            | "server"
+            | "strategy"
+            | "disable_cache"
+            | "rewrite_ttl"
+            | "client_subnet"
+            | "rcode"
+            | "answer"
+            | "ns"
+            | "extra"
+            | "method"
+            | "no_drop"
+    )
+}
+
+/// Wrap the matcher portion of `obj` inside `logical and([query_type=A, old_matcher])`
+/// so `invert: true` and unconstrained `or` branches never match AAAA.
+fn wrap_rule_matcher_with_query_type_a(obj: &mut serde_json::Map<String, Value>) {
+    let matcher_keys: Vec<String> = obj
+        .keys()
+        .filter(|k| !is_dns_rule_action_key(k))
+        .cloned()
+        .collect();
+    let mut inner = serde_json::Map::new();
+    for key in matcher_keys {
+        if let Some(val) = obj.remove(&key) {
+            inner.insert(key, val);
+        }
+    }
+    obj.insert("type".into(), json!("logical"));
+    obj.insert("mode".into(), json!("and"));
+    obj.insert(
+        "rules".into(),
+        json!([{ "query_type": ["A"] }, Value::Object(inner)]),
+    );
+}
+
+fn strip_fakeip_aaaa_logical(obj: &mut serde_json::Map<String, Value>) -> bool {
+    if is_rule_inverted(obj) {
+        wrap_rule_matcher_with_query_type_a(obj);
+        return true;
+    }
+    let is_or = obj
+        .get("mode")
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.eq_ignore_ascii_case("or"));
+    let Some(sub_rules) = obj.get_mut("rules").and_then(Value::as_array_mut) else {
+        return true;
+    };
+    let mut any_excludes_aaaa = false;
+    let mut all_exclude_aaaa = true;
+    let mut drop_whole = false;
+    sub_rules.retain_mut(|sub| {
+        let Some(sub_obj) = sub.as_object_mut() else {
+            all_exclude_aaaa = false;
+            return true;
+        };
+        if is_rule_inverted(sub_obj) {
+            // Never mutate inside a negated sub-rule; constrain outside instead.
+            all_exclude_aaaa = false;
+            return true;
+        }
+        if sub_obj.get("type").and_then(Value::as_str) == Some("logical") {
+            let keep = strip_fakeip_aaaa_logical(sub_obj);
+            if keep {
+                any_excludes_aaaa = true;
+            } else if !is_or {
+                drop_whole = true;
+            }
+            return keep;
+        }
+        if let Some(keep) = strip_aaaa_from_rule_query_type(sub_obj) {
+            if keep {
+                any_excludes_aaaa = true;
+            } else if !is_or {
+                drop_whole = true;
+            }
+            return keep;
+        }
+        all_exclude_aaaa = false;
+        true
+    });
+    if drop_whole || sub_rules.is_empty() {
+        return false;
+    }
+    if is_or {
+        if !all_exclude_aaaa {
+            wrap_rule_matcher_with_query_type_a(obj);
+        }
+    } else if !any_excludes_aaaa {
+        sub_rules.push(json!({ "query_type": ["A"] }));
+    }
+    true
+}
+
 fn strip_fakeip_aaaa(dns: &mut Value) {
     let v4_only_fakeip_tags: std::collections::HashSet<String> = dns
         .get("servers")
@@ -428,22 +582,19 @@ fn strip_fakeip_aaaa(dns: &mut Value) {
         let Some(obj) = rule.as_object_mut() else {
             return true;
         };
-        let Some(query_type) = obj.get_mut("query_type") else {
-            // A broad rule routes AAAA into the v4-only transport, which
-            // answers with an empty success. Narrow it to A so AAAA falls
-            // through to a real resolver.
-            obj.insert("query_type".into(), json!(["A"]));
+        if is_rule_inverted(obj) {
+            wrap_rule_matcher_with_query_type_a(obj);
             return true;
-        };
-        match query_type {
-            Value::Array(types) => {
-                types.retain(|kind| kind.as_str() != Some("AAAA"));
-                !types.is_empty()
+        }
+        if obj.get("type").and_then(Value::as_str) == Some("logical") {
+            return strip_fakeip_aaaa_logical(obj);
+        }
+        match strip_aaaa_from_rule_query_type(obj) {
+            Some(keep) => keep,
+            None => {
+                obj.insert("query_type".into(), json!(["A"]));
+                true
             }
-            // `query_type` is a Listable field; a string is its one-element
-            // form, so keep or drop the whole rule instead of rewriting it.
-            Value::String(kind) => kind.as_str() != "AAAA",
-            _ => true,
         }
     });
 }
@@ -511,46 +662,180 @@ fn dns_server_resolves_upstream(server: &Value) -> bool {
     )
 }
 
-/// The Windows TUN `route.default_domain_resolver` tag.
-///
-/// A Windows TUN capture has no `local` DNS server, so domain addresses — node
-/// server domains above all — resolve through a tagged server. That server must
-/// dial directly: a proxied upstream loops, because the proxy dial needs the
-/// same domain resolved, and sing-box reports `DNS query loopback`.
-///
-/// Prefers the `final` tag when it dials directly, else the first tagged server
-/// that dials directly and can resolve upstream names. `local` / `fakeip` /
-/// `rcode` cannot, so they are skipped. With no such server the key stays
-/// unset (with a warning), leaving sing-box its own resolution.
-fn windows_default_domain_resolver(dns: &Value) -> Option<String> {
-    let final_tag = dns_final_tag(dns)?;
-    let Some(servers) = dns.get("servers").and_then(|v| v.as_array()) else {
-        return Some(final_tag);
-    };
-    let final_server = servers.iter().find(|s| dns_server_has_tag(s, &final_tag));
-    // A `final` tag matching no server (a degenerate block; `dns_block_is_usable`
-    // replaces those before this runs) keeps the pre-fix behaviour.
-    let final_is_direct = match final_server {
-        None => true,
-        Some(server) => !dns_server_has_proxy_dependency(server),
-    };
-    if final_is_direct {
-        return Some(final_tag);
+fn domain_resolver_tag(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .or_else(|| value.get("server").and_then(Value::as_str))
+}
+
+fn server_can_back_default_domain_resolver(server: &Value) -> bool {
+    if !dns_server_resolves_upstream(server)
+        || dns_server_has_proxy_dependency(server)
+        || server_needs_bootstrap(server)
+    {
+        return false;
     }
+    // Reject self-referencing `domain_resolver` which triggers a sing-box cycle FATAL.
+    if let (Some(tag), Some(dr)) = (
+        server.get("tag").and_then(Value::as_str),
+        server.get("domain_resolver").and_then(domain_resolver_tag),
+    ) {
+        if tag == dr {
+            return false;
+        }
+    }
+    true
+}
+
+/// Select a directly-dialable `route.default_domain_resolver` tag when `local`
+/// is absent or avoided (Windows/Linux TUN, or custom sing-box/Clash DNS blocks).
+fn select_default_domain_resolver(dns: &Value) -> Option<String> {
+    let servers = dns.get("servers").and_then(|v| v.as_array());
+    if let Some(final_tag) = dns_final_tag(dns) {
+        let Some(servers) = servers else {
+            return Some(final_tag);
+        };
+        let final_server = servers.iter().find(|s| dns_server_has_tag(s, &final_tag));
+        let final_is_usable = match final_server {
+            None => true,
+            Some(server) => server_can_back_default_domain_resolver(server),
+        };
+        if final_is_usable {
+            return Some(final_tag);
+        }
+    }
+    let servers = servers?;
     let direct_tag = servers.iter().find_map(|s| {
         let tag = s.get("tag").and_then(Value::as_str)?;
-        (dns_server_resolves_upstream(s) && !dns_server_has_proxy_dependency(s)).then_some(tag)
+        server_can_back_default_domain_resolver(s).then_some(tag)
     });
     match direct_tag {
         Some(tag) => Some(tag.to_string()),
         None => {
             tracing::warn!(
-                final_tag = %final_tag,
-                "no directly-dialable upstream DNS server; the Windows resolver stays unset"
+                "no directly-dialable upstream DNS server; default_domain_resolver stays unset"
             );
             None
         }
     }
+}
+
+/// Collect tags of all DNS servers in `dns.servers`.
+fn dns_server_tags(dns: &Value) -> HashSet<String> {
+    dns.get("servers")
+        .and_then(Value::as_array)
+        .map(|servers| {
+            servers
+                .iter()
+                .filter_map(|s| s.get("tag").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Drop rules and rewire `domain_resolver` / `final` references pointing at DNS
+/// server tags that were stripped (at parse time or build time).
+fn prune_dangling_dns_refs(dns: &mut Value) {
+    let valid_tags = dns_server_tags(dns);
+    if valid_tags.is_empty() {
+        return;
+    }
+    let fallback_bootstrap: Option<String> = if valid_tags.contains("local") {
+        Some("local".to_string())
+    } else {
+        dns.get("servers")
+            .and_then(Value::as_array)
+            .and_then(|servers| {
+                servers.iter().find_map(|s| {
+                    let tag = s.get("tag").and_then(Value::as_str)?;
+                    let ip_hosted = s
+                        .get("server")
+                        .and_then(Value::as_str)
+                        .is_some_and(|h| h.parse::<std::net::IpAddr>().is_ok());
+                    (ip_hosted
+                        && dns_server_resolves_upstream(s)
+                        && !dns_server_has_proxy_dependency(s))
+                    .then_some(tag.to_string())
+                })
+            })
+    };
+    if let Some(servers) = dns.get_mut("servers").and_then(Value::as_array_mut) {
+        for server in servers.iter_mut() {
+            let dangling = server
+                .get("domain_resolver")
+                .and_then(domain_resolver_tag)
+                .is_some_and(|tag| !valid_tags.contains(tag));
+            if !dangling {
+                continue;
+            }
+            let self_tag = server
+                .get("tag")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let ip_hosted = server
+                .get("server")
+                .and_then(Value::as_str)
+                .is_some_and(|h| h.parse::<std::net::IpAddr>().is_ok());
+            let replacement = if ip_hosted {
+                None
+            } else {
+                fallback_bootstrap
+                    .as_deref()
+                    .filter(|fb| self_tag.as_deref() != Some(*fb))
+            };
+            if let Some(obj) = server.as_object_mut() {
+                match (replacement, obj.get_mut("domain_resolver")) {
+                    (Some(fb), Some(Value::Object(dr_obj))) => {
+                        dr_obj.insert("server".into(), json!(fb));
+                    }
+                    (Some(fb), _) => {
+                        obj.insert("domain_resolver".into(), json!(fb));
+                    }
+                    (None, _) => {
+                        obj.remove("domain_resolver");
+                    }
+                }
+            }
+        }
+    }
+    if let Some(final_tag) = dns_final_tag(dns) {
+        if !valid_tags.contains(&final_tag) {
+            let replacement = dns
+                .get("servers")
+                .and_then(Value::as_array)
+                .and_then(|servers| {
+                    servers
+                        .iter()
+                        .find(|s| server_can_back_default_domain_resolver(s))
+                        .or_else(|| {
+                            servers.iter().find(|s| {
+                                dns_server_resolves_upstream(s)
+                                    && !dns_server_has_proxy_dependency(s)
+                            })
+                        })
+                        .or_else(|| servers.iter().find(|s| dns_server_resolves_upstream(s)))
+                        .and_then(|s| s.get("tag").and_then(Value::as_str).map(str::to_string))
+                });
+            if let (Some(obj), Some(new_final)) = (dns.as_object_mut(), replacement) {
+                obj.insert("final".into(), json!(new_final));
+            }
+        }
+    }
+    fn prune_rules(rules: Option<&mut Value>, valid_tags: &HashSet<String>) {
+        let Some(rules) = rules.and_then(Value::as_array_mut) else {
+            return;
+        };
+        rules.retain_mut(|rule| {
+            if let Some(tag) = rule.get("server").and_then(Value::as_str) {
+                if !valid_tags.contains(tag) {
+                    return false;
+                }
+            }
+            prune_rules(rule.get_mut("rules"), valid_tags);
+            true
+        });
+    }
+    prune_rules(dns.get_mut("rules"), &valid_tags);
 }
 
 pub(crate) fn dns_block_is_usable(dns: &Value) -> bool {
@@ -571,7 +856,7 @@ pub(crate) fn dns_block_is_usable(dns: &Value) -> bool {
 /// The route `default_domain_resolver` matching [`minimal_dns_block`]: `local`
 /// everywhere except a Windows TUN capture, which has no `local` server.
 fn minimal_default_domain_resolver(platform: HostPlatform, intent: CaptureIntent) -> String {
-    if windows_tun_dns(platform, intent) {
+    if tun_avoids_local_dns(platform, intent) {
         "dns-remote-0".to_string()
     } else {
         "local".to_string()
@@ -712,9 +997,9 @@ fn strip_builtin_dot_anchor(dns: &mut Value) {
         return;
     };
     servers.retain(|server| !server_is_marked_dot_anchor(server));
-    // Removing the anchor can leave a domain-hosted server without a bootstrap
-    // resolver. `local` backs that role for a build with no TUN peer.
-    if !final_is_anchor
+    let became_empty = servers.is_empty();
+    if !became_empty
+        && !final_is_anchor
         && !resolver_is_anchor
         && !rule_is_anchor
         && !servers.iter().any(server_needs_bootstrap)
@@ -738,7 +1023,7 @@ fn strip_builtin_dot_anchor(dns: &mut Value) {
             }
         }
     }
-    if final_is_anchor {
+    if final_is_anchor || (became_empty && dns_final_tag(dns).is_none()) {
         if let Some(obj) = dns.as_object_mut() {
             obj.insert("final".into(), json!("local"));
         }
@@ -996,37 +1281,38 @@ pub fn build_runtime_config_with_dot(
         dns_obj.remove("__ice_dns_listen");
     }
     ice_config_guard::retain_allowed_dns_servers(&mut dns);
+    prune_dangling_dns_refs(&mut dns);
     if !dns_block_is_usable(&dns) {
         dns = minimal_dns_block_for(input.platform, input.capture_intent, dot);
     }
-    // A profile parsed by an older build carries the Windows TUN DoT shape
-    // (upstreams dialed on 853, no `local`). Cached profiles persist that
-    // shape, so a system-proxy build must recover: without a TUN peer the OS
-    // resolver is reachable, and a DoT-only block strands every node server
-    // name whenever the network filters port 853.
-    //
-    // A Windows profile with only domain DNS gets one built-in IP anchor at
-    // parse time. A TUN build points that anchor at the probed resolvers; a
-    // system-proxy build drops it, since rewriting it would re-add the 853
-    // endpoints the repair just removed.
     if input.platform.is_windows() && !windows_tun_dns(input.platform, input.capture_intent) {
         strip_builtin_dot_anchor(&mut dns);
         ensure_local_dns_resolver(&mut dns);
     } else {
         apply_selected_dot_anchor(&mut dns, dot);
     }
+    if input.platform.is_linux() && capture_intent == CaptureIntent::Tun {
+        rewrite_linux_tun_local_dns(&mut dns, dot);
+    }
     // DNS `geosite` matchers resolve to the same bundled files as route rules,
     // adding a set definition when no route rule declared it.
     expand_dns_geosite_rules(&mut dns, &mut rule_sets, RuleSetSources::of(input));
     retain_dns_rules_with_known_sets(&mut dns, &rule_sets);
-    // DNS rules can only be kept in legacy mode when they reference a set
-    // that actually contains `ip_cidr`. Generated GeoIP sets are known to do
-    // so; GeoSite and other local sets may be domain-only.
-    let legacy_dns_rule_set_tags: HashSet<String> = rule_sets
-        .iter()
-        .filter(|set| rule_set_is_known_ip_cidr(set))
-        .filter_map(|set| set.get("tag").and_then(Value::as_str).map(str::to_string))
-        .collect();
+    // Only inspect source rule-sets that DNS rules actually reference (without
+    // `match_response`), avoiding full JSON parsing of unused sets on every build.
+    let referenced_dns_rule_sets = collect_dns_rule_set_refs(&dns);
+    let legacy_dns_rule_set_tags: HashSet<String> = if referenced_dns_rule_sets.is_empty() {
+        HashSet::new()
+    } else {
+        rule_sets
+            .iter()
+            .filter_map(|set| {
+                let tag = set.get("tag").and_then(Value::as_str)?;
+                (referenced_dns_rule_sets.contains(tag) && rule_set_is_known_ip_cidr(set))
+                    .then(|| tag.to_string())
+            })
+            .collect()
+    };
     if !rule_sets.is_empty() {
         route
             .as_object_mut()
@@ -1040,31 +1326,17 @@ pub fn build_runtime_config_with_dot(
         capture_intent,
         input.platform,
     );
-    // sing-box 1.14 rejects legacy DNS address filters (`ip_cidr` /
-    // `ip_is_private` / legacy `strategy`) in the same block as `query_type` /
-    // `ip_version`. Imported profiles keep legacy mode; a rule-set reference
-    // without `match_response` also forces it when the set carries `ip_cidr`,
-    // so domain-only sets keep modern rules (including fake-ip).
     let legacy_dns_mode =
         reconcile_legacy_dns_rules(&mut dns, |tag| legacy_dns_rule_set_tags.contains(tag))?;
     if input.template.ipv6 && !legacy_dns_mode {
         strip_fakeip_aaaa(&mut dns);
     }
 
-    // sing-box 1.12+: a domain in `address` must resolve through a domain
-    // resolver. macOS uses `local`, which backs the OS resolver; a Windows TUN
-    // capture uses the route default instead, since `local` re-enters the TUN
-    // and a proxy-detoured resolver would loop on its own server name. A
-    // Windows system-proxy build has no TUN peer, so it stays on `local` — but
-    // only when the block actually has one; provider DNS without `local` keeps
-    // the tagged-server fallback.
     let default_resolver =
-        if !windows_tun_dns(input.platform, capture_intent) && dns_has_local_server(&dns) {
+        if !tun_avoids_local_dns(input.platform, capture_intent) && dns_has_local_server(&dns) {
             Some("local".to_string())
-        } else if input.platform.is_windows() {
-            windows_default_domain_resolver(&dns)
         } else {
-            None
+            select_default_domain_resolver(&dns)
         };
     if let Some(resolver) = default_resolver {
         route
@@ -1168,8 +1440,8 @@ fn prepend_capture_rules(
 /// Reserved rules for a mobile VPN.
 ///
 /// Sniff runs first so later domain rules see a domain. Android sets the
-/// system resolver to the next IPv4 address on the TUN prefix (`10.0.0.1/30`
-/// becomes `10.0.0.2`). That address is private, so it has to be hijacked
+/// system resolver to the next IPv4 address on the TUN prefix (`172.19.0.1/30`
+/// becomes `172.19.0.2`). That address is private, so it has to be hijacked
 /// before the private-network bypass; otherwise those queries are forwarded
 /// to a host that does not exist and every lookup fails. Other private,
 /// link-local, and multicast destinations stay on the physical network, so a
@@ -1460,11 +1732,15 @@ const TUN_ROUTE_EXCLUDE_ADDRESS: &[&str] = &[
     "192.168.0.0/16",
     "10.0.0.0/8",
     "172.16.0.0/12",
+    "100.64.0.0/10",
     "127.0.0.0/8",
     "169.254.0.0/16",
     "224.0.0.0/4",
+    "255.255.255.255/32",
+    "::1/128",
     "fe80::/10",
     "fc00::/7",
+    "ff00::/8",
 ];
 
 fn mobile_tun_inbound(
@@ -1531,8 +1807,9 @@ fn windows_tun_dns_hijack_rule() -> Value {
 /// Order is fixed: the control path and local traffic are never captured or
 /// sniffed. macOS/generic puts `hijack-dns` after `process_name` so the core's
 /// own DNS dials stay direct; Windows puts the IPv4 port-53 hijack first, then
-/// the process bypass, sniff, and peer rejection. The reason each ordering is
-/// required (and the UDP/QUIC trade-off) is in `docs/tun.md`.
+/// the process bypass, peer/QUIC rejection, local/private bypass, and sniff.
+/// The reason each ordering is required (and the UDP/QUIC trade-off) is in
+/// `docs/tun.md`.
 pub fn tun_reserved_rules(tun: &TunSettings, platform: HostPlatform) -> Vec<Value> {
     tun_reserved_rules_for(tun, platform.is_windows())
 }
@@ -1542,15 +1819,20 @@ pub fn tun_reserved_rules(tun: &TunSettings, platform: HostPlatform) -> Vec<Valu
 fn tun_reserved_rules_for(tun: &TunSettings, windows: bool) -> Vec<Value> {
     if windows {
         let mut rules = vec![windows_tun_dns_hijack_rule()];
-        // sing-box matches Windows `process_name` against the executable
-        // basename including `.exe`; keep both bare and `.exe` names so the
-        // app's own direct requests (origin probe, subscription fetches,
-        // updater) always bypass TUN.
+        // Scoped to `tun-in` so the app's own `mixed-in` probes (e.g. exit IP
+        // probe) still traverse proxy rules while direct TUN dials bypass loops.
         rules.push(json!({
-            "process_name": ["ice-box", "sing-box", "ice-box.exe", "sing-box.exe"],
+            "inbound": ["tun-in"],
+            "process_name": [
+                "ice-box",
+                "sing-box",
+                "ice-box-cli",
+                "ice-box.exe",
+                "sing-box.exe",
+                "ice-box-cli.exe"
+            ],
             "outbound": "direct",
         }));
-        rules.push(json!({ "action": "sniff" }));
         let mut tun_cidrs = Vec::new();
         if let Some(cidr) = tun_network_cidr(&tun.ipv4_address) {
             tun_cidrs.push(json!(cidr));
@@ -1576,10 +1858,15 @@ fn tun_reserved_rules_for(tun: &TunSettings, windows: bool) -> Vec<Value> {
             ],
             "outbound": "direct"
         }));
+        rules.push(json!({ "action": "sniff" }));
         return rules;
     }
 
-    let mut rules = vec![json!({ "process_name": ["ice-box", "sing-box"], "outbound": "direct" })];
+    let mut rules = vec![json!({
+        "inbound": ["tun-in"],
+        "process_name": ["ice-box", "sing-box", "ice-box-cli"],
+        "outbound": "direct"
+    })];
     if tun.dns_hijack {
         rules.push(tun_dns_hijack_rule());
     }
@@ -1591,9 +1878,6 @@ fn tun_reserved_rules_for(tun: &TunSettings, windows: bool) -> Vec<Value> {
         ],
         "outbound": "direct"
     }));
-    // The sniff action at this pin never rewrites destinations; the sniffed
-    // domain lands in `metadata.Domain`, so sniff must precede every
-    // domain-matching rule (`docs/tun.md`).
     rules.push(json!({ "action": "sniff" }));
     rules
 }
@@ -1745,12 +2029,42 @@ fn rule_set_format(set: &Value, file_name: Option<&str>) -> Option<&'static str>
     }
 }
 
+fn collect_dns_rule_set_refs(dns: &Value) -> HashSet<String> {
+    fn walk(rules: Option<&Value>, out: &mut HashSet<String>) {
+        let Some(rules) = rules.and_then(Value::as_array) else {
+            return;
+        };
+        for rule in rules {
+            let Some(obj) = rule.as_object() else {
+                continue;
+            };
+            if obj.get("match_response").and_then(Value::as_bool) != Some(true) {
+                match obj.get("rule_set") {
+                    Some(Value::String(tag)) => {
+                        out.insert(tag.clone());
+                    }
+                    Some(Value::Array(tags)) => {
+                        for tag in tags.iter().filter_map(Value::as_str) {
+                            out.insert(tag.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            walk(obj.get("rules"), out);
+        }
+    }
+    let mut out = HashSet::new();
+    walk(dns.get("rules"), &mut out);
+    out
+}
+
 /// Inspect a source-format local rule-set for `ip_cidr`-only contents.
 ///
 /// Returns `None` when the file cannot be read or parsed, so the caller can
 /// fall back to the name heuristic.
 fn source_rule_set_is_pure_ip(path: &Path) -> Option<bool> {
-    let raw = ice_config_guard::read_config_file(path).ok()?;
+    let raw = ice_config_guard::read_rule_set_file(path).ok()?;
     let doc: Value = serde_json::from_slice(&raw).ok()?;
     let rules = doc.get("rules").and_then(Value::as_array)?;
     let mut contents = SourceRuleSetContents::default();
@@ -2308,7 +2622,6 @@ where
         return Err(ConfigError::invalid("/inbounds: must be non-empty"));
     }
     let mut inbound_tags = std::collections::HashSet::new();
-    let mut mixed_wildcard = false;
     for (idx, inbound) in inbounds.iter().enumerate() {
         let tag = inbound
             .get("tag")
@@ -2324,11 +2637,6 @@ where
             return Err(ConfigError::invalid(format!(
                 "/inbounds/{idx}/tag: duplicate tag {tag}"
             )));
-        }
-        if inbound.get("type").and_then(|v| v.as_str()) == Some("mixed")
-            && inbound.get("listen").and_then(|v| v.as_str()) == Some("0.0.0.0")
-        {
-            mixed_wildcard = true;
         }
     }
 
@@ -2417,7 +2725,7 @@ where
             .map(|(h, _)| h)
             .unwrap_or(controller);
         let host = host.trim().trim_matches(|c| c == '[' || c == ']');
-        if !mixed_wildcard && !is_loopback_host(host) {
+        if !is_loopback_host(host) {
             return Err(ConfigError::invalid(format!(
                 "/experimental/clash_api/external_controller: must be loopback, got {controller}"
             )));

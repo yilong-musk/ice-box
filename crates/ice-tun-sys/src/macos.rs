@@ -165,6 +165,16 @@ fn write_pinned_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), TunError>
     })
 }
 
+/// Result of probing a kernel interface index (`if_nametoindex`) on macOS.
+/// Distinguishes host-free fakes (`Unsupported`, which fall back to
+/// `utun_index`) from a real host where the interface is absent (`Missing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterfaceIndexProbe {
+    Unsupported,
+    Missing,
+    Found(u32),
+}
+
 /// Host state of one interface as reported by `ifconfig`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacInterfaceState {
@@ -191,6 +201,26 @@ pub trait MacOsHost {
     fn dns_service(&self) -> Result<Option<String>, TunError>;
     /// Current DNS server list configured for one network service.
     fn dns_servers(&self, service: &str) -> Result<Vec<String>, TunError>;
+    /// Kernel interface index (`if_nametoindex`) when available on the host.
+    /// Defaults to `Unsupported` on host-free fakes (which fall back to `utun_index`).
+    fn interface_index(&self, _name: &str) -> InterfaceIndexProbe {
+        InterfaceIndexProbe::Unsupported
+    }
+    /// Network service bound to `interface` (avoids re-probing the default
+    /// route when `apply` already resolved `default_iface`).
+    fn dns_service_for_interface(&self, _interface: &str) -> Result<Option<String>, TunError> {
+        self.dns_service()
+    }
+    /// Whether `service` still exists in macOS network services. `Ok(None)` on
+    /// host-free fakes that do not track service deletion.
+    fn service_exists(&self, _service: &str) -> Result<Option<bool>, TunError> {
+        Ok(None)
+    }
+    /// Single-command check for whether any kernel routes still point to `name`
+    /// (`netstat -rn` on macOS). `Ok(None)` falls back to per-destination probes.
+    fn has_routes_for_interface(&self, _name: &str) -> Result<Option<bool>, TunError> {
+        Ok(None)
+    }
 }
 
 /// The utun numeric index, or `None` when the name is not `utun<N>`.
@@ -269,18 +299,67 @@ impl MacOsHost for ProcessMacOsHost {
     }
 
     fn dns_service(&self) -> Result<Option<String>, TunError> {
-        // Default-route interface (e.g. `en0`).
         let Some(interface) = self.route_interface("0.0.0.0")? else {
             return Ok(None);
         };
-        // Hardware port behind the interface (e.g. `Wi-Fi`).
-        let ports = run_command("networksetup", &["-listallhardwareports"])?;
-        let Some(port) = parse_hardware_port(&ports.stdout, &interface) else {
-            return Ok(None);
-        };
-        // Network service that uses the hardware port (e.g. `Wi-Fi`).
+        self.dns_service_for_interface(&interface)
+    }
+
+    fn dns_service_for_interface(&self, interface: &str) -> Result<Option<String>, TunError> {
         let order = run_command("networksetup", &["-listnetworkserviceorder"])?;
-        Ok(parse_service_order(&order.stdout, &port))
+        if order.status != Some(0) {
+            return Err(TunError::new(
+                ErrorCode::TunHealthcheckFailed,
+                format!(
+                    "networksetup -listnetworkserviceorder failed: {}",
+                    order.stderr.trim()
+                ),
+            ));
+        }
+        Ok(parse_service_order_for_device(&order.stdout, interface))
+    }
+
+    fn service_exists(&self, service: &str) -> Result<Option<bool>, TunError> {
+        let out = run_command("networksetup", &["-listallnetworkservices"])?;
+        if out.status != Some(0) {
+            return Ok(None);
+        }
+        let found = out.stdout.lines().skip(1).any(|line| {
+            let trimmed = line.trim();
+            let clean = trimmed.strip_prefix('*').map(str::trim).unwrap_or(trimmed);
+            clean == service
+        });
+        Ok(Some(found))
+    }
+
+    fn interface_index(&self, name: &str) -> InterfaceIndexProbe {
+        #[cfg(unix)]
+        {
+            let Ok(c_name) = std::ffi::CString::new(name) else {
+                return InterfaceIndexProbe::Missing;
+            };
+            // SAFETY: `c_name` is a valid NUL-terminated string; `if_nametoindex`
+            // is a pure read-only kernel lookup returning 0 if missing.
+            let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+            if idx == 0 {
+                InterfaceIndexProbe::Missing
+            } else {
+                InterfaceIndexProbe::Found(idx)
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = name;
+            InterfaceIndexProbe::Unsupported
+        }
+    }
+
+    fn has_routes_for_interface(&self, name: &str) -> Result<Option<bool>, TunError> {
+        let out = run_command("netstat", &["-rn"])?;
+        if out.status != Some(0) {
+            return Ok(None);
+        }
+        Ok(Some(parse_netstat_rn_has_interface(&out.stdout, name)))
     }
 
     fn dns_servers(&self, service: &str) -> Result<Vec<String>, TunError> {
@@ -311,7 +390,10 @@ pub fn parse_ifconfig_state(output: &str, name: &str) -> Option<MacInterfaceStat
     if !first.starts_with(&format!("{name}:")) {
         return None;
     }
-    let up = first.contains("UP");
+    let up = first
+        .split_once('<')
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .is_some_and(|(flags, _)| flags.split(',').any(|flag| flag == "UP"));
     let mut addresses = Vec::new();
     for line in lines {
         let line = line.trim();
@@ -369,23 +451,78 @@ pub fn parse_hardware_port(output: &str, device: &str) -> Option<String> {
     None
 }
 
+/// `networksetup -listnetworkserviceorder` → the enabled network service name
+/// bound to `device` (`Device: en0`, `Device: ppp0`, etc.), skipping `(*)`
+/// disabled entries and disambiguating duplicate hardware ports.
+pub fn parse_service_order_for_device(output: &str, device: &str) -> Option<String> {
+    let mut current_enabled: Option<String> = None;
+    for line in output.lines() {
+        let line = line.trim();
+        if line.contains("Hardware Port:") && line.contains("Device:") {
+            let matches_device = line
+                .split_once("Device:")
+                .map(|(_, rhs)| rhs.trim_end_matches(')').trim() == device)
+                .unwrap_or(false);
+            if matches_device {
+                if let Some(service) = current_enabled.take() {
+                    return Some(service);
+                }
+            }
+            current_enabled = None;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('(') {
+            if let Some((label, name)) = rest.split_once(')') {
+                let label = label.trim();
+                if !label.is_empty() && label.chars().all(|c| c.is_ascii_digit()) {
+                    let name = name.trim();
+                    current_enabled = (!name.is_empty()).then(|| name.to_string());
+                } else {
+                    current_enabled = None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether macOS `netstat -rn` output contains any route whose `Netif` column
+/// equals `name`.
+pub fn parse_netstat_rn_has_interface(output: &str, name: &str) -> bool {
+    for line in output.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 4 || tokens[0] == "Destination" || tokens[3] == "Netif" {
+            continue;
+        }
+        if tokens[3] == name {
+            return true;
+        }
+    }
+    false
+}
+
 /// `networksetup -listnetworkserviceorder` → the network service name that
 /// uses `hardware_port` (the `(N) Name` line preceding its hardware-port
-/// line).
+/// line; skips `(*)` disabled services).
 pub fn parse_service_order(output: &str, hardware_port: &str) -> Option<String> {
     let mut previous: Option<String> = None;
     for line in output.lines() {
         let line = line.trim();
         if line.contains(&format!("Hardware Port: {hardware_port}")) {
-            return previous;
+            if let Some(service) = previous.take() {
+                return Some(service);
+            }
+            continue;
         }
         // A service name line is `(N) Name` or `(*) Name`. The hardware-port
         // line above also starts with `(`, so it must be matched first.
         if let Some(rest) = line.strip_prefix('(') {
             if let Some(name) = rest.split_once(')') {
                 let label = name.0.trim();
-                if label == "*" || label.chars().all(|c| c.is_ascii_digit()) {
+                if !label.is_empty() && label.chars().all(|c| c.is_ascii_digit()) {
                     previous = Some(name.1.trim().to_string());
+                } else {
+                    previous = None;
                 }
             }
         }
@@ -502,15 +639,12 @@ impl MacosTunBackend {
         step: &str,
         mutate: impl FnOnce(&mut TunJournal),
     ) -> Result<(), TunError> {
-        let Some(path) = &self.journal_path else {
-            return Ok(());
-        };
-        let mut journal = TunJournal::load(path)?
-            .unwrap_or_else(|| TunJournal::new("unknown".into(), self.owner_token.clone()));
-        journal.last_completed_step = step.to_string();
-        journal.updated_at = ice_tun_journal::now_rfc3339();
-        mutate(&mut journal);
-        journal.save(path)
+        crate::backend::record_journal_step(
+            self.journal_path.as_deref(),
+            &self.owner_token,
+            step,
+            mutate,
+        )
     }
 
     /// If stopping the core also fails, ownership is unknowable: fail closed.
@@ -544,11 +678,11 @@ impl MacosTunBackend {
                 let dns_error = dns_result
                     .err()
                     .map(|err| err.message)
-                    .unwrap_or_else(|| "unknown DNS cleanup failure".into());
+                    .unwrap_or_else(|| "ok".into());
                 let core_error = core_result
                     .err()
                     .map(|err| err.message)
-                    .unwrap_or_else(|| "unknown core cleanup failure".into());
+                    .unwrap_or_else(|| "ok".into());
                 TunError::new(
                     ErrorCode::TunRecoveryRequired,
                     format!(
@@ -629,25 +763,65 @@ impl MacosTunBackend {
         }
     }
 
+    fn interface_id_matches(&self, name: &str, expected_id: &str) -> bool {
+        if let Some(expected_ifindex) = expected_id.strip_prefix("ifindex:") {
+            matches!(
+                self.host.interface_index(name),
+                InterfaceIndexProbe::Found(idx) if idx.to_string() == expected_ifindex
+            )
+        } else {
+            utun_index(name).map(|i| i.to_string()).as_deref() == Some(expected_id)
+        }
+    }
+
+    fn owned_interface_present(
+        &self,
+        name: &str,
+        state: Option<&MacInterfaceState>,
+        expected_id: Option<&str>,
+    ) -> bool {
+        match (state, expected_id) {
+            (Some(_), Some(id)) => self.interface_id_matches(name, id),
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+
     /// Owned resources observed after full convergence: the required
     /// addresses and routes the transition claims.
-    fn observe_owned_state(&self, config: &TunConfig, name: &str) -> Result<OwnedState, TunError> {
+    fn observe_owned_state(
+        &self,
+        config: &TunConfig,
+        name: &str,
+        expected_id: Option<&str>,
+    ) -> Result<OwnedState, TunError> {
         let expected_addresses = &config.addresses;
         let expected_routes = routes::auto_route_destinations(config);
         let mut last_diagnostic = String::from("interface not observed");
         for _ in 0..APPLY_CONVERGE_TRIES {
             let state = self.host.interface_state(name)?;
-            let missing_addresses = state.as_ref().map_or_else(
-                || expected_addresses.to_vec(),
-                |interface| {
-                    expected_addresses
-                        .iter()
-                        .filter(|address| !interface.addresses.contains(*address))
-                        .cloned()
-                        .collect::<Vec<_>>()
-                },
-            );
-            let addresses_ok = state.is_some() && missing_addresses.is_empty();
+            let id_matches = expected_id.is_none_or(|id| self.interface_id_matches(name, id));
+            let id_and_up = id_matches && state.as_ref().is_some_and(|iface| iface.up);
+            let missing_addresses = if id_and_up {
+                state.as_ref().map_or_else(
+                    || expected_addresses.to_vec(),
+                    |interface| {
+                        expected_addresses
+                            .iter()
+                            .filter(|address| {
+                                !interface
+                                    .addresses
+                                    .iter()
+                                    .any(|actual| routes::cidr_matches(actual, address))
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    },
+                )
+            } else {
+                expected_addresses.to_vec()
+            };
+            let addresses_ok = id_and_up && missing_addresses.is_empty();
             let mut missing_route = None;
             if addresses_ok {
                 for destination in &expected_routes {
@@ -688,7 +862,12 @@ impl MacosTunBackend {
             }
             let interface_summary = state.map_or_else(
                 || "<missing>".to_string(),
-                |interface| format!("up={} addresses={:?}", interface.up, interface.addresses),
+                |interface| {
+                    format!(
+                        "up={} id_matches={} addresses={:?}",
+                        interface.up, id_matches, interface.addresses
+                    )
+                },
             );
             last_diagnostic = format!(
                 "{interface_summary}; missing_addresses={missing_addresses:?}; missing_route={missing_route:?}"
@@ -723,6 +902,12 @@ impl MacosTunBackend {
 
     /// Whether any journaled owned route still resolves to `name`.
     fn owned_routes_remain(&self, applied: &AppliedTun, name: &str) -> Result<bool, TunError> {
+        if !applied.routes.iter().any(|r| r.owned) {
+            return Ok(false);
+        }
+        if let Some(has_routes) = self.host.has_routes_for_interface(name)? {
+            return Ok(has_routes);
+        }
         for route in applied.routes.iter().filter(|r| r.owned) {
             if self.route_resolves_to(&route.destination, name)? {
                 return Ok(true);
@@ -737,13 +922,19 @@ impl MacosTunBackend {
     /// must not treat unknown as consistent, and must not treat unknown as
     /// "not owned".
     fn dns_matches_after(&self, after: &DnsSnapshot) -> Option<bool> {
-        self.dns_matches_after_retries(after, DNS_PROBE_TRIES, DNS_PROBE_DELAY_MS)
+        self.dns_matches_after_retries(after, DNS_PROBE_TRIES, DNS_PROBE_DELAY_MS, false)
     }
 
-    /// Apply-path wait: keep probing until the adapter-appear deadline, then
-    /// fail closed (`tun.healthcheck_failed`) if DNS is still unknown (TUN-1).
+    /// Apply-path wait: keep probing until the adapter-appear deadline (retrying
+    /// both probe errors and not-yet-propagated reads), then fail closed
+    /// (`tun.healthcheck_failed`) if DNS still does not match (TUN-1).
     fn dns_matches_after_until_deadline(&self, after: &DnsSnapshot) -> Option<bool> {
-        self.dns_matches_after_retries(after, INTERFACE_APPEAR_TRIES, INTERFACE_APPEAR_DELAY_MS)
+        self.dns_matches_after_retries(
+            after,
+            INTERFACE_APPEAR_TRIES,
+            INTERFACE_APPEAR_DELAY_MS,
+            true,
+        )
     }
 
     fn dns_matches_after_retries(
@@ -751,12 +942,22 @@ impl MacosTunBackend {
         after: &DnsSnapshot,
         tries: u32,
         delay_ms: u64,
+        wait_for_match: bool,
     ) -> Option<bool> {
         let (service, expected) = dns_snapshot_parts(&after.platform_snapshot);
         let mut last_err = None;
+        let mut saw_ok = false;
         for attempt in 0..tries {
             match self.host.dns_servers(&service) {
-                Ok(current) => return Some(current == expected),
+                Ok(current) if current == expected => return Some(true),
+                Ok(_) if !wait_for_match => return Some(false),
+                Ok(_) => {
+                    saw_ok = true;
+                    last_err = None;
+                    if attempt + 1 < tries {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                }
                 Err(err) => {
                     last_err = Some(err);
                     if attempt + 1 < tries {
@@ -772,8 +973,12 @@ impl MacosTunBackend {
                 tries,
                 "macos tun dns probe failed"
             );
+            None
+        } else if saw_ok {
+            Some(false)
+        } else {
+            None
         }
-        None
     }
 
     /// `(dns_consistent, dns_owned)` for an applied capture.
@@ -784,9 +989,19 @@ impl MacosTunBackend {
         match &applied.dns_after {
             None => (true, false),
             Some(after) => match self.dns_matches_after(after) {
-                Some(true) => (true, true),
+                Some(true) => {
+                    let mutated = applied.dns_before.as_ref() != Some(after);
+                    (true, mutated)
+                }
                 Some(false) => (false, false),
-                None => (false, true),
+                None => {
+                    let (service, _) = dns_snapshot_parts(&after.platform_snapshot);
+                    if matches!(self.host.service_exists(&service), Ok(Some(false))) {
+                        (false, false)
+                    } else {
+                        (false, true)
+                    }
+                }
             },
         }
     }
@@ -865,7 +1080,7 @@ impl TunBackend for MacosTunBackend {
         let default_iface = self.wait_physical_default_interface()?;
         pin_outbound_interface(&self.config_path, &default_iface)?;
         let hijack_service = if config.dns_hijack {
-            match self.host.dns_service()? {
+            match self.host.dns_service_for_interface(&default_iface)? {
                 Some(service) => Some(service),
                 None => {
                     return Err(TunError::new(
@@ -881,7 +1096,6 @@ impl TunBackend for MacosTunBackend {
         // Mutation boundary: the elevated core starts and sing-box creates
         // the adapter, assigns addresses, and installs routes in one go.
         let core_pid = self.coordinator.start_with_config(&self.config_path)?;
-        let interface_id = utun_index(name).map(|index| index.to_string());
         // Bounded wait for the adapter to appear (kernel hand-off can lag
         // the process start by a moment).
         let mut state = None;
@@ -909,6 +1123,20 @@ impl TunBackend for MacosTunBackend {
                 ),
             )));
         }
+        // Lock to the live kernel `if_nametoindex` when available so a
+        // recreated utun with the same name cannot spoof our identity; host-free
+        // fakes (`Unsupported`) fall back to `utun_index`, while `Missing`
+        // fails closed instead of downgrading.
+        let interface_id = match self.host.interface_index(name) {
+            InterfaceIndexProbe::Found(idx) => Some(format!("ifindex:{idx}")),
+            InterfaceIndexProbe::Missing => {
+                return Err(self.rollback_after_apply_failure(TunError::new(
+                    ErrorCode::TunHealthcheckFailed,
+                    format!("interface {name} vanished before kernel ifindex could be recorded"),
+                )));
+            }
+            InterfaceIndexProbe::Unsupported => utun_index(name).map(|index| index.to_string()),
+        };
 
         // Journal INTERFACE_CREATED; a failed journal write rolls the mutation
         // back (stop the core — the kernel removes the adapter).
@@ -924,7 +1152,7 @@ impl TunBackend for MacosTunBackend {
         // Dual-stack + full-route locks at apply time: the interface must
         // carry every required address and every required route must resolve
         // to it before anything is recorded as owned.
-        let observed = match self.observe_owned_state(config, name) {
+        let observed = match self.observe_owned_state(config, name, interface_id.as_deref()) {
             Ok(observed) => observed,
             Err(err) => {
                 return Err(self.rollback_after_apply_failure(err));
@@ -1025,26 +1253,31 @@ impl TunBackend for MacosTunBackend {
         };
         let expected_id = applied.interface_id.as_deref();
         let state = self.host.interface_state(name)?;
-        // Identity lock: exact name AND utun index must match the journal.
-        let id_matches = expected_id
-            .is_some_and(|id| utun_index(name).map(|i| i.to_string()).as_deref() == Some(id));
+        // Identity lock: exact name AND kernel ifindex (or utun index on fakes)
+        // must match the journal.
+        let id_matches =
+            state.is_some() && expected_id.is_some_and(|id| self.interface_id_matches(name, id));
         let interface_up = state.as_ref().is_some_and(|state| state.up && id_matches);
         // Exact-address lock: every address the config *required* must still
-        // be on the interface. Checking only the recorded owned subset would
-        // accept a tun that lost an address family before it was recorded.
-        let addresses_present = state.as_ref().is_some_and(|state| {
-            applied
-                .expected_addresses
-                .iter()
-                .all(|addr| state.addresses.contains(addr))
-        });
+        // be on our interface.
+        let addresses_present = id_matches
+            && state.as_ref().is_some_and(|state| {
+                applied.expected_addresses.iter().all(|addr| {
+                    state
+                        .addresses
+                        .iter()
+                        .any(|actual| routes::cidr_matches(actual, addr))
+                })
+            });
         // Full-route lock: every required destination must still resolve to
-        // us; a partially missing route set is never healthy.
-        let mut routes_owned = true;
-        for destination in &applied.expected_routes {
-            if !self.route_resolves_to(destination, name)? {
-                routes_owned = false;
-                break;
+        // our interface; a foreign interface reusing the name does not count.
+        let mut routes_owned = id_matches;
+        if routes_owned {
+            for destination in &applied.expected_routes {
+                if !self.route_resolves_to(destination, name)? {
+                    routes_owned = false;
+                    break;
+                }
             }
         }
         let control_path = self.host.route_interface("127.0.0.1")?;
@@ -1055,9 +1288,18 @@ impl TunBackend for MacosTunBackend {
         // A failed probe is unknown: not consistent (fail the enable
         // transition) and still owned (do not report cleanup complete).
         let (dns_consistent, dns_owned) = self.dns_verify_flags(applied);
-        let interface_gone = state.is_none();
-        let owned_routes_remain = self.owned_routes_remain(applied, name)?;
-        let nothing_owned = interface_gone && !owned_routes_remain && !dns_owned;
+        let our_interface_gone = !self.owned_interface_present(name, state.as_ref(), expected_id);
+        let foreign_reused_name = state.is_some() && our_interface_gone;
+        // Skip the extra route-table scan when our interface is still present
+        // (nothing_owned is already false) or when a foreign interface took the name.
+        let owned_routes_remain = if !our_interface_gone {
+            true
+        } else if foreign_reused_name {
+            false
+        } else {
+            self.owned_routes_remain(applied, name)?
+        };
+        let nothing_owned = our_interface_gone && !owned_routes_remain && !dns_owned;
         let health = TunHealth {
             interface_up,
             addresses_present,
@@ -1079,117 +1321,183 @@ impl TunBackend for MacosTunBackend {
     }
 
     fn restore(&mut self, applied: &AppliedTun) -> Result<(), TunError> {
-        // Release first: stopping the core must not depend on journal
-        // durability, or a failing write (disk full) would leave the OS
-        // captured with no way through the UI. The idempotent stop converges
-        // even when this granular record cannot be persisted.
-        self.coordinator.stop().map_err(|err| {
-            TunError::new(
-                err.code,
-                format!("stop core during restore: {}", err.message),
-            )
-        })?;
-        tracing::info!("macos restore: elevated core stopped");
-
-        // Journal writes are recovery metadata, not a prerequisite for OS
-        // cleanup. Keep going when persistence is unavailable and report the
-        // failure after all independently safe cleanup has been attempted.
-        let mut restore_error = None;
-        if let Err(err) = self.journal_record(steps::RESTORE_STARTED, |_| {}) {
-            restore_error = Some(err);
-        }
-
-        let name = applied.interface_name.as_deref();
-        let mut interface_gone = false;
-        for _ in 0..INTERFACE_TEARDOWN_TRIES {
-            let state = match name {
-                Some(name) => self.host.interface_state(name)?,
-                None => None,
-            };
-            if state.is_none() {
-                interface_gone = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(
-                INTERFACE_TEARDOWN_DELAY_MS,
-            ));
-        }
-        if !interface_gone {
-            // The adapter survives the core stop: removal needs the
-            // privileged helper. Fail closed — the driver persists
-            // recovery_required and no new capture starts.
-            return Err(TunError::new(
-                ErrorCode::TunRecoveryRequired,
-                format!(
-                    "interface {} still present after core stop; removal needs the privileged helper",
-                    name.unwrap_or("<unknown>")
-                ),
-            ));
-        }
-        tracing::info!("macos restore: interface teardown verified");
-        if let Some(name) = name {
-            if self.owned_routes_remain(applied, name)? {
-                return Err(TunError::new(
-                    ErrorCode::TunRecoveryRequired,
-                    format!("owned routes still resolve to {name} after core stop"),
-                ));
-            }
-        }
-
-        // The kernel flushed the interface and its routes; journal the
-        // observed removal boundaries.
-        if let Err(err) = self.journal_record(steps::ROUTES_REMOVED, |journal| {
-            journal.routes.clear();
-            journal.expected_routes.clear();
-        }) {
-            if restore_error.is_none() {
-                restore_error = Some(err);
-            }
-        }
-        if let Err(err) = self.journal_record(steps::INTERFACE_REMOVED, |journal| {
-            journal.interface_name = None;
-            journal.interface_id = None;
-            journal.addresses.clear();
-            journal.expected_addresses.clear();
-        }) {
-            if restore_error.is_none() {
-                restore_error = Some(err);
-            }
-        }
-
-        // DNS restore (compare-before-restore): only when the platform still
-        // carries the applied resolvers; an external DNS change is preserved
-        // and surfaces as recovery_required instead of being overwritten.
-        if let Some(after) = &applied.dns_after {
-            let (service, expected) = dns_snapshot_parts(&after.platform_snapshot);
-            let current = self.host.dns_servers(&service)?;
-            if current == expected {
-                let (_, before) = dns_snapshot_parts(
-                    applied
-                        .dns_before
-                        .as_ref()
-                        .map(|b| b.platform_snapshot.as_str())
-                        .unwrap_or(""),
+        let mut restore_error: Option<TunError> = None;
+        let record_err = |slot: &mut Option<TunError>, err: TunError| {
+            if slot.is_none() {
+                *slot = Some(err);
+            } else {
+                tracing::warn!(
+                    error = %err,
+                    "macos restore: suppressing secondary error after earlier failure"
                 );
-                if let Err(err) = self.coordinator.set_dns(&service, &before) {
-                    if restore_error.is_none() {
-                        restore_error = Some(err);
+            }
+        };
+
+        // Release first: stopping the core must not depend on journal
+        // durability, and a failed stop must not skip independent DNS cleanup.
+        let core_stopped = match self.coordinator.stop() {
+            Ok(()) => {
+                tracing::info!("macos restore: elevated core stopped");
+                true
+            }
+            Err(err) => {
+                record_err(
+                    &mut restore_error,
+                    TunError::new(
+                        ErrorCode::TunRecoveryRequired,
+                        format!("stop core during restore: {}", err.message),
+                    ),
+                );
+                false
+            }
+        };
+
+        if let Err(err) = self.journal_record(steps::RESTORE_STARTED, |_| {}) {
+            record_err(&mut restore_error, err);
+        }
+
+        let expected_id = applied.interface_id.as_deref();
+        let name = applied.interface_name.as_deref();
+        let mut interface_gone = name.is_none();
+        let mut foreign_reused_name = false;
+        if let Some(name) = name {
+            let mut last_probe_err: Option<TunError> = None;
+            for attempt in 0..INTERFACE_TEARDOWN_TRIES {
+                match self.host.interface_state(name) {
+                    Ok(state) => {
+                        last_probe_err = None;
+                        if !self.owned_interface_present(name, state.as_ref(), expected_id) {
+                            foreign_reused_name = state.is_some();
+                            interface_gone = true;
+                            break;
+                        }
                     }
-                } else if let Err(err) = self.journal_record(steps::DNS_RESTORED, |journal| {
-                    journal.dns_before = None;
-                    journal.dns_after = None;
-                }) {
-                    if restore_error.is_none() {
-                        restore_error = Some(err);
+                    Err(err) => {
+                        last_probe_err = Some(err);
+                    }
+                }
+                if !core_stopped {
+                    break;
+                }
+                if attempt + 1 < INTERFACE_TEARDOWN_TRIES {
+                    std::thread::sleep(Duration::from_millis(INTERFACE_TEARDOWN_DELAY_MS));
+                }
+            }
+            if let Some(err) = last_probe_err {
+                record_err(&mut restore_error, err);
+            } else if !interface_gone {
+                record_err(
+                    &mut restore_error,
+                    TunError::new(
+                        ErrorCode::TunRecoveryRequired,
+                        format!(
+                            "interface {name} still present after core stop; removal needs the privileged helper"
+                        ),
+                    ),
+                );
+            } else {
+                tracing::info!(
+                    name,
+                    foreign_reused_name,
+                    "macos restore: interface teardown verified"
+                );
+            }
+        }
+
+        let mut routes_clean = false;
+        if interface_gone {
+            if let Some(name) = name {
+                if foreign_reused_name {
+                    routes_clean = true;
+                } else {
+                    match self.owned_routes_remain(applied, name) {
+                        Ok(true) => {
+                            record_err(
+                                &mut restore_error,
+                                TunError::new(
+                                    ErrorCode::TunRecoveryRequired,
+                                    format!("owned routes still resolve to {name} after core stop"),
+                                ),
+                            );
+                        }
+                        Ok(false) => {
+                            routes_clean = true;
+                        }
+                        Err(err) => {
+                            record_err(&mut restore_error, err);
+                        }
                     }
                 }
             } else {
-                let err = TunError::new(
-                    ErrorCode::TunRecoveryRequired,
-                    "system DNS no longer matches the journal's dns_after snapshot; external change preserved",
-                );
-                if restore_error.is_none() {
-                    restore_error = Some(err);
+                routes_clean = true;
+            }
+        }
+
+        if routes_clean {
+            if let Err(err) = self.journal_record(steps::ROUTES_REMOVED, |journal| {
+                journal.routes.clear();
+                journal.expected_routes.clear();
+            }) {
+                record_err(&mut restore_error, err);
+            }
+        }
+        if interface_gone && routes_clean {
+            if let Err(err) = self.journal_record(steps::INTERFACE_REMOVED, |journal| {
+                journal.interface_name = None;
+                journal.interface_id = None;
+                journal.addresses.clear();
+                journal.expected_addresses.clear();
+            }) {
+                record_err(&mut restore_error, err);
+            }
+        }
+
+        // DNS restore runs regardless of core/interface/route errors so the
+        // primary service is never left stranded on public resolvers.
+        if let Some(after) = &applied.dns_after {
+            let (service, expected) = dns_snapshot_parts(&after.platform_snapshot);
+            match self.host.dns_servers(&service) {
+                Ok(current) if current == expected => {
+                    let (_, before) = dns_snapshot_parts(
+                        applied
+                            .dns_before
+                            .as_ref()
+                            .map(|b| b.platform_snapshot.as_str())
+                            .unwrap_or(""),
+                    );
+                    if let Err(err) = self.coordinator.set_dns(&service, &before) {
+                        record_err(&mut restore_error, err);
+                    } else if let Err(err) = self.journal_record(steps::DNS_RESTORED, |journal| {
+                        journal.dns_before = None;
+                        journal.dns_after = None;
+                    }) {
+                        record_err(&mut restore_error, err);
+                    }
+                }
+                Ok(_) => {
+                    record_err(
+                        &mut restore_error,
+                        TunError::new(
+                            ErrorCode::TunRecoveryRequired,
+                            "system DNS no longer matches the journal's dns_after snapshot; external change preserved",
+                        ),
+                    );
+                }
+                Err(err) => {
+                    if matches!(self.host.service_exists(&service), Ok(Some(false))) {
+                        tracing::warn!(
+                            service = %service,
+                            "network service no longer exists during DNS restore; clearing DNS journal record"
+                        );
+                        if let Err(jerr) = self.journal_record(steps::DNS_RESTORED, |journal| {
+                            journal.dns_before = None;
+                            journal.dns_after = None;
+                        }) {
+                            record_err(&mut restore_error, jerr);
+                        }
+                    } else {
+                        record_err(&mut restore_error, err);
+                    }
                 }
             }
         }
@@ -1210,6 +1518,9 @@ impl TunBackend for MacosTunBackend {
             return Ok(RecoveryOutcome::NothingToDo);
         }
         let applied = AppliedTun::from_journal(journal);
+        if applied.interface_name.is_none() && applied.dns_after.is_none() {
+            self.coordinator.stop()?;
+        }
         // kill -9 residue: the kernel already removed the adapter and flushed
         // its routes; verification alone proves cleanup.
         let health = self.verify(&applied)?;
@@ -1217,7 +1528,7 @@ impl TunBackend for MacosTunBackend {
             return Ok(RecoveryOutcome::Cleaned);
         }
         // Otherwise run the idempotent release (stop any remaining core) and
-        // re-verify. Never enables capture.
+        // re-verify against the updated journal. Never enables capture.
         match self.restore(&applied) {
             Ok(()) => {}
             Err(err) if err.code == ErrorCode::TunRecoveryRequired => {
@@ -1247,6 +1558,22 @@ impl TunBackend for MacosTunBackend {
         let (service, expected) = dns_snapshot_parts(&after.platform_snapshot);
         let current = self.host.dns_servers(&service)?;
         if current == expected {
+            return Ok(false);
+        }
+        let before = applied
+            .dns_before
+            .as_ref()
+            .map(|b| dns_snapshot_parts(&b.platform_snapshot).1)
+            .unwrap_or_default();
+        // Only heal DHCP resets (`current.is_empty()`) or reversions to the
+        // pre-TUN baseline; preserve intentional external DNS overrides.
+        if !current.is_empty() && current != before {
+            tracing::warn!(
+                service,
+                ?current,
+                ?expected,
+                "external macOS DNS change detected while TUN is active; preserving without overwriting"
+            );
             return Ok(false);
         }
         self.coordinator.set_dns(&service, &expected)?;
@@ -1443,5 +1770,56 @@ mod parsing_tests {
         );
         let empty = dns_snapshot("Wi-Fi", &[]);
         assert_eq!(dns_snapshot_parts(&empty), ("Wi-Fi".to_string(), vec![]));
+    }
+
+    #[test]
+    fn service_order_for_device_skips_disabled_supports_pppoe_and_disambiguates_ports() {
+        let output = "An asterisk (*) denotes that a network service is disabled.\n\
+            (*) Disabled Dock\n\
+            (Hardware Port: USB 10/100/1000 LAN, Device: en7)\n\
+            \n\
+            (1) Dock A\n\
+            (Hardware Port: USB 10/100/1000 LAN, Device: en7)\n\
+            \n\
+            (2) Dock B\n\
+            (Hardware Port: USB 10/100/1000 LAN, Device: en8)\n\
+            \n\
+            (3) Fiber PPPoE\n\
+            (Hardware Port: PPPoE, Device: ppp0)\n";
+        assert_eq!(
+            parse_service_order_for_device(output, "en7").as_deref(),
+            Some("Dock A")
+        );
+        assert_eq!(
+            parse_service_order_for_device(output, "en8").as_deref(),
+            Some("Dock B")
+        );
+        assert_eq!(
+            parse_service_order_for_device(output, "ppp0").as_deref(),
+            Some("Fiber PPPoE")
+        );
+        assert_eq!(parse_service_order_for_device(output, "en9"), None);
+    }
+
+    #[test]
+    fn ifconfig_flags_and_netstat_rn_parsing() {
+        let no_up = "utun420: flags=8050<POINTOPOINT,RUNNING,MULTICAST,DUPLEX> mtu 9000\n";
+        let state = parse_ifconfig_state(no_up, "utun420").expect("parsed");
+        assert!(!state.up, "DUPLEX must not falsely satisfy UP flag");
+
+        let netstat = "\
+Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+default            192.168.5.1        UGScg                 en0
+128.0/1            utun420            USc               utun420
+
+Internet6:
+Destination        Gateway            Flags               Netif Expire
+100::/8            utun420            USc               utun420
+";
+        assert!(parse_netstat_rn_has_interface(netstat, "utun420"));
+        assert!(!parse_netstat_rn_has_interface(netstat, "utun421"));
     }
 }

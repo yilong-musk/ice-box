@@ -95,6 +95,7 @@ fn temp_state_with_profile(label: &str, profile: &ice_config::NormalizedProfile)
         launch_proxy_restore_attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             false,
         )),
+        launch_bootstrap_lock: std::sync::Mutex::new(()),
         live_cache: crate::application::LiveCache::default(),
     }
 }
@@ -171,6 +172,7 @@ fn temp_state_with_rules(label: &str, rules: Vec<serde_json::Value>) -> AppState
         launch_proxy_restore_attempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
             false,
         )),
+        launch_bootstrap_lock: std::sync::Mutex::new(()),
         live_cache: crate::application::LiveCache::default(),
     }
 }

@@ -42,7 +42,7 @@ pub fn apply_and_record(
     };
     pending.save(backup_path)?;
 
-    match proxy.apply(endpoints) {
+    match proxy.apply_with_backup(endpoints, &backup) {
         Ok(()) => {
             let record = ProxyBackupFile {
                 applied: true,

@@ -70,6 +70,7 @@ impl CaptureController {
                     )
                     .ok();
                 // The Diagnostic config prevents auto-start from recreating TUN.
+                crate::dot_probe::invalidate_cache();
                 let _ = self.rewrite_config(settings, CaptureIntent::Diagnostic);
                 let _ = self.finish_transition(TrafficCapture::Inactive, TunStatus::Disabled, None);
                 tracing::info!("tun capture released after unexpected sing-box exit");
@@ -170,6 +171,42 @@ impl CaptureController {
         }
     }
 
+    fn mark_tun_recovery_required(&self, err: &AppError) -> Result<(), AppError> {
+        if self.active_backend() == TrafficCapture::SystemProxy
+            || proxy_backup_indicates_ownership(&self.paths.proxy_backup())
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| lock_poisoned("capture state"))?;
+            inner.active = TrafficCapture::SystemProxy;
+            inner.tun_status = TunStatus::RecoveryRequired;
+            inner.tun_error = Some(err.clone());
+            inner.transition_id = None;
+            Ok(())
+        } else {
+            self.fail_transition(TunStatus::RecoveryRequired, err)
+        }
+    }
+
+    fn ensure_diagnostic_core_running(
+        &self,
+        settings: &AppSettings,
+        core: &mut dyn CoreHandle,
+        binary: PathBuf,
+    ) -> Result<(), AppError> {
+        let changed = self.rewrite_config(settings, CaptureIntent::Diagnostic)?;
+        if core.state().status != CoreStatus::Running || changed {
+            if core.state().status == CoreStatus::Running {
+                let _ = core.stop(&self.paths.pid());
+                let _ = wait_for_core_ports_released(settings);
+            }
+            let core_paths = build_core_paths(&self.paths, settings, binary)?;
+            core.start(&core_paths).map_err(AppError::from)?;
+        }
+        Ok(())
+    }
+
     /// Recovery (inside the orchestration lock, `docs/tun.md`): discard an
     /// interrupted settings transaction, then run the journal recovery
     /// driver. Never enables capture. Returns a UI warning when anything
@@ -201,51 +238,60 @@ impl CaptureController {
                         ErrorCode::TunRecoveryRequired,
                         format!("TUN recovery could not be verified ({})", app_err.message),
                     );
-                    let _ = self.fail_transition(TunStatus::RecoveryRequired, &recovery_err);
+                    let _ = self.mark_tun_recovery_required(&recovery_err);
                     return Err(recovery_err);
                 }
             }
         };
         match outcome {
-            RecoveryOutcome::NothingToDo
-            | RecoveryOutcome::ForeignJournal
-            | RecoveryOutcome::Cleaned => {
+            RecoveryOutcome::NothingToDo | RecoveryOutcome::Cleaned => {
                 // Recovery never enables capture; after a verified clean (or
                 // with nothing outstanding) the controller starts from the
                 // disabled baseline. When a journal was cleaned, rewrite the
                 // Diagnostic config so a later automatic core start can never
                 // recreate TUN from a stale runtime file.
                 if outcome == RecoveryOutcome::Cleaned {
+                    if self.active_backend() == TrafficCapture::Tun
+                        || core.state().status == CoreStatus::Error
+                    {
+                        let _ = core.stop(&self.paths.pid());
+                    }
                     let settings =
                         crate::orchestrate::current_settings(&self.paths).unwrap_or_default();
                     let _ = self.rewrite_config(&settings, CaptureIntent::Diagnostic);
                 }
                 // The system proxy may still be applied, and reporting Inactive
                 // while it is owned would let a later TUN enable double-capture.
-                // The disk record is authoritative.
+                // Clear any stale TUN recovery state while keeping SystemProxy.
                 if self.active_backend() == TrafficCapture::SystemProxy
                     || proxy_backup_indicates_ownership(&self.paths.proxy_backup())
                 {
                     tracing::info!(
                         "recovery finished while the system proxy is still applied; keeping it as the active capture backend"
                     );
+                    let _ = self.set_system_proxy_active();
                 } else {
                     let _ =
                         self.finish_transition(TrafficCapture::Inactive, TunStatus::Disabled, None);
                 }
             }
-            RecoveryOutcome::RecoveryRequired => {
-                let _ = self.fail_transition(
-                    TunStatus::RecoveryRequired,
-                    &AppError::new(
-                        ErrorCode::TunRecoveryRequired,
-                        "TUN cleanup unconfirmed; new TUN activation is blocked",
-                    ),
+            RecoveryOutcome::ForeignJournal => {
+                let err = AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    "TUN journal belongs to another installation; manual cleanup is required before enabling capture",
                 );
+                let _ = self.mark_tun_recovery_required(&err);
+                warnings.push(UiMessage::new("recover.tunCleanupRetry"));
+            }
+            RecoveryOutcome::RecoveryRequired => {
+                let err = AppError::new(
+                    ErrorCode::TunRecoveryRequired,
+                    "TUN cleanup unconfirmed; new TUN activation is blocked",
+                );
+                let _ = self.mark_tun_recovery_required(&err);
                 warnings.push(UiMessage::new("recover.tunCleanupRetry"));
             }
         }
-        let _ = core;
         Ok(warnings)
     }
 
@@ -253,8 +299,9 @@ impl CaptureController {
     /// active, or a TUN topology change that keeps it enabled (`docs/tun.md`).
     /// Writes the pending record first and commits `settings.json` only after
     /// the new backend is healthy; on failure it rolls back, and an uncertain
-    /// rollback leaves both backends disabled in `RecoveryRequired`. When the
-    /// active backend already matches the candidate, no transition runs.
+    /// rollback leaves both backends disabled in `RecoveryRequired`. Returns
+    /// `Ok(true)` when a backend transition ran, or `Ok(false)` when the active
+    /// backend already matched the candidate and only settings were persisted.
     pub fn transition_tun_settings(
         &self,
         previous: &AppSettings,
@@ -262,7 +309,7 @@ impl CaptureController {
         core: &mut dyn CoreHandle,
         proxy: &dyn SystemProxy,
         binary: PathBuf,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         // Pre-reconcile the candidate against the active profile so
         // `generate_config` never persists settings mid-transition.
         let candidate = self.reconciled_candidate(candidate);
@@ -285,7 +332,14 @@ impl CaptureController {
         if !transition_needed {
             save_settings_for(&self.paths.settings(), &candidate, host_platform())?;
             let _ = fs::remove_file(self.paths.pending_settings());
-            return Ok(());
+            return Ok(false);
+        }
+
+        if active == TrafficCapture::SystemProxy && !previous.tun.enabled && candidate.tun.enabled {
+            if let Err(err) = self.preflight_enable_tun(&candidate, core) {
+                let _ = fs::remove_file(self.paths.pending_settings());
+                return Err(err);
+            }
         }
 
         // Run the transition inside a closure so every intermediate `?`
@@ -304,7 +358,9 @@ impl CaptureController {
                 }
                 // tun -> system proxy
                 (TrafficCapture::Tun, true, false) => {
-                    self.disable_active_backend(previous, core, proxy, binary.clone(), true)?;
+                    // Restart Diagnostic directly on `candidate` so the core
+                    // listens on the exact endpoints `enable_system_proxy` sets.
+                    self.disable_active_backend(&candidate, core, proxy, binary.clone(), true)?;
                     self.enable_system_proxy(&candidate, core, proxy)?;
                     Ok(None)
                 }
@@ -330,7 +386,7 @@ impl CaptureController {
                 match save_settings_for(&self.paths.settings(), &committed, host_platform()) {
                     Ok(()) => {
                         let _ = fs::remove_file(self.paths.pending_settings());
-                        Ok(())
+                        Ok(true)
                     }
                     Err(commit_err) => {
                         // settings.json could not be committed: roll the
@@ -406,8 +462,10 @@ impl CaptureController {
             TrafficCapture::Inactive => {}
         }
         if previous.tun.enabled {
+            self.ensure_diagnostic_core_running(previous, core, binary.clone())?;
             self.enable_tun(previous, core, binary).map(|_| ())
         } else if previous_active == TrafficCapture::SystemProxy {
+            self.ensure_diagnostic_core_running(previous, core, binary)?;
             self.enable_system_proxy(previous, core, proxy)
         } else {
             Ok(())
@@ -417,12 +475,13 @@ impl CaptureController {
     /// Reconcile a transition candidate's selected tag against the active
     /// profile, without writing disk (`docs/tun.md` commit-after-health).
     pub(crate) fn reconciled_candidate(&self, settings: &AppSettings) -> AppSettings {
-        use ice_engine::{load_active_profile, load_index, SubscriptionPaths};
+        use ice_engine::{load_index, SubscriptionPaths};
         let sub_paths = SubscriptionPaths::from_app(&self.paths);
-        match load_index(&sub_paths)
-            .ok()
-            .and_then(|index| load_active_profile(&sub_paths, &index, host_platform()).ok())
-        {
+        match load_index(&sub_paths).ok().and_then(|index| {
+            self.profile_cache
+                .load_resident(&sub_paths, &index, host_platform())
+                .ok()
+        }) {
             Some(profile) => crate::orchestrate::reconcile_selected_tag(settings, &profile),
             None => settings.clone(),
         }
@@ -457,9 +516,9 @@ impl CaptureController {
                 // journal before attempting the old configuration; otherwise
                 // the fail-closed activation guard would block the rollback.
                 let rollback = match self.recover(core) {
-                    Ok(_) if self.tun_status() != TunStatus::RecoveryRequired => {
-                        self.enable_tun(previous, core, binary)
-                    }
+                    Ok(_) if self.tun_status() != TunStatus::RecoveryRequired => self
+                        .ensure_diagnostic_core_running(previous, core, binary.clone())
+                        .and_then(|()| self.enable_tun(previous, core, binary)),
                     Ok(_) => Err(AppError::new(
                         ErrorCode::TunRecoveryRequired,
                         "TUN recovery remains unverified after apply failure",
@@ -511,8 +570,10 @@ impl CaptureController {
             }
         }
         if previous.tun.enabled {
+            self.ensure_diagnostic_core_running(previous, core, binary.clone())?;
             self.enable_tun(previous, core, binary).map(|_| ())
         } else if previous_active == TrafficCapture::SystemProxy {
+            self.ensure_diagnostic_core_running(previous, core, binary)?;
             self.enable_system_proxy(previous, core, proxy)
         } else {
             Ok(())

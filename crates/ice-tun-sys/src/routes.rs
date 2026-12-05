@@ -86,30 +86,10 @@ pub fn format_ipv6(groups: [u16; 8]) -> String {
 /// (macOS `route -n get` accepts an address, not CIDR notation; Windows
 /// `route print` is probed the same way.)
 pub fn route_probe_address(destination: &str) -> String {
-    let Some((address, prefix)) = destination.split_once('/') else {
-        return destination.to_string();
-    };
-    let Ok(prefix) = prefix.parse::<u8>() else {
-        return address.to_string();
-    };
-    if let Ok(parsed) = address.parse::<std::net::Ipv4Addr>() {
-        if prefix == 32 {
-            return parsed.to_string();
-        }
-        let value = u32::from(parsed).saturating_add(1);
-        return std::net::Ipv4Addr::from(value).to_string();
-    }
-    if let Ok(parsed) = address.parse::<std::net::Ipv6Addr>() {
-        if prefix == 128 {
-            return parsed.to_string();
-        }
-        let mut value = u128::from(parsed).saturating_add(1);
-        if value == 1 {
-            value = 2;
-        }
-        return std::net::Ipv6Addr::from(value).to_string();
-    }
-    address.to_string()
+    route_probe_addresses(destination)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| destination.to_string())
 }
 
 /// Multiple probe addresses spread across a destination prefix, used when a
@@ -134,23 +114,55 @@ pub fn route_probe_addresses(destination: &str) -> Vec<String> {
         if prefix >= 32 {
             return vec![parsed.to_string()];
         }
-        let base = u64::from(u32::from(parsed));
+        let mask = if prefix == 0 {
+            0u32
+        } else {
+            u32::MAX << (32 - prefix)
+        };
+        let base = u64::from(u32::from(parsed) & mask);
         let size = 1u64 << (32 - prefix);
-        return probe_offsets(size as u128)
+        return probe_offsets(u128::from(size))
             .into_iter()
-            .map(|offset| std::net::Ipv4Addr::from((base as u128 + offset) as u32).to_string())
+            .map(|offset| std::net::Ipv4Addr::from((u128::from(base) + offset) as u32).to_string())
             .collect();
     }
     if let Ok(parsed) = address.parse::<std::net::Ipv6Addr>() {
         if prefix >= 128 {
             return vec![parsed.to_string()];
         }
-        let base = u128::from(parsed);
+        if prefix == 0 {
+            // `1u128 << 128` overflows; spread across the full IPv6 space,
+            // skipping `::` and loopback `::1`.
+            let candidates = [
+                2u128,
+                u128::MAX / 4,
+                u128::MAX / 2,
+                u128::MAX - u128::MAX / 4,
+                u128::MAX - 1,
+            ];
+            return candidates
+                .into_iter()
+                .map(|val| std::net::Ipv6Addr::from(val).to_string())
+                .collect();
+        }
+        let mask = u128::MAX << (128 - prefix);
+        let base = u128::from(parsed) & mask;
         let size = 1u128 << (128 - prefix);
-        return probe_offsets(size)
-            .into_iter()
-            .map(|offset| std::net::Ipv6Addr::from(base + offset).to_string())
-            .collect();
+        let mut out = Vec::new();
+        for offset in probe_offsets(size) {
+            let mut val = base.saturating_add(offset);
+            // Skip loopback `::1` when probing `::/N` prefixes (mirrors
+            // `route_probe_address` so `::/1` probes `::2` instead of `lo0`),
+            // unless `::1` is the only non-zero address inside the prefix (`::/127`).
+            if val == 1 && size > 2 {
+                val = 2;
+            }
+            let addr = std::net::Ipv6Addr::from(val).to_string();
+            if !out.contains(&addr) {
+                out.push(addr);
+            }
+        }
+        return out;
     }
     vec![address.to_string()]
 }
@@ -175,23 +187,30 @@ fn probe_offsets(size: u128) -> Vec<u128> {
 }
 
 /// `0xfffffffc` → 30 (IPv4 netmask string from `ifconfig` / Windows
-/// `route print -4` netmask columns).
+/// `route print -4` netmask columns). Rejects non-contiguous masks.
 pub fn netmask_to_prefix(netmask: &str) -> Option<u32> {
     let raw = u32::from_str_radix(netmask.trim_start_matches("0x"), 16).ok()?;
+    let inverse = !raw;
+    if inverse & inverse.wrapping_add(1) != 0 {
+        return None;
+    }
     Some(raw.count_ones())
 }
 
 /// `255.255.255.252` → 30 (dotted-decimal netmask from `route print -4`).
 /// `0.0.0.0` → 0 (the default route). Rejects non-contiguous masks.
 pub fn dotted_netmask_to_prefix(netmask: &str) -> Option<u32> {
-    let octets: Vec<u32> = netmask
+    let octets: Vec<u8> = netmask
         .split('.')
-        .map(|octet| octet.parse::<u32>().ok())
+        .map(|octet| octet.parse::<u8>().ok())
         .collect::<Option<_>>()?;
     if octets.len() != 4 {
         return None;
     }
-    let raw = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
+    let raw = (u32::from(octets[0]) << 24)
+        | (u32::from(octets[1]) << 16)
+        | (u32::from(octets[2]) << 8)
+        | u32::from(octets[3]);
     let inverse = !raw;
     if inverse & inverse.wrapping_add(1) != 0 {
         return None;
@@ -204,10 +223,23 @@ pub fn dotted_netmask_to_prefix(netmask: &str) -> Option<u32> {
 /// `routes` is a list of `(prefix, prefix_bits)`; returns the index of the
 /// most specific match, or `None` when nothing contains the probe address.
 pub fn longest_prefix_route(routes: &[(String, u32)], probe: &str) -> Option<usize> {
+    let with_metric: Vec<(String, u32, u32)> = routes
+        .iter()
+        .map(|(net, bits)| (net.clone(), *bits, 0u32))
+        .collect();
+    longest_prefix_route_with_metric(&with_metric, probe)
+}
+
+/// Longest-prefix route lookup with lowest-metric tie-breaking on equal
+/// prefix lengths (`(network, prefix_bits, metric)`).
+pub fn longest_prefix_route_with_metric(
+    routes: &[(String, u32, u32)],
+    probe: &str,
+) -> Option<usize> {
     let probe_v4 = probe.parse::<std::net::Ipv4Addr>().ok();
     let probe_v6 = probe.parse::<std::net::Ipv6Addr>().ok();
-    let mut best: Option<(usize, u32)> = None;
-    for (index, (network, bits)) in routes.iter().enumerate() {
+    let mut best: Option<(usize, u32, u32)> = None;
+    for (index, (network, bits, metric)) in routes.iter().enumerate() {
         let contains = if let Some(probe) = probe_v4 {
             network
                 .parse::<std::net::Ipv4Addr>()
@@ -223,14 +255,21 @@ pub fn longest_prefix_route(routes: &[(String, u32)], probe: &str) -> Option<usi
         } else {
             false
         };
-        if contains && best.is_none_or(|(_, best_bits)| *bits > best_bits) {
-            best = Some((index, *bits));
+        if contains
+            && best.is_none_or(|(_, best_bits, best_metric)| {
+                *bits > best_bits || (*bits == best_bits && *metric < best_metric)
+            })
+        {
+            best = Some((index, *bits, *metric));
         }
     }
-    best.map(|(index, _)| index)
+    best.map(|(index, _, _)| index)
 }
 
 fn ipv4_contains(network: std::net::Ipv4Addr, bits: u32, probe: std::net::Ipv4Addr) -> bool {
+    if bits > 32 {
+        return false;
+    }
     let mask = if bits == 0 {
         0u32
     } else {
@@ -240,6 +279,9 @@ fn ipv4_contains(network: std::net::Ipv4Addr, bits: u32, probe: std::net::Ipv4Ad
 }
 
 fn ipv6_contains(network: std::net::Ipv6Addr, bits: u32, probe: std::net::Ipv6Addr) -> bool {
+    if bits > 128 {
+        return false;
+    }
     if bits == 0 {
         return true;
     }
@@ -258,6 +300,22 @@ pub fn address_key(cidr_or_address: &str) -> &str {
     cidr_or_address.split('/').next().unwrap_or(cidr_or_address)
 }
 
+/// Canonical equality for two CIDR strings (`"fdfe:dcba:9876:0::1/126"` matches
+/// `"fdfe:dcba:9876::1/126"`). Falls back to exact string comparison when
+/// either side is not a parseable `ip/prefix`.
+pub fn cidr_matches(actual: &str, expected: &str) -> bool {
+    fn parse(s: &str) -> Option<(std::net::IpAddr, u8)> {
+        let (addr, prefix) = s.split_once('/')?;
+        let ip = addr.parse::<std::net::IpAddr>().ok()?;
+        let bits = prefix.parse::<u8>().ok()?;
+        Some((ip, bits))
+    }
+    match (parse(actual), parse(expected)) {
+        (Some(a), Some(b)) => a == b,
+        _ => actual == expected,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,11 +330,19 @@ mod tests {
     #[test]
     fn route_probe_address_converts_cidr_to_non_reserved_member() {
         assert_eq!(route_probe_address("1.0.0.0/8"), "1.0.0.1");
-        assert_eq!(route_probe_address("10.0.0.2/30"), "10.0.0.3");
+        assert_eq!(route_probe_address("10.0.0.2/30"), "10.0.0.1");
+        assert_eq!(route_probe_address("192.168.1.255/24"), "192.168.1.1");
+        assert_eq!(route_probe_address("10.0.0.1/99"), "10.0.0.1");
         assert_eq!(route_probe_address("::/1"), "::2");
+        assert_eq!(route_probe_address("::/127"), "::1");
+        assert_eq!(route_probe_addresses("::/127"), ["::1"]);
         assert_eq!(route_probe_address("8000::/1"), "8000::1");
         assert_eq!(
             route_probe_address("fdfe:dcba:9876::1/128"),
+            "fdfe:dcba:9876::1"
+        );
+        assert_eq!(
+            route_probe_address("fdfe:dcba:9876::1/200"),
             "fdfe:dcba:9876::1"
         );
         assert_eq!(route_probe_address("not-a-cidr"), "not-a-cidr");
@@ -378,5 +444,38 @@ mod tests {
         assert_eq!(address_key("10.0.0.1/30"), "10.0.0.1");
         assert_eq!(address_key("fdfe:dcba:9876::1"), "fdfe:dcba:9876::1");
         assert_eq!(address_key("fdfe:dcba:9876::1/126"), "fdfe:dcba:9876::1");
+    }
+
+    #[test]
+    fn route_probe_addresses_handles_ipv6_default_and_skips_loopback() {
+        let v6_default = route_probe_addresses("::/0");
+        assert!(!v6_default.is_empty());
+        assert!(!v6_default.iter().any(|p| p == "::1"));
+        assert!(v6_default
+            .iter()
+            .all(|p| p.parse::<std::net::Ipv6Addr>().is_ok()));
+
+        let v6_low = route_probe_addresses("::/1");
+        assert_eq!(v6_low.first().map(String::as_str), Some("::2"));
+        assert!(!v6_low.iter().any(|p| p == "::1"));
+
+        let unaligned = route_probe_addresses("192.168.1.99/24");
+        assert_eq!(unaligned.first().map(String::as_str), Some("192.168.1.1"));
+        assert_eq!(unaligned.last().map(String::as_str), Some("192.168.1.254"));
+    }
+
+    #[test]
+    fn masks_and_metric_tie_breaking_reject_invalid_inputs() {
+        assert_eq!(netmask_to_prefix("0xff00ff00"), None);
+        assert_eq!(dotted_netmask_to_prefix("300.0.0.0"), None);
+        let routes = vec![
+            ("0.0.0.0".to_string(), 0u32, 25u32),
+            ("0.0.0.0".to_string(), 0u32, 5u32),
+            ("10.0.0.0".to_string(), 99u32, 1u32),
+        ];
+        assert_eq!(
+            longest_prefix_route_with_metric(&routes, "1.1.1.1"),
+            Some(1)
+        );
     }
 }

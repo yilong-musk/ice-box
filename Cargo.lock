@@ -1936,6 +1936,7 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2036,6 +2037,7 @@ name = "ice-tun-journal"
 version = "0.4.3"
 dependencies = [
  "ice-types",
+ "libc",
  "serde",
  "serde_json",
  "time",
@@ -2058,6 +2060,7 @@ name = "ice-tun-pin"
 version = "0.4.3"
 dependencies = [
  "sha2 0.10.9",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

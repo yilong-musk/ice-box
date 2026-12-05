@@ -448,3 +448,27 @@ fn windows_outbound_pin_allows_nics_and_rejects_tunnels() {
     ));
     assert!(!windows_outbound_interface_is_safe("en0/../tmp"));
 }
+
+#[test]
+fn route_print_v4_handles_multiword_localized_gateway_and_metric_tie_break() {
+    let output = "\
+===========================================================================
+IPv4 Route Table
+===========================================================================
+Active Routes:
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.10     35
+          0.0.0.0          0.0.0.0       En vínculo      172.19.0.1      5
+       172.19.0.0  255.255.255.252         На связи      172.19.0.1    261
+===========================================================================
+";
+    assert_eq!(
+        parse_route_print_v4(output, "1.1.1.1").as_deref(),
+        Some("172.19.0.1"),
+        "lower-metric default route with multi-word localized gateway wins"
+    );
+    assert_eq!(
+        parse_route_print_v4(output, "172.19.0.2").as_deref(),
+        Some("172.19.0.1")
+    );
+}

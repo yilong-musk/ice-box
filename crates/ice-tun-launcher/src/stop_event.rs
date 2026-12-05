@@ -8,9 +8,11 @@
 //! integrity label so the unelevated app can `SetEvent`.
 
 use std::os::windows::ffi::OsStrExt;
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -19,7 +21,8 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcessToken, ResetEvent, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, OpenEventW, OpenProcessToken, ResetEvent, SetEvent,
+    WaitForSingleObject, EVENT_MODIFY_STATE,
 };
 
 pub struct StopEvent {
@@ -27,8 +30,9 @@ pub struct StopEvent {
 }
 
 impl StopEvent {
-    pub fn create() -> Result<Self, ()> {
-        let sid = current_user_sid_string().ok_or(())?;
+    pub fn create() -> Result<Self, String> {
+        let sid =
+            current_user_sid_string().ok_or_else(|| "resolve current user SID".to_string())?;
         let sddl = format!(
             "O:BAD:P(A;;0x1F0003;;;SY)(A;;0x1F0003;;;BA)(A;;0x00100002;;;{sid})S:(ML;;NW;;;ME)"
         );
@@ -44,7 +48,7 @@ impl StopEvent {
             )
         };
         if ok == 0 || sd.is_null() {
-            return Err(());
+            return Err("build stop-event security descriptor".to_string());
         }
         let attrs = windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>()
@@ -52,22 +56,57 @@ impl StopEvent {
             lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         };
-        let name = wide_z(ice_tun_pin::TUN_STOP_EVENT_NAME);
-        // Manual-reset: one SetEvent wakes the poll loop. ResetEvent clears a
-        // leftover signaled object if CreateEventW opened an existing name
-        // (lpEventAttributes is ignored for an already-created event).
-        // SAFETY: `sd` is a valid descriptor from the call above and `name` is NUL-terminated.
-        let handle = unsafe { CreateEventW(&attrs, 1, 0, name.as_ptr()) };
+        let event_name = ice_tun_pin::tun_stop_event_name_for_sid(&sid);
+        let name = wide_z(&event_name);
+
+        // Retry briefly if a previous launcher handle is still closing; refuse
+        // a persistently pre-existing event whose DACL we did not create.
+        let mut created: Option<HANDLE> = None;
+        for attempt in 0..5 {
+            // SAFETY: `sd` is valid until `LocalFree` after this loop, and `name` is NUL-terminated.
+            let handle = unsafe { CreateEventW(&attrs, 1, 0, name.as_ptr()) };
+            // SAFETY: `GetLastError` reads only thread-local state immediately after `CreateEventW`.
+            let err = unsafe { GetLastError() };
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                // SAFETY: `sd` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+                unsafe {
+                    let _ = LocalFree(sd as _);
+                }
+                return Err(format!("CreateEventW({event_name}) failed (error {err})"));
+            }
+            if err == ERROR_ALREADY_EXISTS {
+                // SAFETY: `handle` is valid and closed before retrying or failing closed.
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                if attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                // SAFETY: `sd` came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+                unsafe {
+                    let _ = LocalFree(sd as _);
+                }
+                return Err(format!(
+                    "stop event {event_name} already exists; refusing to reuse an unverified event"
+                ));
+            }
+            created = Some(handle);
+            break;
+        }
         // SAFETY: `sd` came from the conversion above and is freed exactly once.
         unsafe {
             let _ = LocalFree(sd as _);
         }
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            return Err(());
-        }
+        let handle = created.ok_or_else(|| format!("create stop event {event_name}"))?;
         // SAFETY: `handle` is a live event handle owned by `self`.
-        unsafe {
-            let _ = ResetEvent(handle);
+        let reset_ok = unsafe { ResetEvent(handle) };
+        if reset_ok == 0 {
+            // SAFETY: `handle` is valid and closed on error.
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Err(format!("ResetEvent({event_name}) failed"));
         }
         Ok(Self { handle })
     }
@@ -76,6 +115,28 @@ impl StopEvent {
     pub fn wait_signaled(&self, timeout_ms: u32) -> bool {
         // SAFETY: `self.handle` is a live event handle owned by `self`.
         unsafe { WaitForSingleObject(self.handle, timeout_ms) == WAIT_OBJECT_0 }
+    }
+}
+
+/// Best-effort graceful stop signal for `--delete-task` (tries the per-user
+/// event first, then the legacy global name).
+pub fn signal_existing_stop_event() {
+    let mut names = Vec::new();
+    if let Some(sid) = current_user_sid_string() {
+        names.push(ice_tun_pin::tun_stop_event_name_for_sid(&sid));
+    }
+    names.push(ice_tun_pin::TUN_STOP_EVENT_NAME.to_string());
+    for event_name in names {
+        let wide = wide_z(&event_name);
+        // SAFETY: `wide` is NUL-terminated.
+        let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide.as_ptr()) };
+        if !handle.is_null() {
+            // SAFETY: `handle` is live and non-null.
+            unsafe {
+                let _ = SetEvent(handle);
+                let _ = CloseHandle(handle);
+            }
+        }
     }
 }
 
@@ -103,7 +164,8 @@ fn current_user_sid_string() -> Option<String> {
             let _ = CloseHandle(token);
             return None;
         }
-        let mut buf = vec![0u8; needed as usize];
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
         let ok = GetTokenInformation(
             token,
             TokenUser,

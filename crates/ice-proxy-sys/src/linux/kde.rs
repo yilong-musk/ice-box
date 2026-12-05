@@ -188,7 +188,15 @@ pub fn apply(
     endpoints: &ProxyEndpoints,
 ) -> Result<(), ProxySysError> {
     let pre_backup = backup(runner, tools)?;
+    apply_with_backup(runner, tools, endpoints, &pre_backup)
+}
 
+pub fn apply_with_backup(
+    runner: &dyn LinuxCmdRunner,
+    tools: &KdeTools,
+    endpoints: &ProxyEndpoints,
+    pre_backup: &ProxyBackup,
+) -> Result<(), ProxySysError> {
     let write = || -> Result<(), String> {
         let http_val = format_kde_proxy_value("http", &endpoints.http_host, endpoints.http_port);
         let socks_host = endpoints
@@ -209,7 +217,7 @@ pub fn apply(
     };
 
     if let Err(err) = write() {
-        if let Err(restore_err) = restore(runner, tools, &pre_backup) {
+        if let Err(restore_err) = restore(runner, tools, pre_backup) {
             tracing::error!(error = %restore_err, "rollback partial KDE proxy apply");
         }
         return Err(ProxySysError::ApplyFailed(err));

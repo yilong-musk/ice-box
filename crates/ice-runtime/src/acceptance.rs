@@ -228,6 +228,7 @@ mod tests {
             launch_proxy_restore_attempted: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),
+            launch_bootstrap_lock: std::sync::Mutex::new(()),
             live_cache: crate::application::LiveCache::default(),
         });
 

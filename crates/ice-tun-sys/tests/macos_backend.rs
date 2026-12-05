@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ice_tun_sys::backend::{AppliedTun, RecoveryOutcome};
 use ice_tun_sys::coordinator::CoreCoordinator;
 use ice_tun_sys::journal::{steps, JournalState, TunJournal};
-use ice_tun_sys::macos::{MacInterfaceState, MacOsHost};
+use ice_tun_sys::macos::{InterfaceIndexProbe, MacInterfaceState, MacOsHost};
 use ice_tun_sys::routes;
 #[cfg(target_os = "macos")]
 use ice_tun_sys::ProcessMacOsHost;
@@ -101,6 +101,11 @@ struct HostState {
     dns: HashMap<String, Vec<String>>,
     /// When set, `dns_servers` fails instead of returning the live list.
     dns_probe_error: Option<String>,
+    /// Optional per-interface kernel ifindex map (when `Some`, `interface_index`
+    /// returns `Found`/`Missing` instead of `Unsupported`).
+    ifindices: Option<HashMap<String, u32>>,
+    /// Services marked deleted (`service_exists` returns `Ok(Some(false))`).
+    deleted_services: Vec<String>,
 }
 
 /// Fake `MacOsHost` sharing one `HostState` with the fake coordinator.
@@ -275,6 +280,26 @@ impl MacOsHost for FakeHost {
         }
         Ok(state.dns.get(service).cloned().unwrap_or_default())
     }
+
+    fn interface_index(&self, name: &str) -> InterfaceIndexProbe {
+        let state = self.state.lock().unwrap();
+        match &state.ifindices {
+            None => InterfaceIndexProbe::Unsupported,
+            Some(map) => match map.get(name) {
+                Some(&idx) => InterfaceIndexProbe::Found(idx),
+                None => InterfaceIndexProbe::Missing,
+            },
+        }
+    }
+
+    fn service_exists(&self, service: &str) -> Result<Option<bool>, TunError> {
+        let state = self.state.lock().unwrap();
+        if state.deleted_services.iter().any(|s| s == service) {
+            Ok(Some(false))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 /// Fake elevated-core coordinator: "starts" sing-box by creating the utun on
@@ -286,6 +311,8 @@ struct FakeCoreCoordinator {
     start_failure: Option<ErrorCode>,
     stop_failure: Option<ErrorCode>,
     dns_failure: Option<ErrorCode>,
+    /// When true, `set_dns` returns `Ok(())` without mutating host DNS.
+    noop_set_dns: bool,
     remove_on_stop: bool,
     /// When false, the adapter is created without its routes (a core that
     /// never converged): apply must fail closed.
@@ -300,6 +327,7 @@ impl FakeCoreCoordinator {
             start_failure: None,
             stop_failure: None,
             dns_failure: None,
+            noop_set_dns: false,
             remove_on_stop: true,
             install_routes: true,
             started: false,
@@ -379,7 +407,9 @@ impl CoreCoordinator for FakeCoreCoordinator {
         if let Some(code) = self.dns_failure {
             return Err(TunError::new(code, "injected DNS failure"));
         }
-        self.host.set_dns(service, servers.to_vec());
+        if !self.noop_set_dns {
+            self.host.set_dns(service, servers.to_vec());
+        }
         Ok(())
     }
 }
@@ -1282,6 +1312,104 @@ fn create_backend_capability_matches_the_platform_gate() {
         );
         assert!(capability.reason.is_some());
     }
+}
+
+#[test]
+fn ifindex_mismatch_treats_reused_utun_name_as_foreign_in_verify_and_restore() {
+    let dir = temp_dir("ifindex-foreign");
+    let host = FakeHost::default();
+    host.state
+        .lock()
+        .unwrap()
+        .ifindices
+        .replace(HashMap::from([("utun420".to_string(), 21)]));
+    seed_preparing_journal(&dir);
+    write_tun_config(&dir, &["10.0.0.1/30", "fdfe:dcba:9876::1/126"]);
+
+    let mut coordinator = FakeCoreCoordinator::new(host.clone());
+    coordinator.remove_on_stop = false;
+    let mut bk = backend(&dir, host.clone(), coordinator);
+    let prepared = bk.prepare(&mac_config()).expect("prepare");
+    let applied = bk.apply(&prepared).expect("apply");
+    assert_eq!(applied.interface_id.as_deref(), Some("ifindex:21"));
+    assert!(bk.verify(&applied).expect("verify").all_ok());
+
+    // Simulate our utun dying and an unrelated VPN recreating `utun420` with a new ifindex.
+    host.state
+        .lock()
+        .unwrap()
+        .ifindices
+        .as_mut()
+        .unwrap()
+        .insert("utun420".to_string(), 25);
+
+    let health = bk.verify(&applied).expect("verify");
+    assert!(!health.interface_up);
+    assert!(!health.addresses_present);
+    assert!(!health.routes_owned);
+    assert!(
+        health.nothing_owned,
+        "foreign interface reusing utun420 must not look owned: {health:?}"
+    );
+
+    bk.restore(&applied)
+        .expect("restore must not block on foreign utun with different ifindex");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn recover_catches_unrestored_dns_and_handles_deleted_service() {
+    // Part 1: silent no-op DNS restore must be caught by post-restore verify.
+    let dir = temp_dir("recover-unrestored-dns");
+    let host = FakeHost::default();
+    host.set_dns("Wi-Fi", vec!["192.168.5.1".into()]);
+    seed_preparing_journal(&dir);
+    write_tun_config(&dir, &["10.0.0.1/30", "fdfe:dcba:9876::1/126"]);
+
+    let coordinator = FakeCoreCoordinator::new(host.clone());
+    let mut bk = backend(&dir, host.clone(), coordinator);
+    let mut config = mac_config();
+    with_public_dns(&mut config, FALLBACK_DNS);
+    let prepared = bk.prepare(&config).expect("prepare");
+    let _applied = bk.apply(&prepared).expect("apply");
+
+    let mut noop_coord = FakeCoreCoordinator::new(host.clone());
+    noop_coord.noop_set_dns = true;
+    let mut bk_recover = backend(&dir, host.clone(), noop_coord);
+    let journal = TunJournal::load(&journal_path(&dir)).unwrap().unwrap();
+    let outcome = bk_recover.recover(&journal).expect("recover");
+    assert_eq!(
+        outcome,
+        RecoveryOutcome::RecoveryRequired,
+        "post-restore verify must inspect original applied snapshot and catch unrestored DNS"
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // Part 2: deleted network service recovers cleanly without blanking verify.
+    let dir2 = temp_dir("recover-deleted-service");
+    let host2 = FakeHost::default();
+    host2.set_dns("Wi-Fi", vec!["192.168.5.1".into()]);
+    seed_preparing_journal(&dir2);
+    write_tun_config(&dir2, &["10.0.0.1/30", "fdfe:dcba:9876::1/126"]);
+
+    let coordinator2 = FakeCoreCoordinator::new(host2.clone());
+    let mut bk2 = backend(&dir2, host2.clone(), coordinator2);
+    let mut config2 = mac_config();
+    with_public_dns(&mut config2, FALLBACK_DNS);
+    let prepared2 = bk2.prepare(&config2).expect("prepare");
+    let _applied2 = bk2.apply(&prepared2).expect("apply");
+
+    host2.fail_dns_probe("Wi-Fi is not a recognized network service");
+    host2
+        .state
+        .lock()
+        .unwrap()
+        .deleted_services
+        .push("Wi-Fi".into());
+    let journal2 = TunJournal::load(&journal_path(&dir2)).unwrap().unwrap();
+    let outcome2 = bk2.recover(&journal2).expect("recover");
+    assert_eq!(outcome2, RecoveryOutcome::Cleaned);
+    let _ = fs::remove_dir_all(&dir2);
 }
 
 #[cfg(target_os = "macos")]

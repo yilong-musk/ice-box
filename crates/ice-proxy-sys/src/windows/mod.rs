@@ -241,6 +241,26 @@ fn apply_live(endpoints: &ProxyEndpoints, snapshot: &LiveSnapshot) -> Result<(),
     notify_settings_changed()
 }
 
+fn apply_live_with_rollback(
+    endpoints: &ProxyEndpoints,
+    rollback: LiveSnapshot,
+) -> Result<(), ProxySysError> {
+    if let Err(err) = apply_live(endpoints, &rollback) {
+        if let Err(restore_err) = restore_live(&WinInetState {
+            connections: rollback.connections,
+            winhttp: Some(rollback.winhttp),
+            ..WinInetState::default()
+        }) {
+            tracing::error!(
+                error = %restore_err,
+                "rollback partial Windows proxy apply"
+            );
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn restore_live(state: &WinInetState) -> Result<(), ProxySysError> {
     if state.connections.is_empty() {
         let leftover_pac = state.autoconfig_url.clone().or_else(|| {
@@ -472,20 +492,31 @@ impl SystemProxy for WindowsSystemProxy {
             return self.apply_registry(&format_wininet_proxy_server(endpoints), &proxy_override);
         }
         let rollback = snapshot_live()?;
-        if let Err(err) = apply_live(endpoints, &rollback) {
-            if let Err(restore_err) = restore_live(&WinInetState {
-                connections: rollback.connections,
-                winhttp: Some(rollback.winhttp),
-                ..WinInetState::default()
-            }) {
-                tracing::error!(
-                    error = %restore_err,
-                    "rollback partial Windows proxy apply"
-                );
-            }
-            return Err(err);
+        apply_live_with_rollback(endpoints, rollback)
+    }
+
+    fn apply_with_backup(
+        &self,
+        endpoints: &ProxyEndpoints,
+        backup: &ProxyBackup,
+    ) -> Result<(), ProxySysError> {
+        if !self.is_live_hive() {
+            return self.apply(endpoints);
         }
-        Ok(())
+        let state = from_backup(backup);
+        let Some(winhttp) = state.winhttp else {
+            return self.apply(endpoints);
+        };
+        if !state.connections.iter().any(|c| c.name.is_none()) {
+            return self.apply(endpoints);
+        }
+        apply_live_with_rollback(
+            endpoints,
+            LiveSnapshot {
+                connections: state.connections,
+                winhttp,
+            },
+        )
     }
 
     fn restore(&self, backup: &ProxyBackup) -> Result<(), ProxySysError> {

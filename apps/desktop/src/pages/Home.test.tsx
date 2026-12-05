@@ -110,7 +110,7 @@ const tunStatus = {
 const tunSettings = {
   enabled: false,
   interface_name: null,
-  ipv4_address: "10.0.0.1/30",
+  ipv4_address: "172.19.0.1/30",
   ipv6_address: "fdfe:dcba:9876::1/126",
   mtu: 9000,
   auto_route: true,

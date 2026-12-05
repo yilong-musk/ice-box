@@ -117,15 +117,12 @@ impl FakeTunBackend {
         step: &str,
         mutate: impl FnOnce(&mut TunJournal),
     ) -> Result<(), TunError> {
-        let Some(path) = &self.journal_path else {
-            return Ok(());
-        };
-        let mut journal = TunJournal::load(path)?
-            .unwrap_or_else(|| TunJournal::new("unknown".into(), self.owner_token.clone()));
-        journal.last_completed_step = step.to_string();
-        journal.updated_at = ice_tun_journal::now_rfc3339();
-        mutate(&mut journal);
-        journal.save(path)
+        crate::backend::record_journal_step(
+            self.journal_path.as_deref(),
+            &self.owner_token,
+            step,
+            mutate,
+        )
     }
 
     /// Apply one granular OS mutation and immediately persist its journal
@@ -464,6 +461,7 @@ impl TunBackend for FakeTunBackend {
             && applied
                 .addresses
                 .iter()
+                .filter(|a| a.owned)
                 .all(|a| !self.state.addresses.contains(&a.cidr))
             && applied
                 .routes
@@ -508,10 +506,15 @@ impl TunBackend for FakeTunBackend {
             .collect();
         if remaining.len() != self.state.routes.len() {
             self.state.routes = remaining;
+            let remaining_owned_routes: Vec<RouteRecord> = owned_routes
+                .iter()
+                .filter(|r| self.state.routes.contains(r))
+                .cloned()
+                .collect();
             mutations += 1;
             self.push(TraceEvent::RoutesRemoved);
             self.journal_record(steps::ROUTES_REMOVED, |j| {
-                j.routes = self.state.routes.clone();
+                j.routes = remaining_owned_routes;
             })?;
             self.fail_after(
                 self.faults.fail_restore_after_mutations,

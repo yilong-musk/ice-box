@@ -35,7 +35,7 @@ pub mod workers;
 use crate::capture::CaptureController;
 use crate::core_snapshot::{wrap_core, CoreSnapshotHub};
 use crate::runtime::init_logging;
-use ice_config::{load_settings_detailed, AppPaths, ErrorCode};
+use ice_config::{load_settings_detailed_for, AppPaths, ErrorCode};
 use ice_core::{purge_invalid_pid_file, CoreController, CoreHandle, TrafficMonitor};
 use ice_proxy_sys::{create_system_proxy, ProxyEndpoints, SystemProxy};
 use std::io::Write;
@@ -173,6 +173,10 @@ pub struct AppState {
     pub clash_live_mode_cache: Mutex<bool>,
     /// The UI's post-paint capture restore runs once per process.
     pub launch_proxy_restore_attempted: Arc<AtomicBool>,
+    /// Held across `auto_start_on_launch` (including helper refresh outside
+    /// `orchestrate`) so `restore_proxy_service_on_launch` waits for launch
+    /// recovery and core start without blocking quit or status reads.
+    pub launch_bootstrap_lock: Mutex<()>,
     /// Shared Clash group cache, Home interest flag, and the slow memory sample.
     pub live_cache: application::LiveCache,
 }
@@ -189,7 +193,7 @@ impl AppState {
         let core = bootstrap_data_dir(&paths, shutdown_requested.clone())?;
         let (core, core_snapshot) = wrap_core(core);
         let settings_reset_warning: Vec<ice_config::UiMessage> =
-            load_settings_detailed(&paths.settings())
+            load_settings_detailed_for(&paths.settings(), ice_engine::host_platform())
                 .reset_reason
                 .map(|reason| ErrorCode::SettingsReset.ui_message_detail(reason))
                 .into_iter()
@@ -225,6 +229,7 @@ impl AppState {
             tun_task_cache: Mutex::new(None),
             clash_live_mode_cache: Mutex::new(true),
             launch_proxy_restore_attempted: Arc::new(AtomicBool::new(false)),
+            launch_bootstrap_lock: Mutex::new(()),
             live_cache: application::LiveCache::default(),
         }))
     }

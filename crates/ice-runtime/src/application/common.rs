@@ -10,10 +10,9 @@ pub(crate) use crate::capture::{
     only_tun_enabled_changed, tun_topology_changed, TrafficCapture, TunStatus,
 };
 pub(crate) use crate::orchestrate::{
-    endpoints_from_settings, ensure_clash_api_port_available, generate_config_with_cache,
-    orchestrate_apply_with_cache, orchestrate_set_proxy_mode_with_apply,
-    orchestrate_start_with_cache, orphan_reclaim_cores, patch_selected_tag_default,
-    resolve_binary_with_preference, RuntimeOp,
+    endpoints_from_settings, ensure_clash_api_port_available, orchestrate_apply_with_cache,
+    orchestrate_set_proxy_mode_with_apply, orchestrate_start_with_cache, orphan_reclaim_cores,
+    patch_selected_tag_default, resolve_binary_with_preference, RuntimeOp,
 };
 pub(crate) use crate::AppState;
 pub(crate) use ice_config::NormalizedOutbound;
@@ -86,6 +85,15 @@ fn is_sticky_recovery(msg: &UiMessage) -> bool {
 pub fn clear_transient_recovery_warnings(state: &AppState) {
     if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
         slot.retain(is_sticky_recovery);
+    }
+}
+
+pub fn replace_transient_recovery_warning(state: &AppState, warning: Option<UiMessage>) {
+    if let Ok(mut slot) = state.proxy_recovery_warning.lock() {
+        slot.retain(is_sticky_recovery);
+        if let Some(msg) = warning {
+            slot.push(msg);
+        }
     }
 }
 
@@ -657,9 +665,8 @@ pub fn cached_proxy_service_posture(
     running: bool,
 ) -> ProxyServicePosture {
     let recorded = running.then(|| match disk_proxy_state(&state.paths.proxy_backup()) {
-        DiskProxyState::Applied => true,
+        DiskProxyState::Applied | DiskProxyState::PendingApply | DiskProxyState::Unknown => true,
         DiskProxyState::NotApplied => false,
-        DiskProxyState::Unknown => true,
     });
     let live = if running && state.system_proxy_available {
         settings.and_then(|settings| {
@@ -1036,6 +1043,12 @@ pub fn collect_status(state: &AppState) -> Result<StatusResponse, AppError> {
                     "runtime status is initializing",
                 )
             })?;
+            // Surface in-flight TUN transition state (`Preparing`/`Stopping` +
+            // transition id) without disturbing committed snapshot fields.
+            if let Some(overlay) = state.capture.live_transition_overlay() {
+                status.tun_status = overlay.tun_status;
+                status.capture_transition_id = overlay.capture_transition_id;
+            }
             status.refresh_pending = true;
             status.diagnostics.stale = true;
             return Ok(status);

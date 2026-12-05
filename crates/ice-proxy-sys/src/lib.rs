@@ -84,6 +84,14 @@ impl Default for ProxyBackup {
 pub trait SystemProxy: Send {
     fn backup(&self) -> Result<ProxyBackup, ProxySysError>;
     fn apply(&self, endpoints: &ProxyEndpoints) -> Result<(), ProxySysError>;
+    /// Apply using a pre-captured backup snapshot to avoid a redundant OS query.
+    fn apply_with_backup(
+        &self,
+        endpoints: &ProxyEndpoints,
+        _backup: &ProxyBackup,
+    ) -> Result<(), ProxySysError> {
+        self.apply(endpoints)
+    }
     fn restore(&self, backup: &ProxyBackup) -> Result<(), ProxySysError>;
 
     /// Whether this backend can actually change the OS system proxy.

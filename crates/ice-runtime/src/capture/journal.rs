@@ -42,6 +42,22 @@ impl CaptureController {
         Ok(())
     }
 
+    pub(crate) fn journal_recovery_required(&self, fallback: Option<TunJournal>) {
+        let Some(mut journal) = TunJournal::load(&self.paths.tun_state())
+            .ok()
+            .flatten()
+            .or(fallback)
+        else {
+            return;
+        };
+        let _ = journal.record(
+            &self.paths.tun_state(),
+            JournalState::RecoveryRequired,
+            steps::RESTORE_STARTED,
+            |_| {},
+        );
+    }
+
     /// Whether the on-disk journal can be replaced by a new transition. Every
     /// non-clean state is treated as outstanding, because a journal write can
     /// fail immediately after an OS mutation and before ownership fields are

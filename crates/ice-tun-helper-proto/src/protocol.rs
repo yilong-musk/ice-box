@@ -24,9 +24,9 @@ pub const MAX_FRAME_BYTES: usize = 16 * 1024;
 /// the well-known path (`/var/run` on macOS, `/run` on Linux); tests and dev
 /// runners may override via `ICE_BOX_TUN_HELPER_SOCKET`.
 pub const DEFAULT_SOCKET_PATH: &str = crate::install_paths::SOCKET_PATH;
-/// Hard cap on `SetDns` server count (defence in depth; macOS typically
-/// uses one or two resolvers).
-pub const MAX_DNS_SERVERS: usize = 4;
+/// Hard cap on `SetDns` server count (defence in depth while allowing hosts
+/// with many pre-existing corporate or ISP resolvers to restore cleanly).
+pub const MAX_DNS_SERVERS: usize = 16;
 /// File name, inside the app data dir, of the session the helper published
 /// for the last successful `Start`. The next process reads it so it can
 /// `Stop` that core. The helper is the only writer. Mode `0600`.
@@ -76,20 +76,48 @@ pub enum HelperCommand {
 }
 
 /// Validate the service name the `SetDns` command may target. The daemon
-/// passes argv elements directly (never a shell). The allowlist is still
-/// narrow so a same-user client cannot feed `networksetup` punctuation that
-/// would be surprising even as a single argv element (`Wi-Fi; rm -rf /`).
-/// `/` is allowed because macOS ships names like `USB 10/100/1000 LAN`.
+/// passes argv elements directly (never a shell). Rejects leading `-` (CLI
+/// option confusion), control characters, and shell metacharacters while
+/// allowing real macOS service names (parentheses, apostrophes, localized text).
 pub fn validate_dns_service(service: &str) -> Result<(), TunError> {
     if service.is_empty()
         || service.len() > 128
-        || !service
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '/'))
+        || service.starts_with('-')
+        || !service.chars().all(|c| {
+            !c.is_control()
+                && (c.is_alphanumeric()
+                    || matches!(
+                        c,
+                        ' ' | '.' | '_' | '-' | '/' | '(' | ')' | '\'' | ',' | '+' | ':'
+                    ))
+        })
     {
         return Err(TunError::new(
             ErrorCode::TunInvalidArgument,
             format!("invalid dns service name: {service:?}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Stricter service-name validation for Linux `SetDns`: only `"resolv.conf"`
+/// or a valid single-component Linux interface name (`<= 15` bytes, no path
+/// separators or leading `-`).
+pub fn validate_linux_dns_service(service: &str) -> Result<(), TunError> {
+    if service == "resolv.conf" {
+        return Ok(());
+    }
+    let bytes = service.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 15
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if !valid {
+        return Err(TunError::new(
+            ErrorCode::TunInvalidArgument,
+            format!("invalid linux dns service name: {service:?}"),
         ));
     }
     Ok(())
@@ -208,17 +236,23 @@ pub fn encode_request(req: &HelperRequest) -> Result<Vec<u8>, TunError> {
     Ok(line.into_bytes())
 }
 
-/// Parse one response frame (with or without trailing newline).
+/// Parse one response frame (with or without trailing `\r`/`\n`).
 pub fn decode_response(line: &[u8]) -> Result<HelperResponse, TunError> {
-    if line.len() > MAX_FRAME_BYTES {
+    let trimmed_bytes = match line.strip_suffix(b"\r\n") {
+        Some(b) => b,
+        None => line
+            .strip_suffix(b"\n")
+            .or_else(|| line.strip_suffix(b"\r"))
+            .unwrap_or(line),
+    };
+    if trimmed_bytes.len() > MAX_FRAME_BYTES {
         return Err(TunError::new(
             ErrorCode::TunApplyFailed,
             format!("response frame exceeds {MAX_FRAME_BYTES} bytes"),
         ));
     }
-    let trimmed = std::str::from_utf8(line)
-        .map_err(|_| TunError::new(ErrorCode::TunApplyFailed, "response is not UTF-8"))?
-        .trim_end_matches(['\n', '\r']);
+    let trimmed = std::str::from_utf8(trimmed_bytes)
+        .map_err(|_| TunError::new(ErrorCode::TunApplyFailed, "response is not UTF-8"))?;
     serde_json::from_str(trimmed)
         .map_err(|e| TunError::new(ErrorCode::TunApplyFailed, format!("decode response: {e}")))
 }
@@ -240,22 +274,16 @@ pub fn validate_config_path(data_dir: &Path, config: &str) -> Result<std::path::
             format!("config path must be absolute, got {config}"),
         ));
     }
-    let canonical = config_path.canonicalize().map_err(|e| {
-        TunError::new(
-            ErrorCode::TunApplyFailed,
-            format!("config path not resolvable: {config}: {e}"),
-        )
-    })?;
-    if !canonical.is_file() {
-        return Err(TunError::new(
-            ErrorCode::TunApplyFailed,
-            format!("config path is not a regular file: {}", canonical.display()),
-        ));
-    }
     let data_canonical = data_dir.canonicalize().map_err(|e| {
         TunError::new(
             ErrorCode::TunPermissionRequired,
             format!("data dir not resolvable: {}: {e}", data_dir.display()),
+        )
+    })?;
+    let canonical = config_path.canonicalize().map_err(|e| {
+        TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!("config path not resolvable: {config}: {e}"),
         )
     })?;
     let within = canonical.starts_with(&data_canonical)
@@ -265,10 +293,13 @@ pub fn validate_config_path(data_dir: &Path, config: &str) -> Result<std::path::
     if !within {
         return Err(TunError::new(
             ErrorCode::TunPermissionRequired,
-            format!(
-                "config path must be inside the app data dir: {}",
-                canonical.display()
-            ),
+            format!("config path must be inside the app data dir: {config}"),
+        ));
+    }
+    if !canonical.is_file() {
+        return Err(TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!("config path is not a regular file: {config}"),
         ));
     }
     Ok(canonical)
@@ -429,9 +460,18 @@ mod tests {
 
         validate_dns_service("Wi-Fi").expect("service name ok");
         validate_dns_service("USB 10/100/1000 LAN").expect("argv quoting keeps spaces safe");
+        validate_dns_service("Ethernet Adapter (en4)").expect("parentheses allowed");
+        validate_dns_service("Alice's iPhone").expect("apostrophe allowed");
+        validate_dns_service("以太网").expect("localized macOS service name allowed");
         validate_dns_service("").expect_err("empty rejected");
+        validate_dns_service("-setdnsservers").expect_err("leading dash rejected");
         validate_dns_service("a\nb").expect_err("newline breaks the frame protocol");
         validate_dns_service("Wi-Fi; rm -rf /").expect_err("shell punctuation rejected");
+        validate_linux_dns_service("resolv.conf").expect("linux resolv.conf ok");
+        validate_linux_dns_service("icebox0").expect("linux iface ok");
+        validate_linux_dns_service("../../../root/.ssh").expect_err("path traversal rejected");
+        validate_linux_dns_service("-v").expect_err("leading dash rejected");
+        validate_linux_dns_service("a_very_long_iface_name").expect_err(">15 bytes rejected");
         validate_dns_server("9.9.9.9").expect("ipv4 ok");
         validate_dns_server("2001:db8::1").expect("ipv6 ok");
         validate_dns_server("not-an-ip").expect_err("hostname rejected");
@@ -446,7 +486,11 @@ mod tests {
             "8.8.4.4".into(),
             "9.9.9.9".into(),
         ];
-        let err = validate_set_dns("Wi-Fi", &five).expect_err("five servers rejected");
+        validate_set_dns("Wi-Fi", &five).expect("five servers allowed");
+        let too_many: Vec<String> = (1..=(MAX_DNS_SERVERS + 1))
+            .map(|i| format!("1.1.1.{i}"))
+            .collect();
+        let err = validate_set_dns("Wi-Fi", &too_many).expect_err("over cap rejected");
         assert_eq!(err.code, ErrorCode::TunInvalidArgument);
         let err = validate_set_dns("Wi-Fi; rm -rf /", &["1.1.1.1".into()])
             .expect_err("metacharacter service rejected");

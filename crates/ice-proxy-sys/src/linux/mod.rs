@@ -417,6 +417,31 @@ impl<R: LinuxCmdRunner> SystemProxy for LinuxSystemProxy<R> {
         }
     }
 
+    fn apply_with_backup(
+        &self,
+        endpoints: &ProxyEndpoints,
+        backup: &ProxyBackup,
+    ) -> Result<(), ProxySysError> {
+        let recorded = backup.extra.get("backend").and_then(|v| v.as_str());
+        match &self.backend {
+            LinuxProxyBackend::Gnome => {
+                if recorded == Some("gnome") && backup.extra.get("gnome").is_some() {
+                    gnome::apply_with_backup(&self.runner, endpoints, backup)
+                } else {
+                    gnome::apply(&self.runner, endpoints)
+                }
+            }
+            LinuxProxyBackend::Kde(tools) => {
+                if recorded == Some("kde") && backup.extra.get("kde").is_some() {
+                    kde::apply_with_backup(&self.runner, tools, endpoints, backup)
+                } else {
+                    kde::apply(&self.runner, tools, endpoints)
+                }
+            }
+            LinuxProxyBackend::Unsupported => Err(ProxySysError::NotImplemented("apply")),
+        }
+    }
+
     fn restore(&self, backup: &ProxyBackup) -> Result<(), ProxySysError> {
         // Dispatch on the backend recorded when the backup was taken rather
         // than the currently detected session, so a desktop change or missing

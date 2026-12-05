@@ -58,7 +58,8 @@ impl<'a> RecoveryDriver<'a> {
             return Ok(RecoveryOutcome::NothingToDo);
         }
 
-        match self.backend.recover(&journal) {
+        let outcome = self.backend.recover(&journal);
+        match outcome {
             Ok(RecoveryOutcome::Cleaned) => {
                 // The backend may have advanced granular steps; re-read the
                 // journal so the persisted `clean` record is authoritative.

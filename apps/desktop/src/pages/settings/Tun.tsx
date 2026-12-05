@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useRef, useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { formatInvokeError, formatUiMessage, api, type AppSettings, type StatusResponse } from "../../api/client";
 import { t, type MessageKey } from "../../lib/i18n";
@@ -35,6 +36,8 @@ export function TunCard({
   onInstallHelper: () => void;
   onUninstallHelper: () => void;
 }) {
+  const [switching, setSwitching] = useState(false);
+  const switchingRef = useRef(false);
   const transitionKey = TUN_TRANSITION_KEYS[status?.tun_status ?? ""];
   const tunHint = transitionKey
     ? t(transitionKey)
@@ -68,7 +71,9 @@ export function TunCard({
           checked={form.tun.enabled}
           disabled={
             busy ||
+            switching ||
             !loaded ||
+            status?.refresh_pending === true ||
             status?.tun_available === false ||
             status?.tun_status === "preparing" ||
             status?.tun_status === "stopping" ||
@@ -76,6 +81,7 @@ export function TunCard({
           }
           aria-label={t("settings.tunEnable")}
           onCheckedChange={(checked) => {
+            if (switchingRef.current) return;
             if (
               checked === true &&
               status?.helper_supported === true &&
@@ -84,26 +90,24 @@ export function TunCard({
               onRequestHelperInstall();
               return;
             }
-            if (checked === true && status?.helper_supported === false) {
-              void (async () => {
-                try {
-                  if (status?.tun_elevation_ready !== true) {
-                    await api.ensureTunElevation();
-                  }
-                  await persistTunEnabled(true);
-                  onSaved();
-                } catch (e) {
-                  onError(formatInvokeError(e));
-                }
-              })();
-              return;
-            }
+            switchingRef.current = true;
+            setSwitching(true);
             void (async () => {
               try {
+                if (
+                  checked === true &&
+                  status?.helper_supported === false &&
+                  status?.tun_elevation_ready !== true
+                ) {
+                  await api.ensureTunElevation();
+                }
                 await persistTunEnabled(checked === true);
                 onSaved();
               } catch (e) {
                 onError(formatInvokeError(e));
+              } finally {
+                switchingRef.current = false;
+                setSwitching(false);
               }
             })();
           }}
@@ -111,7 +115,7 @@ export function TunCard({
       </SettingsRow>
       <HelperActions
         status={status}
-        busy={busy}
+        busy={busy || switching}
         onInstall={onInstallHelper}
         onUninstall={onUninstallHelper}
       />

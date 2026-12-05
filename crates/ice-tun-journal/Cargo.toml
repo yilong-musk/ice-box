@@ -11,5 +11,8 @@ serde_json = { workspace = true }
 time = { workspace = true }
 ice-types = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

@@ -120,11 +120,15 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
             core.display()
         )));
     }
-    // Recreate when the task is missing *or* the stored pin / Command no
-    // longer matches the protected copies (app update, or a replaced binary).
-    if ice_tun_sys::tun_task_exists() && ice_tun_sys::tun_task_pin_matches(&launcher) {
+    // Recreate when the task is missing *or* the stored pin / Command / data_dir
+    // no longer matches the protected copies (app update, or a replaced binary).
+    if ice_tun_sys::tun_task_exists()
+        && ice_tun_sys::tun_task_pin_matches(&launcher, Some(&data_dir))
+    {
         return Ok(());
     }
+    let _elevation = crate::helper_install::begin_elevation()?;
+    crate::helper_install::refuse_while_tun_active(state, true)?;
     let install_args = vec![
         "--install".to_string(),
         "--data".to_string(),
@@ -156,7 +160,8 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
     } else {
         run_elevated_launcher(&launcher, &install_args)
     };
-    let pin_ok = ice_tun_sys::tun_task_exists() && ice_tun_sys::tun_task_pin_matches(&launcher);
+    let pin_ok = ice_tun_sys::tun_task_exists()
+        && ice_tun_sys::tun_task_pin_matches(&launcher, Some(&data_dir));
     if let Err(err) = create_result {
         tracing::error!(error = %err.message, "TUN elevation setup failed");
         return Err(err);
@@ -171,6 +176,7 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
         return Err(launcher_failed(message));
     }
     reset_tun_task_cache(state);
+    state.capture.refresh_backend()?;
     tracing::info!("TUN scheduled task installed (one-time elevation complete)");
     Ok(())
 }
@@ -182,6 +188,8 @@ pub fn ensure_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
 
 #[cfg(target_os = "windows")]
 pub fn remove_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Result<(), AppError> {
+    let _elevation = crate::helper_install::begin_elevation()?;
+    crate::helper_install::refuse_while_tun_active(state, false)?;
     let (launcher, _) = tun_task_paths(app, state)?;
     if !ice_tun_sys::tun_task_exists() && !launcher.is_file() {
         return Ok(());
@@ -213,6 +221,7 @@ pub fn remove_tun_elevation_inner(app: &impl AppHost, state: &AppState) -> Resul
         run_elevated_launcher(&launcher, &args)?;
     }
     reset_tun_task_cache(state);
+    state.capture.refresh_backend()?;
     Ok(())
 }
 

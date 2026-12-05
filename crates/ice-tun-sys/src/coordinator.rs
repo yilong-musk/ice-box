@@ -114,7 +114,7 @@ fn elevated_config_dest(user_path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let _ = user_path;
-        ice_tun_pin::protected_run_dir(&ice_tun_pin::program_data_dir()).join("config.json")
+        ice_tun_pin::protected_private_dir(&ice_tun_pin::program_data_dir()).join("config.json")
     }
     #[cfg(target_os = "macos")]
     {
@@ -131,6 +131,7 @@ fn write_sanitized_elevated_config(
     user_path: &Path,
     dest: &Path,
     log_path: &Path,
+    resources_dir: Option<&Path>,
 ) -> Result<(), TunError> {
     let data_dir = user_path
         .parent()
@@ -157,15 +158,6 @@ fn write_sanitized_elevated_config(
     if dest.starts_with(ice_tun_helper_proto::install_paths::CORE_RUN_DIR) {
         return persist_sanitised_config_via_sudo(dest, log_path, data_dir, &mut cfg);
     }
-    let ctx = ice_config_guard::GuardContext {
-        data_dir: data_dir.clone(),
-        resources_dir: data_dir,
-        log_output: Some(log_path.to_path_buf()),
-        cache_file_path: Some(dest.with_file_name("elevated-cache.db")),
-        rule_set_staging_dir: dest.parent().map(|p| p.join("rule-sets")),
-    };
-    ice_config_guard::sanitize_for_elevated_core(&mut cfg, &ctx)
-        .map_err(|err| TunError::new(ErrorCode::TunConfigRejected, err.to_string()))?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|err| {
             TunError::new(
@@ -173,7 +165,34 @@ fn write_sanitized_elevated_config(
                 format!("create sanitised config dir {}: {err}", parent.display()),
             )
         })?;
+        #[cfg(windows)]
+        {
+            reject_reparse_point(parent)?;
+            restrict_users_none_acl_object(parent, true)?;
+        }
     }
+    #[cfg(windows)]
+    {
+        if std::fs::symlink_metadata(dest).is_ok() {
+            reject_reparse_point(dest)?;
+        }
+        if let Some(staging) = dest.parent().map(|p| p.join("rule-sets")) {
+            if std::fs::symlink_metadata(&staging).is_ok() {
+                reject_reparse_point(&staging)?;
+            }
+        }
+    }
+    let ctx = ice_config_guard::GuardContext {
+        data_dir: data_dir.clone(),
+        resources_dir: resources_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| data_dir.clone()),
+        log_output: Some(log_path.to_path_buf()),
+        cache_file_path: Some(dest.with_file_name("elevated-cache.db")),
+        rule_set_staging_dir: dest.parent().map(|p| p.join("rule-sets")),
+    };
+    ice_config_guard::sanitize_for_elevated_core(&mut cfg, &ctx)
+        .map_err(|err| TunError::new(ErrorCode::TunConfigRejected, err.to_string()))?;
     let bytes = serde_json::to_vec(&cfg).map_err(|err| {
         TunError::new(
             ErrorCode::TunApplyFailed,
@@ -213,12 +232,45 @@ fn restrict_sanitised_config_permissions(dest: &Path) -> Result<(), TunError> {
     }
     #[cfg(windows)]
     {
+        reject_reparse_point(dest)?;
         restrict_users_none_acl(dest, false)?;
         if let Some(staging) = dest.parent().map(|p| p.join("rule-sets")) {
-            if staging.is_dir() {
-                restrict_users_none_acl(&staging, true)?;
+            if let Ok(meta) = std::fs::symlink_metadata(&staging) {
+                if is_windows_reparse_point(&meta) {
+                    return Err(TunError::new(
+                        ErrorCode::TunApplyFailed,
+                        format!("refusing to lock reparse point {}", staging.display()),
+                    ));
+                }
+                if meta.is_dir() {
+                    restrict_users_none_acl(&staging, true)?;
+                }
             }
         }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_windows_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(windows)]
+fn reject_reparse_point(path: &Path) -> Result<(), TunError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|err| {
+        TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!("stat {}: {err}", path.display()),
+        )
+    })?;
+    if is_windows_reparse_point(&meta) {
+        return Err(TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!("refusing to use reparse point {}", path.display()),
+        ));
     }
     Ok(())
 }
@@ -238,10 +290,12 @@ fn restrict_users_none_acl(path: &Path, directory: bool) -> Result<(), TunError>
 #[cfg(windows)]
 fn restrict_users_none_acl_object(path: &Path, directory: bool) -> Result<(), TunError> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut reset = Command::new("icacls.exe");
+    let icacls = ice_tun_pin::system32_tool("icacls.exe");
+    let mut reset = Command::new(&icacls);
     reset
         .arg(path)
-        .args(ice_tun_pin::icacls_reset_inheritance_args());
+        .args(ice_tun_pin::icacls_reset_inheritance_args())
+        .arg("/L");
     run_hidden_ok(&mut reset, CREATE_NO_WINDOW).map_err(|_| {
         TunError::new(
             ErrorCode::TunApplyFailed,
@@ -252,8 +306,8 @@ fn restrict_users_none_acl_object(path: &Path, directory: bool) -> Result<(), Tu
         directory,
         ice_tun_pin::ProtectedUsersAccess::None,
     );
-    let mut grant = Command::new("icacls.exe");
-    grant.arg(path).args(&grant_args);
+    let mut grant = Command::new(&icacls);
+    grant.arg(path).args(&grant_args).arg("/L");
     run_hidden_ok(&mut grant, CREATE_NO_WINDOW).map_err(|_| {
         TunError::new(
             ErrorCode::TunApplyFailed,
@@ -264,6 +318,7 @@ fn restrict_users_none_acl_object(path: &Path, directory: bool) -> Result<(), Tu
 
 #[cfg(windows)]
 fn restrict_users_none_acl_children(dir: &Path) -> Result<(), TunError> {
+    reject_reparse_point(dir)?;
     let entries = std::fs::read_dir(dir).map_err(|err| {
         TunError::new(
             ErrorCode::TunApplyFailed,
@@ -278,19 +333,19 @@ fn restrict_users_none_acl_children(dir: &Path) -> Result<(), TunError> {
             )
         })?;
         let child = entry.path();
-        let file_type = entry.file_type().map_err(|err| {
+        let meta = std::fs::symlink_metadata(&child).map_err(|err| {
             TunError::new(
                 ErrorCode::TunApplyFailed,
                 format!("stat {}: {err}", child.display()),
             )
         })?;
-        if file_type.is_symlink() {
+        if is_windows_reparse_point(&meta) {
             return Err(TunError::new(
                 ErrorCode::TunApplyFailed,
-                format!("refusing to lock symlink {}", child.display()),
+                format!("refusing to lock reparse point {}", child.display()),
             ));
         }
-        if file_type.is_dir() {
+        if meta.is_dir() {
             restrict_users_none_acl(&child, true)?;
         } else {
             restrict_users_none_acl_object(&child, false)?;
@@ -712,8 +767,16 @@ impl SudoCoreCoordinator {
 impl CoreCoordinator for SudoCoreCoordinator {
     fn start_with_config(&mut self, config_path: &Path) -> Result<u32, TunError> {
         self.check_permission()?;
+        if self.pid.is_some() || self.child.is_some() {
+            self.stop()?;
+        }
         let protected = elevated_config_dest(config_path);
-        write_sanitized_elevated_config(config_path, &protected, &self.log_path)?;
+        write_sanitized_elevated_config(
+            config_path,
+            &protected,
+            &self.log_path,
+            self.binary.parent(),
+        )?;
         let child =
             match verify_then_start_child(|| self.spawn_elevated(&protected), &self.log_path) {
                 Ok(child) => child,
@@ -918,8 +981,9 @@ impl SudoCoreCoordinator {
             .as_mut()
             .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
         if launcher_alive {
+            let signal_arg = format!("-{signal}");
             let _ = Command::new("sudo")
-                .args(["-n", "kill", &signal.to_string(), &launcher_pid.to_string()])
+                .args(["-n", "kill", &signal_arg, &launcher_pid.to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -993,20 +1057,104 @@ fn pid_is_alive(_pid: u32) -> bool {
 /// Elevated runner for the Windows TUN path: the app process is not elevated,
 /// so the core runs elevated.
 ///
+#[cfg(target_os = "windows")]
+struct KillOnCloseJob(#[allow(dead_code)] std::os::windows::io::OwnedHandle);
+
+#[cfg(target_os = "windows")]
+impl KillOnCloseJob {
+    fn create_and_assign(child: &Child) -> Option<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+
+        // SAFETY: anonymous job object with default security attributes.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return None;
+        }
+        // SAFETY: `job` is a newly created valid OS handle owned exclusively here.
+        let owned = unsafe { OwnedHandle::from_raw_handle(job) };
+        // SAFETY: plain C struct.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `info` is valid and sized by `size_of`.
+        let set_ok = unsafe {
+            SetInformationJobObject(
+                owned.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set_ok == 0 {
+            return None;
+        }
+        // SAFETY: `owned` and `child.as_raw_handle()` are valid handles.
+        let assigned =
+            unsafe { AssignProcessToJobObject(owned.as_raw_handle(), child.as_raw_handle() as _) };
+        if assigned == 0 {
+            return None;
+        }
+        Some(Self(owned))
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn ignore_ctrl_signal(ctrl_type: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    i32::from(ctrl_type == CTRL_BREAK_EVENT || ctrl_type == CTRL_C_EVENT)
+}
+
+#[cfg(target_os = "windows")]
+fn send_ctrl_break_to_group(pid: u32) -> bool {
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleWindow,
+        SetConsoleCtrlHandler, CTRL_BREAK_EVENT,
+    };
+
+    // SAFETY: if we have no console, attach to the child's hidden console, ignore
+    // CTRL_BREAK locally, deliver CTRL_BREAK_EVENT to `pid`'s process group, then
+    // detach; if we already own a console, the child was spawned sharing it in its
+    // own process group, so send CTRL_BREAK_EVENT directly while ignoring locally.
+    unsafe {
+        if GetConsoleWindow().is_null() {
+            if AttachConsole(pid) == 0 {
+                return false;
+            }
+            let _ = SetConsoleCtrlHandler(Some(ignore_ctrl_signal), 1);
+            let ok = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0;
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = FreeConsole();
+            let _ = SetConsoleCtrlHandler(Some(ignore_ctrl_signal), 0);
+            ok
+        } else {
+            let _ = SetConsoleCtrlHandler(Some(ignore_ctrl_signal), 1);
+            let ok = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0;
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = SetConsoleCtrlHandler(Some(ignore_ctrl_signal), 0);
+            ok
+        }
+    }
+}
+
 /// The Windows TUN path requires an Administrator context: the wintun driver
 /// is embedded in the bundled sing-box binary, and `WintunCreateAdapter`
 /// needs admin. This runner requires the *current* process to already be
 /// elevated (the live acceptance suite runs from an Administrator shell) and
 /// spawns sing-box directly; the child inherits the elevation. `stop` is
-/// graceful-first (`taskkill /T`, which the core uses to remove its WFP
-/// filters and routes) with a forced `/F` fallback after `TERM_GRACE` — the
-/// strict-route WFP filters must not be stranded, they black-hole host TCP
-/// (`docs/tun.md`).
+/// graceful-first (`CTRL_BREAK_EVENT` to the child's process group, falling
+/// back to `taskkill /T`, which the core uses to remove its WFP filters and
+/// routes) with a forced `/F` fallback after `TERM_GRACE` — the strict-route
+/// WFP filters must not be stranded, they black-hole host TCP (`docs/tun.md`).
 #[cfg(target_os = "windows")]
 pub struct WindowsElevatedCoreCoordinator {
     binary: PathBuf,
     log_path: PathBuf,
     child: Option<Child>,
+    job: Option<KillOnCloseJob>,
 }
 
 #[cfg(target_os = "windows")]
@@ -1016,6 +1164,7 @@ impl WindowsElevatedCoreCoordinator {
             binary,
             log_path,
             child: None,
+            job: None,
         }
     }
 
@@ -1073,6 +1222,17 @@ impl WindowsElevatedCoreCoordinator {
                 format!("clone core log handle: {err}"),
             )
         })?;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Console::GetConsoleWindow;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        // SAFETY: `GetConsoleWindow` takes no arguments and returns null when detached.
+        let has_console = unsafe { !GetConsoleWindow().is_null() };
+        let creation_flags = if has_console {
+            CREATE_NEW_PROCESS_GROUP
+        } else {
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        };
         Command::new(&self.binary)
             .arg("run")
             .arg("-c")
@@ -1080,6 +1240,7 @@ impl WindowsElevatedCoreCoordinator {
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
+            .creation_flags(creation_flags)
             .spawn()
             .map_err(|err| {
                 TunError::new(
@@ -1098,43 +1259,54 @@ impl WindowsElevatedCoreCoordinator {
 impl CoreCoordinator for WindowsElevatedCoreCoordinator {
     fn start_with_config(&mut self, config_path: &Path) -> Result<u32, TunError> {
         self.check_elevation()?;
+        if self.child.is_some() {
+            self.stop()?;
+        }
         let protected = elevated_config_dest(config_path);
-        write_sanitized_elevated_config(config_path, &protected, &self.log_path)?;
+        write_sanitized_elevated_config(
+            config_path,
+            &protected,
+            &self.log_path,
+            self.binary.parent(),
+        )?;
         let child =
             match verify_then_start_child(|| self.spawn_elevated(&protected), &self.log_path) {
                 Ok(child) => child,
                 Err(err) => {
                     self.child = None;
+                    self.job = None;
                     return Err(err);
                 }
             };
+        let job = KillOnCloseJob::create_and_assign(&child);
         let pid = child.id();
         self.child = Some(child);
+        self.job = job;
         tracing::info!(pid, "elevated sing-box started via the dev Windows runner");
         Ok(pid)
     }
 
     fn stop(&mut self) -> Result<(), TunError> {
         let Some(pid) = self.child.as_ref().map(|child| child.id()) else {
+            self.job = None;
             return Ok(());
         };
         // Graceful first (`docs/tun.md`): only sing-box's shutdown path removes
         // its strict-route WFP filters, and a hard `/F` kill would strand them
-        // and black-hole host TCP. `taskkill` without `/F` delivers WM_CLOSE;
-        // force only after `TERM_GRACE`.
-        let close = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        match close {
-            Ok(status) if status.success() => {}
-            Ok(_) => {
-                // A graceful close request can legitimately fail for a
-                // console-only process; the forced fallback below decides.
-            }
-            Err(_) => {}
+        // and black-hole host TCP. Deliver `CTRL_BREAK_EVENT` to the process
+        // group first, falling back to `taskkill /T` (WM_CLOSE), and force `/F`
+        // only after `TERM_GRACE`.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let taskkill = ice_tun_pin::system32_tool("taskkill.exe");
+        if !send_ctrl_break_to_group(pid) {
+            let _ = Command::new(&taskkill)
+                .args(["/PID", &pid.to_string(), "/T"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
         }
 
         // Bounded wait for the process tree to die on its own (graceful path).
@@ -1144,15 +1316,20 @@ impl CoreCoordinator for WindowsElevatedCoreCoordinator {
                 Some(child) => match child.try_wait() {
                     Ok(Some(_)) => {
                         self.child = None;
+                        self.job = None;
                         return Ok(());
                     }
                     Ok(None) => {}
                     Err(_) => {
                         self.child = None;
+                        self.job = None;
                         return Ok(());
                     }
                 },
-                None => return Ok(()),
+                None => {
+                    self.job = None;
+                    return Ok(());
+                }
             }
             std::thread::sleep(LIVENESS_POLL);
         }
@@ -1160,11 +1337,12 @@ impl CoreCoordinator for WindowsElevatedCoreCoordinator {
         // Graceful close did not finish the tree; force-kill (WFP filters may
         // strand — the journal + recovery handle residue, and the next apply
         // recreates the filters).
-        let kill = Command::new("taskkill")
+        let kill = Command::new(&taskkill)
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
         match kill {
             Ok(status) if status.success() => {}
@@ -1196,15 +1374,20 @@ impl CoreCoordinator for WindowsElevatedCoreCoordinator {
                 Some(child) => match child.try_wait() {
                     Ok(Some(_)) => {
                         self.child = None;
+                        self.job = None;
                         return Ok(());
                     }
                     Ok(None) => {}
                     Err(_) => {
                         self.child = None;
+                        self.job = None;
                         return Ok(());
                     }
                 },
-                None => return Ok(()),
+                None => {
+                    self.job = None;
+                    return Ok(());
+                }
             }
             std::thread::sleep(LIVENESS_POLL);
         }
@@ -1272,7 +1455,8 @@ pub fn current_user_sid_string() -> Option<String> {
             let _ = CloseHandle(token);
             return None;
         }
-        let mut buf = vec![0u8; needed as usize];
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
         let ok = GetTokenInformation(
             token,
             TokenUser,
@@ -1324,7 +1508,8 @@ pub fn current_user_is_local_admin() -> bool {
             let _ = CloseHandle(token);
             return false;
         }
-        let mut buf = vec![0u8; needed as usize];
+        let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+        let mut buf = vec![0usize; words];
         let ok = GetTokenInformation(
             token,
             TokenGroups,
@@ -1359,34 +1544,51 @@ pub fn current_user_is_local_admin() -> bool {
     }
 }
 
-/// Signal the elevated launcher to stop the core (named event with a DACL).
+/// Signal the elevated launcher to stop the core (per-user named event with
+/// a DACL, with legacy global fallback for upgrades in progress).
 #[cfg(target_os = "windows")]
 pub fn signal_tun_stop_event() -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND};
     use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
 
     fn wide_z(value: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
         value.as_ref().encode_wide().chain(Some(0)).collect()
     }
 
-    let name = wide_z(ice_tun_pin::TUN_STOP_EVENT_NAME);
-    // SAFETY: `name` is NUL-terminated and outlives the call.
-    let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
-    if handle.is_null() {
-        return Err(std::io::Error::last_os_error());
+    fn try_signal(event_name: &str) -> std::io::Result<()> {
+        let name = wide_z(event_name);
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `handle` came from `OpenEventW` and is non-null here.
+        let ok = unsafe { SetEvent(handle) };
+        let err = if ok == 0 {
+            Some(std::io::Error::last_os_error())
+        } else {
+            None
+        };
+        // SAFETY: `handle` is closed exactly once, after capturing any error.
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        match err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
-    // SAFETY: `handle` came from `OpenEventW` and is non-null here.
-    let ok = unsafe { SetEvent(handle) };
-    // SAFETY: `handle` is closed exactly once, after the last use.
-    unsafe {
-        let _ = CloseHandle(handle);
+
+    if let Some(sid) = current_user_sid_string() {
+        let scoped = ice_tun_pin::tun_stop_event_name_for_sid(&sid);
+        match try_signal(&scoped) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {}
+            Err(err) => return Err(err),
+        }
     }
-    if ok == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    try_signal(ice_tun_pin::TUN_STOP_EVENT_NAME)
 }
 
 /// Fixed name of the scheduled task that runs the TUN core elevated (plan B:
@@ -1400,9 +1602,8 @@ pub const TUN_TASK_NAME: &str = ice_tun_pin::TUN_TASK_NAME;
 /// the status poll; without it every invocation flashes a console window).
 #[cfg(target_os = "windows")]
 fn run_schtasks(args: &[&str]) -> std::io::Result<std::process::ExitStatus> {
-    #[cfg(target_os = "windows")]
     use std::os::windows::process::CommandExt;
-    Command::new("schtasks")
+    Command::new(ice_tun_pin::system32_tool("schtasks.exe"))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1436,7 +1637,7 @@ pub fn tun_task_has_pin() -> bool {
         query_tun_task_xml()
             .as_deref()
             .and_then(ice_tun_pin::extract_tun_task_pin_from_xml)
-            .is_some()
+            .is_some_and(|pin| pin.aux_sha256.is_some())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1474,13 +1675,13 @@ pub fn tun_task_xml_create_args(xml_path: &Path) -> Vec<String> {
 }
 
 /// Quote argv for a Windows command line (ShellExecute `lpParameters` or
-/// `cmd`). Arguments with spaces or quotes are wrapped; embedded quotes
-/// become `\"`.
+/// `cmd`) following `CommandLineToArgvW` backslash-doubling rules. Arguments
+/// with spaces, tabs, quotes, or empty strings are wrapped.
 pub fn quote_windows_args(args: &[String]) -> String {
     args.iter()
         .map(|arg| {
-            if arg.chars().any(|ch| ch == ' ' || ch == '"') {
-                format!("\"{}\"", arg.replace('"', "\\\""))
+            if arg.is_empty() || arg.chars().any(|ch| ch == ' ' || ch == '\t' || ch == '"') {
+                ice_tun_pin::quote_windows_arg_always(arg)
             } else {
                 arg.clone()
             }
@@ -1574,12 +1775,17 @@ pub fn run_elevated_wait(exe: &Path, args: &[String]) -> std::io::Result<u32> {
         let mut code = 0u32;
         // SAFETY: `&mut code` is a valid `u32` and the handle is still open.
         let got = unsafe { GetExitCodeProcess(info.hProcess, &mut code) };
+        let err = if got == 0 {
+            Some(std::io::Error::last_os_error())
+        } else {
+            None
+        };
         // SAFETY: the process handle is closed exactly once on the success path.
         unsafe {
             let _ = CloseHandle(info.hProcess);
         }
-        if got == 0 {
-            return Err(std::io::Error::last_os_error());
+        if let Some(err) = err {
+            return Err(err);
         }
         Ok(code)
     })();
@@ -1590,27 +1796,38 @@ pub fn run_elevated_wait(exe: &Path, args: &[String]) -> std::io::Result<u32> {
     result
 }
 
-/// Whether the TUN scheduled task exists and its description pin matches the
-/// on-disk launcher and sibling `sing-box.exe`. Always `false` on
-/// non-Windows hosts.
-pub fn tun_task_pin_matches(launcher: &Path) -> bool {
+/// Whether the TUN scheduled task exists and its description pin, action
+/// command, auxiliary runtime files, and optional `--data` directory match.
+/// Always `false` on non-Windows hosts.
+pub fn tun_task_pin_matches(launcher: &Path, data_dir: Option<&Path>) -> bool {
     #[cfg(target_os = "windows")]
     {
-        verify_task_for_ensure(launcher).is_ok()
+        verify_task_for_ensure(launcher, data_dir).is_ok()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = launcher;
+        let _ = (launcher, data_dir);
         false
     }
 }
 
-/// Ensure hashes the per-user copies (detect app updates) and the protected
-/// copies (detect tampering). Missing either side triggers re-elevation.
+/// Ensure hashes the per-user copies (detect app updates), the protected copies
+/// (detect tampering), auxiliary DLLs/script, and the pinned `--data` dir.
+/// Missing or mismatched state triggers re-elevation.
 #[cfg(target_os = "windows")]
-fn verify_task_for_ensure(user_launcher: &Path) -> Result<(), TunError> {
-    let (pin, protected, protected_core, _) = load_verified_task_pin()?;
+fn verify_task_for_ensure(user_launcher: &Path, data_dir: Option<&Path>) -> Result<(), TunError> {
+    let (pin, protected, protected_core, xml) = load_verified_task_pin()?;
+    if pin.aux_sha256.is_none() {
+        return Err(TunError::new(
+            ErrorCode::TunPermissionRequired,
+            "TUN scheduled task pin is missing auxiliary runtime file hashes; re-run elevation setup",
+        ));
+    }
     pin_must_match(&pin, &protected, &protected_core, "protected")?;
+    if let Some(data_dir) = data_dir {
+        ice_tun_pin::task_config_path_matches(&xml, &data_dir.join("config.json"))
+            .map_err(|msg| TunError::new(ErrorCode::TunApplyFailed, msg))?;
+    }
     if ice_tun_pin::path_is_protected_launcher(user_launcher, &ice_tun_pin::program_files_dir()) {
         return Ok(());
     }
@@ -1623,7 +1840,26 @@ fn verify_task_for_ensure(user_launcher: &Path) -> Result<(), TunError> {
             ),
         )
     })?;
-    pin_must_match(&pin, user_launcher, &core, "bundled")
+    let protected_dir = protected.parent().ok_or_else(|| {
+        TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!(
+                "protected launcher path {} has no parent",
+                protected.display()
+            ),
+        )
+    })?;
+    match ice_tun_pin::pin_matches_bundled_binaries(&pin, user_launcher, &core, protected_dir) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(TunError::new(
+            ErrorCode::TunApplyFailed,
+            format!(
+                "bundled TUN launcher, core, or DLLs next to {} do not match the scheduled-task sha256 pin; refusing to start",
+                core.display()
+            ),
+        )),
+        Err(err) => Err(TunError::new(ErrorCode::TunApplyFailed, err)),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1643,6 +1879,12 @@ fn load_verified_task_pin() -> Result<(ice_tun_pin::TunTaskPin, PathBuf, PathBuf
             ),
         )
     })?;
+    if pin.aux_sha256.is_none() {
+        return Err(TunError::new(
+            ErrorCode::TunPermissionRequired,
+            "TUN scheduled task pin is missing auxiliary runtime file hashes; re-run elevation setup",
+        ));
+    }
     let program_files = ice_tun_pin::program_files_dir();
     let protected = ice_tun_pin::protected_launcher_path(&program_files);
     ice_tun_pin::verify_task_command(&xml, &protected)
@@ -1690,7 +1932,7 @@ fn pin_must_match(
 #[cfg(target_os = "windows")]
 fn query_tun_task_xml() -> Option<String> {
     use std::os::windows::process::CommandExt;
-    let output = Command::new("schtasks")
+    let output = Command::new(ice_tun_pin::system32_tool("schtasks.exe"))
         .args(["/Query", "/TN", TUN_TASK_NAME, "/XML"])
         .stdin(Stdio::null())
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
@@ -1746,8 +1988,8 @@ impl TaskCoreCoordinator {
         let _ = run_schtasks(&["/End", "/TN", TUN_TASK_NAME]);
     }
 
-    fn reset_handshake(&mut self) -> Result<(), TunError> {
-        self.wait_until_previous_instance_gone();
+    fn reset_handshake(&mut self, protected_core: &Path) -> Result<(), TunError> {
+        self.wait_until_previous_instance_gone(protected_core);
         if protected_launcher_is_running() {
             return Err(TunError::new(
                 ErrorCode::TunApplyFailed,
@@ -1759,21 +2001,20 @@ impl TaskCoreCoordinator {
         Ok(())
     }
 
-    fn wait_until_previous_instance_gone(&self) {
-        if let Some(pid) = self.pid {
+    fn wait_until_previous_instance_gone(&self, protected_core: &Path) {
+        if let Some(pid) = self
+            .pid
+            .filter(|&pid| pid_matches_windows_image(pid, protected_core))
+        {
             let deadline = Instant::now() + TERM_GRACE;
-            while Instant::now() < deadline && pid_is_alive_windows(pid) {
+            while Instant::now() < deadline && pid_matches_windows_image(pid, protected_core) {
                 std::thread::sleep(LIVENESS_POLL);
             }
         }
-        if let Ok(contents) = std::fs::read_to_string(&self.pidfile) {
-            if let Ok(pid) = contents.trim().parse::<u32>() {
-                if pid != 0 {
-                    let deadline = Instant::now() + TERM_GRACE;
-                    while Instant::now() < deadline && pid_is_alive_windows(pid) {
-                        std::thread::sleep(LIVENESS_POLL);
-                    }
-                }
+        if let Some(pid) = self.read_verified_pidfile(protected_core) {
+            let deadline = Instant::now() + TERM_GRACE;
+            while Instant::now() < deadline && pid_matches_windows_image(pid, protected_core) {
+                std::thread::sleep(LIVENESS_POLL);
             }
         }
         let deadline = Instant::now() + TERM_GRACE;
@@ -1782,28 +2023,60 @@ impl TaskCoreCoordinator {
         }
     }
 
-    fn previous_task_instance_running(&self) -> bool {
-        if self.pid.is_some_and(pid_is_alive_windows) {
+    fn previous_task_instance_running(&self, protected_core: &Path) -> bool {
+        if self
+            .pid
+            .is_some_and(|pid| pid_matches_windows_image(pid, protected_core))
+        {
             return true;
         }
-        if let Ok(contents) = std::fs::read_to_string(&self.pidfile) {
-            if let Ok(pid) = contents.trim().parse::<u32>() {
-                if pid != 0 && pid_is_alive_windows(pid) {
-                    return true;
-                }
-            }
+        if self.read_verified_pidfile(protected_core).is_some() {
+            return true;
         }
         protected_launcher_is_running()
     }
 
-    fn wait_for_pidfile(&self) -> Result<u32, TunError> {
-        // The task start + launcher spawn take a moment; the launcher writes
-        // the pid file within seconds of `schtasks /Run`.
+    fn read_verified_pidfile(&self, protected_core: &Path) -> Option<u32> {
+        let contents = std::fs::read_to_string(&self.pidfile).ok()?;
+        let pid = contents.trim().parse::<u32>().ok()?;
+        (pid != 0 && pid_matches_windows_image(pid, protected_core)).then_some(pid)
+    }
+
+    fn wait_for_pidfile(
+        &self,
+        run_started: std::time::SystemTime,
+        prev_error_mtime: Option<std::time::SystemTime>,
+        protected_core: &Path,
+    ) -> Result<u32, TunError> {
+        let program_data = ice_tun_pin::program_data_dir();
+        let run_error_path = ice_tun_pin::protected_run_error_path(&program_data);
+        let freshness_floor = run_started
+            .checked_sub(Duration::from_secs(2))
+            .unwrap_or(std::time::UNIX_EPOCH);
         let deadline = Instant::now() + TASK_PIDFILE_WAIT;
         loop {
-            if let Ok(contents) = std::fs::read_to_string(&self.pidfile) {
-                if let Ok(pid) = contents.trim().parse::<u32>() {
-                    if pid != 0 && pid_is_alive_windows(pid) {
+            if let Ok(meta) = std::fs::metadata(&run_error_path) {
+                let fresh = meta
+                    .modified()
+                    .map(|m| m >= freshness_floor && prev_error_mtime.is_none_or(|prev| m > prev))
+                    .unwrap_or(false);
+                if fresh {
+                    if let Some(detail) = ice_tun_pin::read_last_tun_install_error(&run_error_path)
+                    {
+                        return Err(TunError::new(
+                            ErrorCode::TunApplyFailed,
+                            format!("elevated TUN launcher failed before starting core: {detail}"),
+                        ));
+                    }
+                }
+            }
+            if let Ok(meta) = std::fs::metadata(&self.pidfile) {
+                let fresh = meta
+                    .modified()
+                    .map(|m| m >= freshness_floor)
+                    .unwrap_or(false);
+                if fresh {
+                    if let Some(pid) = self.read_verified_pidfile(protected_core) {
                         return Ok(pid);
                     }
                 }
@@ -1820,6 +2093,46 @@ impl TaskCoreCoordinator {
             std::thread::sleep(LIVENESS_POLL);
         }
     }
+}
+
+/// Whether `pid` is live AND its executable image path matches `expected_image`.
+#[cfg(target_os = "windows")]
+fn pid_matches_windows_image(pid: u32, expected_image: &Path) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: query-only process handle closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut exit_code: u32 = 0;
+    // SAFETY: `&mut exit_code` is valid and `handle` is live.
+    let alive = unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0
+        && exit_code == STILL_ACTIVE as u32;
+    let matches = if alive {
+        let mut buf = [0u16; 4096];
+        let mut size = buf.len() as u32;
+        // SAFETY: `buf` and `size` describe one writable buffer in this scope.
+        if unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) } != 0
+            && size > 0
+        {
+            let path = std::ffi::OsString::from_wide(&buf[..size as usize]);
+            ice_tun_pin::command_matches_launcher(&path.to_string_lossy(), expected_image)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    // SAFETY: `handle` is closed exactly once.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    matches
 }
 
 /// Pure liveness probe for a pid from an unelevated process: the elevated
@@ -1866,6 +2179,10 @@ fn protected_launcher_is_running() -> bool {
     };
 
     let expected = ice_tun_pin::protected_launcher_path(&ice_tun_pin::program_files_dir());
+    let expected_name = expected
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ice-tun-launcher.exe");
     // SAFETY: no argument is a pointer; an invalid handle is rejected next.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
@@ -1876,27 +2193,36 @@ fn protected_launcher_is_running() -> bool {
     let mut entry = unsafe { std::mem::zeroed::<PROCESSENTRY32W>() };
     entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
     let mut running = false;
+    let mut buf = [0u16; 4096];
     // SAFETY: `entry.dwSize` is set and the snapshot handle is live.
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
     while more {
-        let handle =
-            // SAFETY: query-only access; a null handle skips the entry.
-            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID) };
-        if !handle.is_null() {
-            let mut buf = [0u16; 32768];
-            let mut size = buf.len() as u32;
-            // SAFETY: `buf` and `size` describe one writable array owned by this scope.
-            if unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) } != 0
-                && size > 0
-            {
-                let path = std::ffi::OsString::from_wide(&buf[..size as usize]);
-                if ice_tun_pin::command_matches_launcher(&path.to_string_lossy(), &expected) {
-                    running = true;
+        let exe_len = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let exe_name = String::from_utf16_lossy(&entry.szExeFile[..exe_len]);
+        if exe_name.eq_ignore_ascii_case(expected_name) {
+            let handle =
+                // SAFETY: query-only access; a null handle skips the entry.
+                unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID) };
+            if !handle.is_null() {
+                let mut size = buf.len() as u32;
+                // SAFETY: `buf` and `size` describe one writable array owned by this scope.
+                if unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) }
+                    != 0
+                    && size > 0
+                {
+                    let path = std::ffi::OsString::from_wide(&buf[..size as usize]);
+                    if ice_tun_pin::command_matches_launcher(&path.to_string_lossy(), &expected) {
+                        running = true;
+                    }
                 }
-            }
-            // SAFETY: the per-process handle is closed exactly once here.
-            unsafe {
-                let _ = CloseHandle(handle);
+                // SAFETY: the per-process handle is closed exactly once here.
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
             }
         }
         if running {
@@ -1930,15 +2256,21 @@ impl CoreCoordinator for TaskCoreCoordinator {
             .map_err(|msg| TunError::new(ErrorCode::TunApplyFailed, msg))?;
         // `schtasks /End` is a full Task Scheduler round-trip. Skip it when
         // the previous instance is already gone (the usual toggle path).
-        if self.previous_task_instance_running() {
+        if self.previous_task_instance_running(&protected_core) {
             self.end_task();
-            self.reset_handshake()?;
+            self.reset_handshake(&protected_core)?;
         } else {
             let _ = std::fs::remove_file(&self.pidfile);
             self.pid = None;
         }
+        let run_error_path =
+            ice_tun_pin::protected_run_error_path(&ice_tun_pin::program_data_dir());
+        let prev_error_mtime = std::fs::metadata(&run_error_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let run_started = std::time::SystemTime::now();
         self.run_task()?;
-        let pid = match self.wait_for_pidfile() {
+        let pid = match self.wait_for_pidfile(run_started, prev_error_mtime, &protected_core) {
             Ok(pid) => pid,
             Err(err) => {
                 self.end_task();
@@ -1953,41 +2285,67 @@ impl CoreCoordinator for TaskCoreCoordinator {
     }
 
     fn stop(&mut self) -> Result<(), TunError> {
-        let Some(pid) = self.pid else {
-            self.end_task();
-            return Ok(());
+        use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+
+        let protected_core =
+            ice_tun_pin::protected_bin_dir(&ice_tun_pin::program_files_dir()).join("sing-box.exe");
+        let target_pid = self
+            .pid
+            .filter(|&pid| pid_matches_windows_image(pid, &protected_core))
+            .or_else(|| self.read_verified_pidfile(&protected_core));
+
+        let is_still_running = |pid: Option<u32>| {
+            pid.is_some_and(pid_is_alive_windows) || protected_launcher_is_running()
         };
-        // Graceful-first (`docs/tun.md`): the strict-route
-        // WFP filters sing-box installs are removed on its graceful shutdown
-        // path only; a hard kill strands them and black-holes host TCP (V11).
-        // The elevated launcher honors the named stop event with the same
-        // graceful-then-forced sequence the dev runner uses.
-        if let Err(err) = signal_tun_stop_event() {
-            return Err(TunError::new(
-                ErrorCode::TunRestoreFailed,
-                format!("request TUN core stop: {err}"),
-            ));
-        }
-        let deadline = Instant::now() + TERM_GRACE;
-        while Instant::now() < deadline && pid_is_alive_windows(pid) {
-            std::thread::sleep(LIVENESS_POLL);
-        }
-        if !pid_is_alive_windows(pid) {
+
+        if !is_still_running(target_pid) {
             self.pid = None;
             return Ok(());
         }
-        // Graceful stop did not finish the tree (launcher gone); end the task
-        // hard (WFP residue is handled by the journal + recovery, and the
-        // next apply recreates the filters).
+
+        // Graceful-first (`docs/tun.md`): sing-box removes its strict-route WFP
+        // filters on CTRL_BREAK_EVENT; a hard kill can strand them.
+        let stop_wait = TERM_GRACE + KILL_GRACE;
+        match signal_tun_stop_event() {
+            Ok(()) => {
+                let deadline = Instant::now() + stop_wait;
+                while Instant::now() < deadline && is_still_running(target_pid) {
+                    std::thread::sleep(LIVENESS_POLL);
+                }
+                if !is_still_running(target_pid) {
+                    self.pid = None;
+                    return Ok(());
+                }
+            }
+            Err(err) if err.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
+                if !is_still_running(target_pid) {
+                    self.pid = None;
+                    return Ok(());
+                }
+                tracing::warn!(
+                    "TUN stop event absent while elevated core/launcher still active; falling back to schtasks /End"
+                );
+            }
+            Err(err) => {
+                return Err(TunError::new(
+                    ErrorCode::TunRestoreFailed,
+                    format!("request TUN core stop: {err}"),
+                ));
+            }
+        }
+
         self.end_task();
-        let deadline = Instant::now() + TERM_GRACE;
-        while Instant::now() < deadline && pid_is_alive_windows(pid) {
+        let deadline = Instant::now() + stop_wait;
+        while Instant::now() < deadline && is_still_running(target_pid) {
             std::thread::sleep(LIVENESS_POLL);
         }
-        if pid_is_alive_windows(pid) {
+        if is_still_running(target_pid) {
             return Err(TunError::new(
                 ErrorCode::TunRecoveryRequired,
-                format!("elevated sing-box (pid {pid}) survived the scheduled-task end"),
+                format!(
+                    "elevated TUN core (pid {:?}) or launcher survived the scheduled-task end",
+                    target_pid
+                ),
             ));
         }
         self.pid = None;
@@ -2119,7 +2477,7 @@ mod tests {
         {
             assert_eq!(
                 dest,
-                ice_tun_pin::protected_run_dir(&ice_tun_pin::program_data_dir())
+                ice_tun_pin::protected_private_dir(&ice_tun_pin::program_data_dir())
                     .join("config.json")
             );
             assert!(
@@ -2205,7 +2563,7 @@ mod tests {
         )
         .unwrap();
         let dest = sibling_elevated_config(&user);
-        write_sanitized_elevated_config(&user, &dest, &dir.join("core.log")).expect("write");
+        write_sanitized_elevated_config(&user, &dest, &dir.join("core.log"), None).expect("write");
         let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "sanitised config must be 0600");
         let _ = std::fs::remove_dir_all(&dir);

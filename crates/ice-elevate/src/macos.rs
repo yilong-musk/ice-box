@@ -95,57 +95,145 @@ fn argv_pointers(strings: &[CString]) -> Vec<*mut c_char> {
     raw
 }
 
-/// Reap the trampoline child AuthorizationServices spawns for us. The tool
-/// itself is a grandchild, so this only cleans up the short-lived trampoline;
-/// reaping at most one child keeps unrelated app children untouched.
-fn reap_trampoline() {
-    for _ in 0..100 {
-        let mut status: c_int = 0;
-        // SAFETY: `waitpid(-1, ...)` with `WNOHANG` only inspects exited
-        // children, and `&mut status` is one live local.
-        let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
-        if pid == -1 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ECHILD) {
-                return;
-            }
-            // EINTR: retry; anything else: nothing more to reap.
-            if err.raw_os_error() != Some(libc::EINTR) {
-                return;
-            }
-        } else if pid > 0 {
-            return;
-        } else {
-            // No exited child yet; the trampoline is still running or already
-            // reaped. Poll briefly with a bounded total wait.
-            std::thread::sleep(std::time::Duration::from_millis(20));
+extern "C" {
+    fn proc_listchildpids(ppid: c_int, buffer: *mut c_void, buffersize: c_int) -> c_int;
+}
+
+// Stable 64-bit Darwin `struct kinfo_proc` ABI (arm64 + x86_64):
+// `sizeof == 648`, `kp_proc.p_comm` at offset 243 (`char[17]`).
+const KINFO_PROC_SIZE: usize = 648;
+const KINFO_P_COMM_OFFSET: usize = 243;
+const KINFO_P_COMM_LEN: usize = 17;
+const _: () = assert!(std::mem::size_of::<usize>() == 8);
+
+#[repr(C, align(8))]
+struct KinfoProcBuf([u8; KINFO_PROC_SIZE]);
+
+fn child_process_comm(pid: libc::pid_t) -> Option<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+    let mut buf = KinfoProcBuf([0u8; KINFO_PROC_SIZE]);
+    let mut size = KINFO_PROC_SIZE;
+    // SAFETY: `mib` has 4 elements and `buf` is 8-byte aligned for `KINFO_PROC_SIZE` bytes.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.0.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || size < KINFO_PROC_SIZE {
+        return None;
+    }
+    let slice = &buf.0[KINFO_P_COMM_OFFSET..KINFO_P_COMM_OFFSET + KINFO_P_COMM_LEN];
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    Some(String::from_utf8_lossy(&slice[..end]).into_owned())
+}
+
+fn tool_comm_name(tool: &Path) -> Option<String> {
+    const MAXCOMLEN: usize = 16;
+    let name = tool.file_name()?.to_str()?;
+    if name.is_empty() {
+        return None;
+    }
+    let mut end = name.len().min(MAXCOMLEN);
+    while end > 0 && !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(name[..end].to_string())
+}
+
+fn direct_trampoline_child_pids(tool_comm: Option<&str>) -> Vec<libc::pid_t> {
+    // SAFETY: `getpid` has no arguments and no failure mode.
+    let self_pid = unsafe { libc::getpid() };
+    let mut cap = 64usize;
+    let pids = loop {
+        let mut buf = vec![0 as libc::pid_t; cap];
+        let buf_bytes = (buf.len() * std::mem::size_of::<libc::pid_t>()) as c_int;
+        // SAFETY: `buf` is writable for `buf_bytes` bytes; `proc_listchildpids` returns PID count.
+        let count = unsafe { proc_listchildpids(self_pid, buf.as_mut_ptr().cast(), buf_bytes) };
+        if count <= 0 {
+            return Vec::new();
         }
+        let count = (count as usize).min(buf.len());
+        if count < cap || cap >= 1024 {
+            buf.truncate(count);
+            break buf;
+        }
+        cap *= 2;
+    };
+    let mut matches = Vec::new();
+    for pid in pids {
+        if pid <= 0 {
+            continue;
+        }
+        let Some(comm) = child_process_comm(pid) else {
+            continue;
+        };
+        if comm.contains("authtr") || tool_comm.is_some_and(|expected| comm == expected) {
+            matches.push(pid);
+        }
+    }
+    matches
+}
+
+/// Reap only the AuthorizationServices trampoline child (never `waitpid(-1)`,
+/// which would steal unrelated multi-threaded child exits like `sing-box`).
+fn reap_trampoline(tool_comm: Option<&str>) {
+    for _ in 0..25 {
+        let targets = direct_trampoline_child_pids(tool_comm);
+        if targets.is_empty() {
+            return;
+        }
+        let mut remaining = false;
+        for pid in targets {
+            let mut status: c_int = 0;
+            // SAFETY: `pid` is a specific trampoline child pid and `status` is local.
+            let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            if waited == 0 {
+                remaining = true;
+            }
+        }
+        if !remaining {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
-/// Read the tool's output pipe to EOF, then reap the trampoline. EOF is the
-/// completion signal (the tool exits and the trampoline closes its copy of
-/// the fd). The read is bounded: a tool that hangs must not block the caller
-/// indefinitely (the exit code is unavailable through the pipe, so the
-/// printed line is the only outcome signal).
-fn read_output(pipe: *mut libc::FILE) -> Result<String, ElevateError> {
-    // SAFETY: `pipe` is a valid `FILE*` while the caller holds it.
-    let fd = unsafe { libc::fileno(pipe) };
-    if fd < 0 {
+fn read_output(pipe: *mut libc::FILE, tool_comm: Option<&str>) -> Result<String, ElevateError> {
+    // SAFETY: `pipe` is a valid `FILE*` owned by this function.
+    let raw_fd = unsafe { libc::fileno(pipe) };
+    let (dup_fd, dup_err) = if raw_fd >= 0 {
+        // SAFETY: `raw_fd` is open while `pipe` is live.
+        let fd = unsafe { libc::dup(raw_fd) };
+        let err = (fd < 0).then(std::io::Error::last_os_error);
+        (fd, err)
+    } else {
+        (-1, None)
+    };
+    // Always close the stdio stream to release its buffer and struct.
+    // SAFETY: `pipe` came from `AuthorizationExecuteWithPrivileges` and is closed once here.
+    unsafe {
+        libc::fclose(pipe);
+    }
+    if raw_fd < 0 {
         return Err(ElevateError::Io("authorization pipe has no fd".into()));
     }
-    // Take ownership of the fd (closes on drop) and skip the explicit
-    // fclose on the FILE* to avoid a double close.
-    // SAFETY: `fd` was validated non-negative and the pipe is not closed again by this owner.
-    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-    // Non-blocking reads + poll: EOF still terminates, but a hung tool hits
-    // the deadline instead of blocking forever.
-    // SAFETY: `fd` is the pipe's descriptor and the call only reads its flags.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if dup_fd < 0 {
+        let err = dup_err.unwrap_or_else(std::io::Error::last_os_error);
+        return Err(ElevateError::Io(format!("dup authorization pipe: {err}")));
+    }
+    // SAFETY: `dup_fd` is a newly duplicated descriptor owned solely by `file`.
+    let mut file = unsafe { std::fs::File::from_raw_fd(dup_fd) };
+    // SAFETY: `dup_fd` is owned by `file` in this scope.
+    let flags = unsafe { libc::fcntl(dup_fd, libc::F_GETFL) };
     if flags >= 0 {
-        // SAFETY: `fd` is the pipe's descriptor and the call only writes its flags.
+        // SAFETY: `dup_fd` is owned by `file` in this scope.
         unsafe {
-            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            libc::fcntl(dup_fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
     }
     let deadline = Instant::now() + ELEVATED_TOOL_TIMEOUT;
@@ -169,17 +257,17 @@ fn read_output(pipe: *mut libc::FILE) -> Result<String, ElevateError> {
             .as_millis()
             .min(100) as c_int;
         let mut pollfd = libc::pollfd {
-            fd,
+            fd: dup_fd,
             events: libc::POLLIN,
             revents: 0,
         };
-        // SAFETY: `pollfd` is plain integers and `fd` stays open until `file` drops.
+        // SAFETY: `pollfd` is plain integers and `dup_fd` stays open until `file` drops.
         unsafe {
             libc::poll(&mut pollfd, 1, wait_ms);
         }
     }
     drop(file);
-    reap_trampoline();
+    reap_trampoline(tool_comm);
     let output = String::from_utf8_lossy(&bytes).to_string();
     Ok(output.trim_end().to_string())
 }
@@ -282,8 +370,9 @@ pub fn run_as_admin(tool: &Path, args: &[&str]) -> Result<ElevateOutcome, Elevat
         ));
     }
 
+    let tool_comm = tool_comm_name(tool);
     Ok(ElevateOutcome {
-        output: read_output(pipe)?,
+        output: read_output(pipe, tool_comm.as_deref())?,
     })
 }
 
@@ -316,5 +405,33 @@ mod tests {
     #[test]
     fn error_code_constants_match_darwin_headers() {
         assert_eq!(ERR_AUTHORIZATION_CANCELED, -60006);
+    }
+
+    #[test]
+    fn reap_trampoline_finds_and_reaps_zombie_child_without_waitpid_any() {
+        let mut child = std::process::Command::new("/usr/bin/true")
+            .spawn()
+            .expect("spawn true");
+        let pid = child.id() as libc::pid_t;
+        // Wait briefly until the child becomes a zombie.
+        let mut saw_target = false;
+        for _ in 0..25 {
+            if direct_trampoline_child_pids(Some("true")).contains(&pid) {
+                saw_target = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            saw_target,
+            "direct_trampoline_child_pids must find zombie child pid {pid}"
+        );
+        reap_trampoline(Some("true"));
+        assert!(
+            !direct_trampoline_child_pids(Some("true")).contains(&pid),
+            "reap_trampoline must reap zombie child pid {pid}"
+        );
+        // `waitpid` on the already-reaped pid returns ECHILD; `Child::try_wait` sees an error.
+        let _ = child.try_wait();
     }
 }

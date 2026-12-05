@@ -11,10 +11,13 @@
 //! The journal never enables capture. It only records what ice-box owns so
 //! that recovery can remove exactly those resources and no others.
 
-use std::fs;
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
@@ -154,12 +157,57 @@ impl TunJournal {
         }
     }
 
-    /// A missing file means "no journal".
+    /// A missing file (`ErrorKind::NotFound`) means "no journal"; broken
+    /// symlinks, directories, or permission errors fail closed.
     pub fn load(path: &Path) -> Result<Option<Self>, TunError> {
-        if !path.is_file() {
-            return Ok(None);
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let raw = fs::read_to_string(path).map_err(|err| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let mut file = match opts.open(path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(TunError::new(
+                    ErrorCode::TunApplyFailed,
+                    format!("open tun journal {}: {err}", path.display()),
+                ));
+            }
+        };
+        let meta = file.metadata().map_err(|err| {
+            TunError::new(
+                ErrorCode::TunApplyFailed,
+                format!("stat tun journal {}: {err}", path.display()),
+            )
+        })?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(TunError::new(
+                    ErrorCode::TunApplyFailed,
+                    format!("tun journal {} is a reparse point", path.display()),
+                ));
+            }
+        }
+        if !meta.is_file() {
+            return Err(TunError::new(
+                ErrorCode::TunApplyFailed,
+                format!("tun journal {} is not a regular file", path.display()),
+            ));
+        }
+        let mut raw = String::new();
+        file.read_to_string(&mut raw).map_err(|err| {
             TunError::new(
                 ErrorCode::TunApplyFailed,
                 format!("read tun journal {}: {err}", path.display()),
@@ -174,9 +222,9 @@ impl TunJournal {
         Ok(Some(journal))
     }
 
-    /// Atomic replace (temp sibling + `sync_all` + rename): a torn write would
-    /// read back empty, and every cleanup path starts by loading this journal,
-    /// so it would fail-closed forever.
+    /// Atomic replace (unique temp sibling + `sync_all` + rename + parent dir
+    /// fsync): a torn write would read back empty, and every cleanup path
+    /// starts by loading this journal, so it would fail-closed forever.
     pub fn save(&self, path: &Path) -> Result<(), TunError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -187,20 +235,35 @@ impl TunJournal {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
+        let pid = std::process::id();
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = path.with_file_name(format!(
-            ".{}.{nanos}.tmp",
+            ".{}.{pid}.{nanos}.{seq}.tmp",
             path.file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("tun-state")
         ));
-        let result = (|| -> std::io::Result<()> {
-            let text = serde_json::to_string_pretty(self)?;
-            let mut file = fs::File::create(&tmp)?;
+        let text = serde_json::to_string_pretty(self).map_err(|err| {
+            TunError::new(
+                ErrorCode::TunApplyFailed,
+                format!("serialize tun journal: {err}"),
+            )
+        })?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = opts.open(&tmp)?;
+        let write_result = (|| -> std::io::Result<()> {
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
             Ok(())
         })();
-        if let Err(err) = result {
+        drop(file);
+        if let Err(err) = write_result {
             let _ = fs::remove_file(&tmp);
             return Err(TunError::from(err));
         }
@@ -208,6 +271,12 @@ impl TunJournal {
             let _ = fs::remove_file(&tmp);
             TunError::from(err)
         })?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
         Ok(())
     }
 
@@ -354,6 +423,15 @@ mod tests {
     fn unparseable_journal_is_an_error_not_a_wipe() {
         let path = temp_journal_path("corrupt");
         fs::write(&path, b"{not json").unwrap();
+        let err = TunJournal::load(&path).unwrap_err();
+        assert_eq!(err.code, ErrorCode::TunApplyFailed);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn directory_at_journal_path_fails_closed_not_none() {
+        let path = temp_journal_path("dir-not-file");
+        fs::create_dir_all(&path).unwrap();
         let err = TunJournal::load(&path).unwrap_err();
         assert_eq!(err.code, ErrorCode::TunApplyFailed);
         let _ = fs::remove_dir_all(path.parent().unwrap());

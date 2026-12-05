@@ -360,6 +360,28 @@ impl<R: NetworkSetupRunner> MacosSystemProxy<R> {
         self.runner.run(&args).map_err(map_apply)?;
         Ok(())
     }
+    fn apply_to_services(
+        &self,
+        services: &[String],
+        endpoints: &ProxyEndpoints,
+        pre_backup: &ProxyBackup,
+    ) -> Result<(), ProxySysError> {
+        let bypass = bypass_domains();
+        let mut applied = Vec::new();
+
+        for name in services {
+            if let Err(err) = self.apply_one_service(name, endpoints, &bypass) {
+                let mut rollback = applied.clone();
+                rollback.push(name.clone());
+                if let Err(restore_err) = self.restore_services_from_backup(pre_backup, &rollback) {
+                    tracing::error!(error = %restore_err, "rollback partial proxy apply");
+                }
+                return Err(err);
+            }
+            applied.push(name.clone());
+        }
+        Ok(())
+    }
 }
 
 impl<R: NetworkSetupRunner> SystemProxy for MacosSystemProxy<R> {
@@ -373,22 +395,24 @@ impl<R: NetworkSetupRunner> SystemProxy for MacosSystemProxy<R> {
         // Reuse the listed services so apply does not spawn a second
         // `networksetup -listallnetworkservices` via `backup()`.
         let pre_backup = self.backup_services(&services)?;
-        let bypass = bypass_domains();
-        let mut applied = Vec::new();
+        self.apply_to_services(&services, endpoints, &pre_backup)
+    }
 
-        for name in &services {
-            if let Err(err) = self.apply_one_service(name, endpoints, &bypass) {
-                let mut rollback = applied.clone();
-                rollback.push(name.clone());
-                if let Err(restore_err) = self.restore_services_from_backup(&pre_backup, &rollback)
-                {
-                    tracing::error!(error = %restore_err, "rollback partial proxy apply");
-                }
-                return Err(err);
-            }
-            applied.push(name.clone());
+    fn apply_with_backup(
+        &self,
+        endpoints: &ProxyEndpoints,
+        backup: &ProxyBackup,
+    ) -> Result<(), ProxySysError> {
+        let names: Vec<String> = backup
+            .extra
+            .get("services")
+            .and_then(|v| serde_json::from_value::<Vec<ServiceBackup>>(v.clone()).ok())
+            .map(|entries| entries.into_iter().map(|entry| entry.name).collect())
+            .unwrap_or_default();
+        if names.is_empty() {
+            return self.apply(endpoints);
         }
-        Ok(())
+        self.apply_to_services(&names, endpoints, backup)
     }
 
     fn live_matches_endpoints(&self, endpoints: &ProxyEndpoints) -> Result<bool, ProxySysError> {
@@ -428,20 +452,22 @@ impl<R: NetworkSetupRunner> SystemProxy for MacosSystemProxy<R> {
         // When listing fails (e.g. no enabled services at all), fall back to restoring
         // every backed-up service as before.
         let current_names = match self.list_enabled_services() {
-            Ok(names) => names,
+            Ok(names) => Some(names),
             Err(err) => {
                 tracing::warn!(error = %err, "list services during restore failed; restoring all backed-up services");
-                Vec::new()
+                None
             }
         };
 
         for svc in services {
-            if !current_names.iter().any(|n| n == &svc.name) {
-                tracing::warn!(
-                    service = %svc.name,
-                    "skipping restore of network service that no longer exists"
-                );
-                continue;
+            if let Some(ref names) = current_names {
+                if !names.iter().any(|n| n == &svc.name) {
+                    tracing::warn!(
+                        service = %svc.name,
+                        "skipping restore of network service that no longer exists"
+                    );
+                    continue;
+                }
             }
             self.restore_service(&svc).map_err(map_restore)?;
         }
@@ -976,6 +1002,35 @@ mod tests {
         assert!(
             !calls.iter().any(|c| c.contains("Wi-Fi")),
             "must not probe the first-listed service when it is not the default route: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn restore_still_restores_all_services_when_service_listing_fails() {
+        let runner = MockRunner::default();
+        // Do not configure `-listallnetworkservices` so listing fails.
+        let calls = runner.calls.clone();
+        let proxy = MacosSystemProxy::with_runner(runner);
+        let backup = ProxyBackup {
+            enabled: false,
+            http: None,
+            https: None,
+            socks: None,
+            extra: json!({
+                "services": [{
+                    "name": "Wi-Fi",
+                    "web": { "enabled": false, "server": "", "port": 0 },
+                    "secure_web": { "enabled": false, "server": "", "port": 0 },
+                    "socks": { "enabled": false, "server": "", "port": 0 },
+                    "bypass": []
+                }]
+            }),
+        };
+        proxy.restore(&backup).expect("restore");
+        let calls = calls.lock().unwrap();
+        assert!(
+            calls.iter().any(|c| c == "-setwebproxystate Wi-Fi off"),
+            "must still restore Wi-Fi when listing fails: {calls:?}"
         );
     }
 }

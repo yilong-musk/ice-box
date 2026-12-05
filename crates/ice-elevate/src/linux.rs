@@ -21,13 +21,24 @@ use crate::{ElevateError, ElevateOutcome};
 
 const PKEXEC_CANDIDATES: &[&str] = &["/usr/bin/pkexec", "/bin/pkexec", "/run/wrappers/bin/pkexec"];
 const SUDO_CANDIDATES: &[&str] = &["/usr/bin/sudo", "/bin/sudo"];
+const ZENITY_CANDIDATES: &[&str] = &["/usr/bin/zenity", "/bin/zenity"];
+const KDIALOG_CANDIDATES: &[&str] = &["/usr/bin/kdialog", "/bin/kdialog"];
 
-/// Validate a `$PATH`-discovered `pkexec` binary: it must be a regular file
-/// owned by root (`uid == 0`), have the setuid bit set (`0o4000`), and not be
-/// group- or world-writable (`mode & 0o022 == 0`). This prevents a trojan
-/// `pkexec` earlier in a user's `PATH` from harvesting the admin password.
+/// Validate a `$PATH`-discovered `pkexec`/`sudo` binary: regular file,
+/// root-owned, setuid, and not group- or world-writable.
 pub(crate) fn is_trusted_pkexec_meta(is_file: bool, uid: u32, mode: u32) -> bool {
     is_file && uid == 0 && (mode & 0o4000 != 0) && (mode & 0o022 == 0)
+}
+
+/// Validate a graphical askpass helper (`zenity`/`kdialog`): regular file,
+/// root-owned, executable, and not group- or world-writable.
+pub(crate) fn is_trusted_askpass_tool_meta(is_file: bool, uid: u32, mode: u32) -> bool {
+    is_file && uid == 0 && (mode & 0o111 != 0) && (mode & 0o022 == 0)
+}
+
+fn is_trusted_askpass_tool(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|meta| is_trusted_askpass_tool_meta(meta.is_file(), meta.uid(), meta.mode()))
 }
 
 fn is_trusted_pkexec(path: &Path) -> bool {
@@ -61,8 +72,12 @@ pub fn run_as_admin(tool: &Path, args: &[&str]) -> Result<ElevateOutcome, Elevat
     };
 
     let output = Command::new(&pkexec)
+        .arg("--disable-internal-agent")
         .arg(tool)
         .args(args)
+        .env_remove("LC_ALL")
+        .env_remove("LANGUAGE")
+        .env("LC_MESSAGES", "C")
         .output()
         .map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
@@ -151,6 +166,10 @@ fn run_sudo(
     args: &[&str],
 ) -> Result<ElevateOutcome, SudoStep> {
     let mut command = Command::new(sudo);
+    command
+        .env_remove("LC_ALL")
+        .env_remove("LANGUAGE")
+        .env("LC_MESSAGES", "C");
     if noninteractive {
         command.arg("-n");
     } else if let Some(askpass) = askpass {
@@ -192,15 +211,109 @@ struct GraphicalAskpass {
     path: PathBuf,
 }
 
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn dir_allows_exec(dir: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    if !dir.is_dir() {
+        return false;
+    }
+    let Ok(c_dir) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `statvfs` is a POD struct initialized by `libc::statvfs`.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_dir` is NUL-terminated and `stat` is writable.
+    if unsafe { libc::statvfs(c_dir.as_ptr(), &mut stat) } != 0 {
+        return true;
+    }
+    (stat.f_flag & libc::ST_NOEXEC) == 0
+}
+
+fn choose_askpass_dir() -> PathBuf {
+    let mut candidates = vec![std::env::temp_dir()];
+    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        candidates.push(PathBuf::from(runtime_dir));
+    }
+    if let Some(cache_home) = std::env::var_os("XDG_CACHE_HOME") {
+        candidates.push(PathBuf::from(cache_home));
+    } else if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".cache"));
+    }
+    for dir in &candidates {
+        if dir_allows_exec(dir) {
+            return dir.clone();
+        }
+    }
+    std::env::temp_dir()
+}
+
+fn find_trusted_askpass_tool() -> Option<(PathBuf, bool)> {
+    for (candidates, name, is_zenity) in [
+        (ZENITY_CANDIDATES, "zenity", true),
+        (KDIALOG_CANDIDATES, "kdialog", false),
+    ] {
+        for candidate in candidates {
+            let path = Path::new(candidate);
+            if is_trusted_askpass_tool(path) {
+                return Some((path.to_path_buf(), is_zenity));
+            }
+        }
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                let candidate = dir.join(name);
+                if is_trusted_askpass_tool(&candidate) {
+                    return Some((candidate, is_zenity));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_dialog_locale(
+    lc_all: Option<&str>,
+    lc_messages: Option<&str>,
+    lang: Option<&str>,
+) -> Option<String> {
+    [lc_all, lc_messages, lang]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.is_empty() && !v.contains(['\n', '\r', '\0']))
+        .map(str::to_string)
+}
+
 impl GraphicalAskpass {
     fn create() -> Result<Self, ElevateError> {
-        if find_in_path("zenity").is_none() && find_in_path("kdialog").is_none() {
+        let Some((tool_path, is_zenity)) = find_trusted_askpass_tool() else {
             return Err(ElevateError::Denied(
                 "pkexec has no authentication agent, and neither zenity nor kdialog is available for a sudo password prompt; run scripts/install-helper-linux.sh as root"
                     .to_string(),
             ));
-        }
-        let path = std::env::temp_dir().join(format!(
+        };
+        let tool_str = tool_path
+            .to_str()
+            .ok_or_else(|| ElevateError::Io("askpass tool path is not valid UTF-8".to_string()))?;
+        let quoted_tool = shell_single_quote(tool_str);
+        // Preserve the user's UI locale inside the dialog while sudo itself runs
+        // under `LC_MESSAGES=C` for reliable stderr parsing.
+        let lc_all = std::env::var("LC_ALL").ok();
+        let lc_messages = std::env::var("LC_MESSAGES").ok();
+        let lang = std::env::var("LANG").ok();
+        let locale_prefix =
+            resolve_dialog_locale(lc_all.as_deref(), lc_messages.as_deref(), lang.as_deref())
+                .map(|v| format!("export LC_MESSAGES={}\n", shell_single_quote(&v)))
+                .unwrap_or_default();
+        let exec_line = if is_zenity {
+            format!("exec {quoted_tool} --password --title=ice-box\n")
+        } else {
+            format!("exec {quoted_tool} --password 'ice-box needs administrator permission'\n")
+        };
+        let script = format!("#!/bin/sh\n{locale_prefix}{exec_line}");
+        let path = choose_askpass_dir().join(format!(
             "ice-box-askpass-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -208,15 +321,7 @@ impl GraphicalAskpass {
                 .map(|elapsed| elapsed.as_nanos())
                 .unwrap_or(0)
         ));
-        let script = "#!/bin/sh\n\
-if command -v zenity >/dev/null 2>&1; then\n\
-  exec zenity --password --title=ice-box\n\
-fi\n\
-if command -v kdialog >/dev/null 2>&1; then\n\
-  exec kdialog --password 'ice-box needs administrator permission'\n\
-fi\n\
-exit 1\n";
-        create_private_executable(&path, script)?;
+        create_private_executable(&path, &script)?;
         Ok(Self { path })
     }
 
@@ -261,14 +366,6 @@ fn create_private_executable(path: &Path, contents: &str) -> Result<(), ElevateE
         )));
     }
     Ok(())
-}
-
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths).find_map(|dir| {
-        let candidate = dir.join(name);
-        candidate.is_file().then_some(candidate)
-    })
 }
 
 /// Map `pkexec` exit status + captured streams onto the shared `ElevateOutcome`

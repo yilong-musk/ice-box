@@ -177,9 +177,10 @@ by the manual acceptance script in [testing.md](testing.md#live-tests).
   name as `route.default_interface` with `auto_detect_interface: false`.
   Launch restore otherwise can look healthy while Direct / proxy dials follow
   a dying tunnel.
-- IPv4 port-53 hijack must come first, followed by process bypass, sniffing,
-  and TUN-peer rejection. Do not add post-sniff `protocol: dns` hijack; it can
-  misclassify unrelated UDP traffic. The order is not cosmetic: a
+- IPv4 port-53 hijack must come first, followed by `tun-in`-scoped process bypass,
+  TUN-peer rejection, UDP 443 rejection, local/private bypass, and sniffing. Do
+  not add post-sniff `protocol: dns` hijack; it can misclassify unrelated UDP
+  traffic. The order is not cosmetic: a
   `{ "protocol": "dns" }` rule does not fire in time on Windows (1.13
   regression, #3878); the peer-reject rule must precede `ip_is_private`, which
   would otherwise route the TUN peer into `direct` and re-enter the core
@@ -233,9 +234,10 @@ by the manual acceptance script in [testing.md](testing.md#live-tests).
 - Before starting the elevated core, wait until `ip -4 route get 1.1.1.1`
   resolves to a physical NIC (including `ppp*` PPPoE uplinks, but never a
   leftover TUN/loopback device) and pin that name as `route.default_interface`
-  with `auto_detect_interface: false`. `process_name` bypass rules exclude
-  `ice-box` and `sing-box` so direct origin probes, subscription fetches, and
-  update checks avoid routing loops.
+  with `auto_detect_interface: false`. `process_name` bypass rules (scoped to
+  `tun-in`) exclude `ice-box`, `sing-box`, and `ice-box-cli` so direct origin
+  probes, subscription fetches, and update checks avoid routing loops while
+  `mixed-in` probes still follow proxy rules.
 - With `dns_hijack`, system DNS is set to the same probed resolvers as macOS.
   The probe runs before routes are installed.
   - When `systemd-resolved` is active **and** `/etc/resolv.conf` routes through

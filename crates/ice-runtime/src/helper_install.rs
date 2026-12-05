@@ -12,9 +12,41 @@ use crate::AppState;
 use ice_config::{AppError, ErrorCode};
 use ice_elevate::{ElevateError, ElevateOutcome};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::sync::OnceLock;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::time::SystemTime;
+
+static ELEVATION_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Process-wide guard serializing interactive OS elevation prompts across
+/// macOS/Linux helper management and Windows scheduled-task setup.
+pub(crate) struct ElevationGuard;
+
+impl Drop for ElevationGuard {
+    fn drop(&mut self) {
+        ELEVATION_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn begin_elevation() -> Result<ElevationGuard, AppError> {
+    if ELEVATION_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(AppError::with_code(
+            ERR_HELPER_INSTALL_FAILED,
+            "a privileged elevation operation is already in progress",
+        ));
+    }
+    Ok(ElevationGuard)
+}
+
+pub(crate) fn elevation_in_flight() -> bool {
+    ELEVATION_IN_FLIGHT.load(Ordering::SeqCst)
+}
 
 const HELPER_RESOURCE_NAME: &str = "ice-helper";
 
@@ -37,7 +69,16 @@ pub const ERR_HELPER_NOT_READY: ErrorCode = ErrorCode::TunHelperNotReady;
 /// covered too — that is exactly when the elevated core may be starting or
 /// stopping, and `active_backend()` still reads `Inactive` there (it is set
 /// only at `finish_transition`).
-fn refuse_while_tun_active(state: &AppState) -> Result<(), AppError> {
+///
+/// When `allow_recovery_journal` is true (helper install/refresh), an existing
+/// `Error` or `RecoveryRequired` journal is permitted so a broken/stale helper
+/// can be repaired before running recovery. Uninstalling always requires a
+/// clean journal so the only daemon able to unwind owned TUN state is not
+/// removed while resources remain unverified.
+pub(crate) fn refuse_while_tun_active(
+    state: &AppState,
+    allow_recovery_journal: bool,
+) -> Result<(), AppError> {
     if state.capture.active_backend() == TrafficCapture::Tun
         || matches!(
             state.capture.tun_status(),
@@ -49,7 +90,40 @@ fn refuse_while_tun_active(state: &AppState) -> Result<(), AppError> {
             "TUN capture is still active: disable TUN before managing the helper",
         ));
     }
+    match ice_tun_sys::TunJournal::load(&state.paths.tun_state()) {
+        Ok(Some(journal)) if journal.state != ice_tun_sys::JournalState::Clean => {
+            let recovery_only = matches!(
+                journal.state,
+                ice_tun_sys::JournalState::Error | ice_tun_sys::JournalState::RecoveryRequired
+            );
+            if !(allow_recovery_journal && recovery_only) {
+                return Err(AppError::with_code(
+                    ERR_HELPER_INSTALL_FAILED,
+                    "TUN journal has an outstanding session: recover TUN before managing the helper",
+                ));
+            }
+        }
+        Err(err) if !allow_recovery_journal => {
+            return Err(AppError::with_code(
+                ERR_HELPER_INSTALL_FAILED,
+                format!(
+                    "TUN journal cannot be read: recover TUN before managing the helper ({})",
+                    err.message
+                ),
+            ));
+        }
+        Ok(_) | Err(_) => {}
+    }
     Ok(())
+}
+
+fn path_to_utf8<'a>(path: &'a Path, label: &str) -> Result<&'a str, AppError> {
+    path.to_str().ok_or_else(|| {
+        AppError::with_code(
+            ERR_HELPER_INSTALL_FAILED,
+            format!("{label} path is not valid UTF-8: {}", path.display()),
+        )
+    })
 }
 
 /// Resolve the bundled helper binary. Dev builds get the real binary from
@@ -468,26 +542,73 @@ fn wait_for_helper_ready(data_dir: &Path) -> Result<(), AppError> {
 // is not evidence the installed copy is old.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+type FileSig = (SystemTime, u64);
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+type CachedDigest = Option<(FileSig, String)>;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 static BUNDLE_CORE_SHA: OnceLock<Option<String>> = OnceLock::new();
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 static BUNDLE_HELPER_SHA: OnceLock<Option<String>> = OnceLock::new();
-static INSTALLED_CORE_SHA: Mutex<Option<Option<String>>> = Mutex::new(None);
-static INSTALLED_HELPER_SHA: Mutex<Option<Option<String>>> = Mutex::new(None);
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+static INSTALLED_CORE_SHA: Mutex<CachedDigest> = Mutex::new(None);
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+static INSTALLED_HELPER_SHA: Mutex<CachedDigest> = Mutex::new(None);
 static HELPER_REFRESH: Mutex<()> = Mutex::new(());
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn cached_file_sha(slot: &Mutex<Option<Option<String>>>, path: &Path) -> Option<String> {
-    let mut guard = slot.lock().expect("helper sha lock");
-    if let Some(cached) = guard.as_ref() {
-        return cached.clone();
+fn digest_file_sig(path: &Path) -> Option<FileSig> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
     }
-    let value = if path.is_file() {
-        sha256_of_file(path)
-    } else {
-        None
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn cached_file_sha(slot: &Mutex<CachedDigest>, path: &Path) -> Option<String> {
+    let Some(quick_sig) = digest_file_sig(path) else {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        return None;
     };
-    *guard = Some(value.clone());
-    value
+    {
+        let guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_sig, cached_hash)) = guard.as_ref() {
+            if *cached_sig == quick_sig {
+                return Some(cached_hash.clone());
+            }
+        }
+    }
+    // Open once and read metadata from the same descriptor so sig and digest
+    // describe the exact same file; never cache transient read errors.
+    let (file_sig, digest) = sha256_and_sig_of_file(path)?;
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((file_sig, digest.clone()));
+    Some(digest)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sha256_and_sig_of_file(path: &Path) -> Option<(FileSig, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let sig = (meta.modified().ok()?, meta.len());
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some((sig, format!("{:x}", hasher.finalize())))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -499,9 +620,18 @@ fn bundle_file_sha(slot: &OnceLock<Option<String>>, path: Option<PathBuf>) -> Op
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn sha256_of_file(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path).ok()?;
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Some(format!("{:x}", hasher.finalize()))
 }
 
@@ -537,8 +667,13 @@ fn installed_core_sha() -> Option<String> {
 /// Clear the cached installed helper and core hashes after an elevated
 /// install or uninstall (the root-owned copies changed).
 pub fn reset_helper_digest_cache() {
-    *INSTALLED_CORE_SHA.lock().expect("helper sha lock") = None;
-    *INSTALLED_HELPER_SHA.lock().expect("helper sha lock") = None;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        *INSTALLED_CORE_SHA.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *INSTALLED_HELPER_SHA
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// Whether the installed root-owned helper or core differs from this app.
@@ -654,7 +789,8 @@ pub fn install_helper_inner(
             "helper install is only supported on macOS and Linux",
         ));
     }
-    refuse_while_tun_active(state)?;
+    let _elevation = begin_elevation()?;
+    refuse_while_tun_active(state, true)?;
     let (helper, core) = resolve_install_inputs(host)?;
     let data_dir = state.paths.root();
     if !host.interactive_elevation() {
@@ -702,12 +838,10 @@ pub fn install_helper_inner(
             format!("data directory does not exist: {}", data_dir.display()),
         ));
     }
-    let args = [
-        "install",
-        data_dir.to_str().unwrap_or_default(),
-        core.to_str().unwrap_or_default(),
-        &current_uid().to_string(),
-    ];
+    let data_dir_str = path_to_utf8(data_dir, "data directory")?;
+    let core_str = path_to_utf8(&core, "core binary")?;
+    let uid = current_uid().to_string();
+    let args = ["install", data_dir_str, core_str, uid.as_str()];
     let outcome = run_elevated(&helper, &args)?;
     parse_outcome(outcome)?;
     reset_helper_digest_cache();
@@ -734,7 +868,8 @@ pub fn uninstall_helper_inner(
             "helper uninstall is only supported on macOS and Linux",
         ));
     }
-    refuse_while_tun_active(state)?;
+    let _elevation = begin_elevation()?;
+    refuse_while_tun_active(state, false)?;
     // Prefer the installed root copy; fall back to the bundled binary.
     let installed_helper = PathBuf::from(ice_tun_sys::install_paths::HELPER_BIN_DEST);
     let data_dir = state.paths.root();
@@ -793,7 +928,8 @@ pub fn uninstall_helper_inner(
             helper_src
         }
     };
-    let args = ["uninstall", data_dir.to_str().unwrap_or_default()];
+    let data_dir_str = path_to_utf8(data_dir, "data directory")?;
+    let args = ["uninstall", data_dir_str];
     let outcome = run_elevated(&helper, &args)?;
     parse_outcome(outcome)?;
     reset_helper_digest_cache();

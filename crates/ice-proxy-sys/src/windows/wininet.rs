@@ -5,6 +5,7 @@
 use std::mem::size_of;
 
 use serde::{Deserialize, Serialize};
+use windows_sys::Win32::Foundation::GlobalFree;
 use windows_sys::Win32::Networking::WinInet::{
     InternetQueryOptionW, InternetSetOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION,
     INTERNET_OPTION_PROXY_SETTINGS_CHANGED, INTERNET_OPTION_REFRESH,
@@ -14,14 +15,12 @@ use windows_sys::Win32::Networking::WinInet::{
     PROXY_TYPE_DIRECT, PROXY_TYPE_PROXY,
 };
 
-use super::wide::{encode_wide, wide_buf_to_string};
+use super::wide::{encode_wide, wide_ptr_to_string};
 use crate::ProxySysError;
 
 /// Manual proxy only. WPAD (`AUTO_DETECT`) and PAC (`AUTO_PROXY_URL`) outrank
 /// `ProxyEnable` and would leave the browser on DIRECT.
 pub const APPLY_FLAGS: u32 = PROXY_TYPE_PROXY | PROXY_TYPE_DIRECT;
-
-const STR_BUF_CHARS: usize = 4096;
 
 /// One WinInet connection (LAN when `name` is `None`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -132,8 +131,7 @@ fn query_string_option(
     option: u32,
 ) -> Result<Option<String>, ProxySysError> {
     let (_keep, psz) = connection_psz(connection);
-    let mut buf = vec![0u16; STR_BUF_CHARS];
-    let mut conn_option = option_str(option, buf.as_mut_ptr());
+    let mut conn_option = option_str(option, std::ptr::null_mut());
     let mut list = INTERNET_PER_CONN_OPTION_LISTW {
         dwSize: size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
         pszConnection: psz,
@@ -142,7 +140,8 @@ fn query_string_option(
         pOptions: &mut conn_option,
     };
     let mut size = size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32;
-    // SAFETY: `buf` backs `pszValue` for the duration of the query.
+    // SAFETY: `list`, `conn_option`, and `psz` stay valid across the query; WinInet
+    // allocates any returned string via `GlobalAlloc` and stores it in `pszValue`.
     let ok = unsafe {
         InternetQueryOptionW(
             std::ptr::null(),
@@ -158,7 +157,17 @@ fn query_string_option(
             std::io::Error::last_os_error()
         )));
     }
-    Ok(wide_buf_to_string(&buf))
+    // SAFETY: string options populate `pszValue` with either NULL or a NUL-terminated
+    // wide string allocated via `GlobalAlloc` that the caller must free with `GlobalFree`.
+    let raw_ptr = unsafe { conn_option.Value.pszValue };
+    let value = wide_ptr_to_string(raw_ptr);
+    if !raw_ptr.is_null() {
+        // SAFETY: `raw_ptr` was allocated by `InternetQueryOptionW` via `GlobalAlloc`.
+        unsafe {
+            GlobalFree(raw_ptr.cast());
+        }
+    }
+    Ok(value)
 }
 
 /// Effective WinInet flags (`INTERNET_PER_CONN_FLAGS`). May hide `AUTO_DETECT`
