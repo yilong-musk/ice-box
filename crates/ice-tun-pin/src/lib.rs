@@ -176,12 +176,20 @@ pub fn extract_tun_task_pin_from_xml(xml: &str) -> Option<TunTaskPin> {
 
 fn xml_tag_value(xml: &str, tag: &str) -> Option<String> {
     let close = format!("</{tag}>");
-    let content_start = if let Some(s) = xml.find(&format!("<{tag}>")) {
-        s + tag.len() + 2
-    } else {
-        let s = xml.find(&format!("<{tag} "))?;
-        let rel = xml[s..].find('>')?;
-        s + rel + 1
+    let needle = format!("<{tag}");
+    let mut start = 0;
+    let content_start = loop {
+        let rel = xml[start..].find(&needle)?;
+        let after = start + rel + needle.len();
+        let next = xml[after..].chars().next()?;
+        if next == '>' {
+            break after + 1;
+        }
+        if next.is_ascii_whitespace() {
+            let gt = xml[after..].find('>')?;
+            break after + gt + 1;
+        }
+        start = after;
     };
     let rest = xml.get(content_start..)?;
     let end = rest.find(&close)?;
@@ -349,35 +357,49 @@ pub fn command_matches_launcher(command: &str, launcher: &Path) -> bool {
 #[cfg(target_os = "windows")]
 fn known_folder_path(folder_id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+
+    // SAFETY: `CoInitializeEx` initializes COM on the calling thread when not
+    // already initialized; `S_OK` (0) and `S_FALSE` (1) must be balanced by
+    // `CoUninitialize`, while `RPC_E_CHANGED_MODE` reuses the existing apartment.
+    let com_hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let should_uninit = com_hr == 0 || com_hr == 1;
 
     let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
     // SAFETY: `folder_id` is a static Win32 GUID and `raw` receives a CoTaskMem-allocated
     // NUL-terminated UTF-16 string freed via `CoTaskMemFree` below.
     let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut raw) };
-    if hr < 0 || raw.is_null() {
+    let path = if hr < 0 || raw.is_null() {
         if !raw.is_null() {
             // SAFETY: `raw` was allocated by `SHGetKnownFolderPath`.
             unsafe { CoTaskMemFree(raw.cast()) };
         }
-        return None;
-    }
-    // SAFETY: `raw` is a valid NUL-terminated UTF-16 buffer returned by Win32.
-    let len = unsafe {
-        let mut n = 0usize;
-        while *raw.add(n) != 0 {
-            n += 1;
-        }
-        n
+        None
+    } else {
+        // SAFETY: `raw` is a valid NUL-terminated UTF-16 buffer returned by Win32.
+        let len = unsafe {
+            let mut n = 0usize;
+            while *raw.add(n) != 0 {
+                n += 1;
+            }
+            n
+        };
+        // SAFETY: `raw` points to `len` valid UTF-16 code units.
+        let path = PathBuf::from(std::ffi::OsString::from_wide(unsafe {
+            std::slice::from_raw_parts(raw, len)
+        }));
+        // SAFETY: `raw` was allocated by `SHGetKnownFolderPath`.
+        unsafe { CoTaskMemFree(raw.cast()) };
+        (!path.as_os_str().is_empty()).then_some(path)
     };
-    // SAFETY: `raw` points to `len` valid UTF-16 code units.
-    let path = PathBuf::from(std::ffi::OsString::from_wide(unsafe {
-        std::slice::from_raw_parts(raw, len)
-    }));
-    // SAFETY: `raw` was allocated by `SHGetKnownFolderPath`.
-    unsafe { CoTaskMemFree(raw.cast()) };
-    (!path.as_os_str().is_empty()).then_some(path)
+    if should_uninit {
+        // SAFETY: paired with the `CoInitializeEx` above on the same thread.
+        unsafe { CoUninitialize() };
+    }
+    path
 }
 
 /// System `Program Files` directory. Uses `SHGetKnownFolderPath` on Windows so
@@ -555,7 +577,7 @@ pub fn render_tun_run_vbs(launcher: &Path) -> String {
     let launcher_lit = vbs_string_literal(&launcher.display().to_string());
     format!(
         r#"Option Explicit
-Dim launcher, dataDir, i, sh, cmd
+Dim launcher, dataDir, i, sh, cmd, trailingBs
 launcher = {launcher_lit}
 dataDir = ""
 For i = 0 To WScript.Arguments.Count - 1
@@ -571,6 +593,13 @@ End If
 Do While Len(dataDir) > 3 And Right(dataDir, 1) = "\"
   dataDir = Left(dataDir, Len(dataDir) - 1)
 Loop
+trailingBs = 0
+Do While trailingBs < Len(dataDir) And Mid(dataDir, Len(dataDir) - trailingBs, 1) = "\"
+  trailingBs = trailingBs + 1
+Loop
+If trailingBs > 0 Then
+  dataDir = dataDir & String(trailingBs, "\")
+End If
 Set sh = CreateObject("WScript.Shell")
 cmd = Chr(34) & launcher & Chr(34) & " --data " & Chr(34) & dataDir & Chr(34)
 WScript.Quit sh.Run(cmd, 0, True)
@@ -683,16 +712,31 @@ pub fn path_is_protected_launcher(exe: &Path, program_files: &Path) -> bool {
 }
 
 fn count_xml_open_tags(xml: &str, tag: &str) -> usize {
-    let exact = format!("<{tag}>");
-    let attr = format!("<{tag} ");
-    xml.matches(&exact).count() + xml.matches(&attr).count()
+    let needle = format!("<{tag}");
+    let mut count = 0;
+    let mut start = 0;
+    while let Some(rel) = xml[start..].find(&needle) {
+        let after = start + rel + needle.len();
+        if let Some(next) = xml[after..].chars().next() {
+            if next == '>' || next == '/' || next.is_ascii_whitespace() {
+                count += 1;
+            }
+        }
+        start = after;
+    }
+    count
 }
 
 /// `Command` must be the protected launcher, or a Microsoft-signed host
 /// whose Arguments are exactly the installer template (Windows 11 Task
 /// Scheduler rejects some unsigned Exec images with `0x80004005`).
 pub fn verify_task_command(xml: &str, expected_launcher: &Path) -> Result<(), String> {
-    if count_xml_open_tags(xml, "Exec") != 1 || count_xml_open_tags(xml, "Command") != 1 {
+    if count_xml_open_tags(xml, "Exec") != 1
+        || count_xml_open_tags(xml, "Command") != 1
+        || count_xml_open_tags(xml, "ComHandler") != 0
+        || count_xml_open_tags(xml, "SendEmail") != 0
+        || count_xml_open_tags(xml, "ShowMessage") != 0
+    {
         return Err(
             "scheduled-task XML must contain exactly one Exec/Command action; re-run elevation setup"
                 .into(),
@@ -952,7 +996,62 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Decode `schtasks` stdout, which is often UTF-16 LE with a BOM on Windows.
+/// Decode raw Windows console output (`netsh`, `route`, `schtasks` errors) using
+/// UTF-8 first, then the active OEM code page on Windows, falling back to lossy UTF-8.
+pub fn decode_windows_console_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(decoded) = decode_oem_bytes(bytes) {
+        return decoded;
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Decode `bytes` using the system OEM code page (`GetOEMCP`).
+#[cfg(target_os = "windows")]
+pub fn decode_oem_bytes(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetOEMCP, MultiByteToWideChar};
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    let byte_len = i32::try_from(bytes.len()).ok()?;
+    // SAFETY: `GetOEMCP` takes no arguments and cannot fail.
+    let code_page = unsafe { GetOEMCP() };
+    // SAFETY: `bytes` outlives the call and a null destination queries required length.
+    let needed = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            bytes.as_ptr(),
+            byte_len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `wide` holds `needed` writable UTF-16 code units.
+    let n = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            bytes.as_ptr(),
+            byte_len,
+            wide.as_mut_ptr(),
+            needed,
+        )
+    };
+    if n <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&wide[..n as usize]))
+}
+
+/// Decode `schtasks` stdout, which is often UTF-16 LE with a BOM or OEM-encoded on Windows.
 pub fn decode_schtasks_output(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
         let units: Vec<u16> = bytes[2..]
@@ -971,7 +1070,7 @@ pub fn decode_schtasks_output(bytes: &[u8]) -> String {
             .collect();
         String::from_utf16_lossy(&units)
     } else {
-        String::from_utf8_lossy(bytes).into_owned()
+        decode_windows_console_output(bytes)
     }
 }
 
@@ -1555,6 +1654,22 @@ mod tests {
             launcher.display()
         );
         assert!(verify_task_command(&multi, launcher).is_err());
+
+        let tab_exec = format!(
+            "<Task><Actions><Exec><Command>{}</Command><Arguments>--data \"C:\\data\"</Arguments></Exec><Exec\t><Command>C:\\evil.exe</Command></Exec></Actions></Task>",
+            launcher.display()
+        );
+        assert!(verify_task_command(&tab_exec, launcher).is_err());
+
+        let com_handler = format!(
+            "<Task><Actions><Exec><Command>{}</Command><Arguments>--data \"C:\\data\"</Arguments></Exec><ComHandler><ClassId>{{00000000-0000-0000-0000-000000000000}}</ClassId></ComHandler></Actions></Task>",
+            launcher.display()
+        );
+        assert!(verify_task_command(&com_handler, launcher).is_err());
+
+        let vbs = render_tun_run_vbs(launcher);
+        assert!(vbs.contains("trailingBs"));
+        assert!(vbs.contains("String(trailingBs, \"\\\")"));
 
         let pct = render_tun_task_xml(
             launcher,

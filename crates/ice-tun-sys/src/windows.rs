@@ -106,54 +106,6 @@ pub trait WindowsHost {
 #[derive(Debug, Default)]
 pub struct ProcessWindowsHost;
 
-#[cfg(target_os = "windows")]
-fn decode_windows_console_output(bytes: &[u8]) -> String {
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return text.to_string();
-    }
-    decode_oem_bytes(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
-}
-
-#[cfg(target_os = "windows")]
-fn decode_oem_bytes(bytes: &[u8]) -> Option<String> {
-    use windows_sys::Win32::Globalization::{GetOEMCP, MultiByteToWideChar};
-    if bytes.is_empty() {
-        return Some(String::new());
-    }
-    // SAFETY: `GetOEMCP` takes no arguments and cannot fail.
-    let code_page = unsafe { GetOEMCP() };
-    // SAFETY: `bytes` outlives the call and a null destination queries required length.
-    let needed = unsafe {
-        MultiByteToWideChar(
-            code_page,
-            0,
-            bytes.as_ptr(),
-            bytes.len() as i32,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if needed <= 0 {
-        return None;
-    }
-    let mut wide = vec![0u16; needed as usize];
-    // SAFETY: `wide` holds `needed` writable UTF-16 code units.
-    let n = unsafe {
-        MultiByteToWideChar(
-            code_page,
-            0,
-            bytes.as_ptr(),
-            bytes.len() as i32,
-            wide.as_mut_ptr(),
-            needed,
-        )
-    };
-    if n <= 0 {
-        return None;
-    }
-    Some(String::from_utf16_lossy(&wide[..n as usize]))
-}
-
 fn run_command(program: &str, args: &[&str]) -> Result<CommandOutput, TunError> {
     #[cfg(target_os = "windows")]
     let mut command = {
@@ -183,8 +135,8 @@ fn run_command(program: &str, args: &[&str]) -> Result<CommandOutput, TunError> 
     })?;
     #[cfg(target_os = "windows")]
     let (stdout, stderr) = (
-        decode_windows_console_output(&output.stdout),
-        decode_windows_console_output(&output.stderr),
+        ice_tun_pin::decode_windows_console_output(&output.stdout),
+        ice_tun_pin::decode_windows_console_output(&output.stderr),
     );
     #[cfg(not(target_os = "windows"))]
     let (stdout, stderr) = (
