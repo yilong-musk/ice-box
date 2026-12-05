@@ -132,6 +132,7 @@ export const ko: Record<MessageKey, string> = {
   "home.modeAria": "아웃바운드 모드",
   "home.tunMode": "TUN 모드",
   "home.allowLan": "LAN 공유",
+  "home.openConnections": "연결 열기",
   "home.trafficTitle": "트래픽",
   "home.stats.connections": "연결 수",
   "home.stats.upload": "누적 업로드",

@@ -133,6 +133,7 @@ export const id: Record<MessageKey, string> = {
   "home.modeAria": "Mode Outbound",
   "home.tunMode": "Mode TUN",
   "home.allowLan": "Berbagi LAN",
+  "home.openConnections": "Buka Koneksi",
   "home.trafficTitle": "Trafik",
   "home.stats.connections": "Koneksi",
   "home.stats.upload": "Total Unggah",

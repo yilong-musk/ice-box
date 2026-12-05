@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionRow } from "../api/contracts";
 import { t } from "../lib/i18n";
@@ -61,6 +61,13 @@ describe("ConnectionStatsCard", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("opens the connections page from the corner button", () => {
+    const onOpen = vi.fn();
+    const view = render(<ConnectionStatsCard running={false} active onOpen={onOpen} />);
+    fireEvent.click(view.getByRole("button", { name: t("home.openConnections") }));
+    expect(onOpen).toHaveBeenCalledOnce();
   });
 
   it("shows the session total and the preview in the order stats returns", async () => {

@@ -132,6 +132,7 @@ export const ar: Record<MessageKey, string> = {
   "home.modeAria": "وضع الصادر",
   "home.tunMode": "وضع TUN",
   "home.allowLan": "مشاركة الشبكة",
+  "home.openConnections": "فتح الاتصالات",
   "home.trafficTitle": "حركة البيانات",
   "home.stats.connections": "الاتصالات",
   "home.stats.upload": "إجمالي الرفع",

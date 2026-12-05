@@ -133,6 +133,7 @@ export const tr: Record<MessageKey, string> = {
   "home.modeAria": "Çıkış Modu",
   "home.tunMode": "TUN Modu",
   "home.allowLan": "LAN paylaşımı",
+  "home.openConnections": "Bağlantıları aç",
   "home.trafficTitle": "Trafik",
   "home.stats.connections": "Bağlantılar",
   "home.stats.upload": "Toplam Yükleme",

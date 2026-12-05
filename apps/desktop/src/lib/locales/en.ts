@@ -131,6 +131,7 @@ export const en = {
   "home.modeAria": "Outbound Mode",
   "home.tunMode": "TUN Mode",
   "home.allowLan": "Allow LAN",
+  "home.openConnections": "Open Connections",
   "home.trafficTitle": "Traffic",
   "home.stats.connections": "Connections",
   "home.stats.upload": "Total Upload",

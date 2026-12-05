@@ -133,6 +133,7 @@ export const de: Record<MessageKey, string> = {
   "home.modeAria": "Ausgangsmodus",
   "home.tunMode": "TUN-Modus",
   "home.allowLan": "LAN-Freigabe",
+  "home.openConnections": "Verbindungen öffnen",
   "home.trafficTitle": "Datenverkehr",
   "home.stats.connections": "Verbindungen",
   "home.stats.upload": "Gesamt-Upload",

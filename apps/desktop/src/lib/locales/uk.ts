@@ -134,6 +134,7 @@ export const uk: Record<MessageKey, string> = {
   "home.modeAria": "Режим виходу",
   "home.tunMode": "Режим TUN",
   "home.allowLan": "Доступ з LAN",
+  "home.openConnections": "Відкрити з'єднання",
   "home.trafficTitle": "Трафік",
   "home.stats.connections": "З'єднання",
   "home.stats.upload": "Усього віддано",

@@ -134,6 +134,7 @@ export const ptBr: Record<MessageKey, string> = {
   "home.modeAria": "Modo de saída",
   "home.tunMode": "Modo TUN",
   "home.allowLan": "Compartilhar LAN",
+  "home.openConnections": "Abrir conexões",
   "home.trafficTitle": "Tráfego",
   "home.stats.connections": "Conexões",
   "home.stats.upload": "Upload total",

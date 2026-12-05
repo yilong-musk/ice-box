@@ -57,7 +57,7 @@ import { useTransient } from "../lib/transient";
 
 type Props = {
   onBusyChange?: (busy: boolean) => void;
-  onNavigate?: (tab: "subs") => void;
+  onNavigate?: (tab: "subs" | "connections") => void;
   /** When false the page stays mounted but stops polling. */
   active?: boolean;
   /** Reports fresh status up to App so the global poll can be skipped while
@@ -1199,6 +1199,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
               running={running}
               active={active}
               paused={modeBusy || busy}
+              onOpen={onNavigate ? () => onNavigate("connections") : undefined}
             />
             <Card
               size="sm"

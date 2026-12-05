@@ -1216,6 +1216,8 @@ describe("Home", () => {
     expect(view.queryByRole("button", { name: t("home.power.stopSystem") })).toBeNull();
     fireEvent.click(view.getByRole("button", { name: t("home.goToSubs") }));
     expect(onNavigate).toHaveBeenCalledWith("subs");
+    fireEvent.click(view.getByRole("button", { name: t("home.openConnections") }));
+    expect(onNavigate).toHaveBeenCalledWith("connections");
   });
 
   it("hides proxy-off hint when core running but proxy simply not started", async () => {

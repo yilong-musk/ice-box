@@ -132,6 +132,7 @@ export const fa: Record<MessageKey, string> = {
   "home.modeAria": "حالت خروجی",
   "home.tunMode": "حالت TUN",
   "home.allowLan": "اشتراک LAN",
+  "home.openConnections": "باز کردن اتصال‌ها",
   "home.trafficTitle": "ترافیک",
   "home.stats.connections": "اتصال‌ها",
   "home.stats.upload": "کل آپلود",

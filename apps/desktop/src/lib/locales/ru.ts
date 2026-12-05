@@ -133,6 +133,7 @@ export const ru: Record<MessageKey, string> = {
   "home.modeAria": "Режим маршрутизации",
   "home.tunMode": "Режим TUN",
   "home.allowLan": "Доступ из LAN",
+  "home.openConnections": "Открыть подключения",
   "home.trafficTitle": "Трафик",
   "home.stats.connections": "Подключения",
   "home.stats.upload": "Всего отдано",

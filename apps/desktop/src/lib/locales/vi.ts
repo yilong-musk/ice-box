@@ -133,6 +133,7 @@ export const vi: Record<MessageKey, string> = {
   "home.modeAria": "Chế độ đầu ra",
   "home.tunMode": "Chế độ TUN",
   "home.allowLan": "Chia sẻ LAN",
+  "home.openConnections": "Mở kết nối",
   "home.trafficTitle": "Lưu lượng",
   "home.stats.connections": "Kết nối",
   "home.stats.upload": "Tổng tải lên",

@@ -130,6 +130,7 @@ export const zh: Record<MessageKey, string> = {
   "home.modeAria": "出站模式",
   "home.tunMode": "TUN 模式",
   "home.allowLan": "允许局域网",
+  "home.openConnections": "打开连接",
   "home.trafficTitle": "流量",
   "home.stats.connections": "当前连接",
   "home.stats.upload": "累计上传",

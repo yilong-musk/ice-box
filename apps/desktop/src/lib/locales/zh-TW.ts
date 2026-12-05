@@ -131,6 +131,7 @@ export const zhTw: Record<MessageKey, string> = {
   "home.modeAria": "出站模式",
   "home.tunMode": "TUN 模式",
   "home.allowLan": "允許區網",
+  "home.openConnections": "開啟連線",
   "home.trafficTitle": "流量",
   "home.stats.connections": "目前連線",
   "home.stats.upload": "累計上傳",

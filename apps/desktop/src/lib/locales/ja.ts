@@ -132,6 +132,7 @@ export const ja: Record<MessageKey, string> = {
   "home.modeAria": "アウトバウンドモード",
   "home.tunMode": "TUN モード",
   "home.allowLan": "LAN 共有",
+  "home.openConnections": "接続を開く",
   "home.trafficTitle": "トラフィック",
   "home.stats.connections": "現在の接続",
   "home.stats.upload": "累計送信",

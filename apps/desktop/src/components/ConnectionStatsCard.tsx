@@ -7,8 +7,9 @@
  */
 
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Cable, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Cable, type LucideIcon } from "lucide-react";
 import { api, formatInvokeError, type ConnectionRow } from "@/api/client";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { connectionChain, connectionTarget, processName } from "@/lib/connections";
@@ -36,6 +37,8 @@ type Props = {
   /** Hold the last figures without polling, e.g. while the mode switch or a
    * start/stop is in flight; the traffic chart pauses on the same states. */
   paused?: boolean;
+  /** Opens the Connections page. The corner button is omitted when absent. */
+  onOpen?: () => void;
   className?: string;
 };
 
@@ -55,7 +58,7 @@ function StatCell({
   className?: string;
 }) {
   return (
-    <div className={cn("flex min-w-0 flex-1 items-center gap-1.5 px-2 first:ps-0 last:pe-0", className)}>
+    <div className={cn("flex w-full min-w-0 items-center justify-start gap-1.5 px-3", className)}>
       <span
         aria-hidden="true"
         className={cn(
@@ -147,7 +150,13 @@ function ConnectionLine({
   );
 }
 
-export function ConnectionStatsCard({ running, active, paused = false, className }: Props) {
+export function ConnectionStatsCard({
+  running,
+  active,
+  paused = false,
+  onOpen,
+  className,
+}: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -218,29 +227,44 @@ export function ConnectionStatsCard({ running, active, paused = false, className
       data-testid="home-connection-stats"
     >
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
-        <div className="flex shrink-0 items-center divide-x divide-border/70 rtl:divide-x-reverse">
-          <StatCell
-            icon={Cable}
-            label={t("home.stats.connections")}
-            value={snapshot ? String(snapshot.count) : dash}
-            tone="neutral"
-            testId="home-stats-connections"
-            className="flex-none pe-3"
-          />
-          <StatCell
-            icon={ArrowDown}
-            label={t("home.stats.download")}
-            value={snapshot ? formatBytes(snapshot.download) : dash}
-            tone="down"
-            testId="home-stats-download"
-          />
-          <StatCell
-            icon={ArrowUp}
-            label={t("home.stats.upload")}
-            value={snapshot ? formatBytes(snapshot.upload) : dash}
-            tone="up"
-            testId="home-stats-upload"
-          />
+        <div className="-mx-(--card-spacing) flex shrink-0 items-start">
+          <div className="grid min-w-0 flex-1 grid-cols-3 divide-x divide-border/70 rtl:divide-x-reverse">
+            <StatCell
+              icon={Cable}
+              label={t("home.stats.connections")}
+              value={snapshot ? String(snapshot.count) : dash}
+              tone="neutral"
+              testId="home-stats-connections"
+            />
+            <StatCell
+              icon={ArrowDown}
+              label={t("home.stats.download")}
+              value={snapshot ? formatBytes(snapshot.download) : dash}
+              tone="down"
+              testId="home-stats-download"
+            />
+            <StatCell
+              icon={ArrowUp}
+              label={t("home.stats.upload")}
+              value={snapshot ? formatBytes(snapshot.upload) : dash}
+              tone="up"
+              testId="home-stats-upload"
+            />
+          </div>
+          {onOpen ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className="-mt-1.5 me-1.5 shrink-0 text-muted-foreground"
+              aria-label={t("home.openConnections")}
+              title={t("home.openConnections")}
+              data-testid="home-open-connections"
+              onClick={onOpen}
+            >
+              <ArrowUpRight className="rtl:-scale-x-100" />
+            </Button>
+          ) : null}
         </div>
         {empty ? (
           <p
