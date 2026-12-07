@@ -87,8 +87,9 @@ describe("ConnectionStatsCard", () => {
     expect(view.getByTestId("home-stats-upload")).toHaveTextContent("50.00 MB");
     const targets = view.getAllByTestId("home-connection-target").map((el) => el.textContent);
     expect(targets).toEqual(["api.github.com:443", "small.example:443"]);
-    expect(view.getAllByTestId("home-connection-detail")[0]).toHaveTextContent("git");
-    expect(view.getAllByTestId("home-connection-detail")[0]).toHaveTextContent("proxy → Los Angeles");
+    expect(view.getAllByTestId("home-connection-detail")[0].textContent).toBe(
+      "proxy → Los Angeles",
+    );
     expect(view.getAllByTestId("home-connection-traffic")[0]).toHaveTextContent("18.00 MB");
     expect(getConnectionStats).toHaveBeenCalled();
   });
