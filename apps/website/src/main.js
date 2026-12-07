@@ -248,7 +248,7 @@ root.innerHTML = `
                   <div class="phone-status-icons">${phoneStatusIcons}</div>
                 </div>
                 <div class="phone-viewport">
-                  <iframe src="./mobile-demo.html" loading="lazy"></iframe>
+                  <iframe src="./mobile-demo.html" loading="lazy" allow="camera"></iframe>
                   <span class="phone-gesture" aria-hidden="true"></span>
                 </div>
                 <span class="phone-camera" aria-hidden="true"></span>

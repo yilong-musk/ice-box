@@ -6,6 +6,10 @@ import { t, isMessageKey } from "../lib/i18n";
 import { clearNodesSnapshot, readNodesSnapshot, writeNodesSnapshot } from "../lib/nodes";
 import { Home } from "./Home";
 import { PaneVisibleContext } from "../lib/paneVisibility";
+import {
+  installTitlebarActionsSlot,
+  removeTitlebarActionsSlot,
+} from "../test/titlebar";
 import { RUNTIME_STATUS_FALLBACK_MS } from "../lib/runtimeStore";
 
 const phoneShell = vi.hoisted(() => ({ value: false }));
@@ -834,6 +838,80 @@ describe("Home", () => {
     expect(view.queryByTestId("home-health-memory")).toBeNull();
     expect(view.queryByTestId("home-health-mcp")).toBeNull();
     expect(getMcpStatus).not.toHaveBeenCalled();
+  });
+
+  it("opens the scanner from the phone home header", () => {
+    phoneShell.value = true;
+    installTitlebarActionsSlot();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(() => new Promise(() => {})) },
+    });
+    try {
+      render(<Home />);
+      fireEvent.click(screen.getByTestId("home-scan-button"));
+      expect(screen.getByRole("dialog", { name: t("subs.importQrTitle") })).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: t("subs.importTitle") })).not.toBeInTheDocument();
+    } finally {
+      removeTitlebarActionsSlot();
+    }
+  });
+
+  it("hands a home scan to the subscriptions page", async () => {
+    phoneShell.value = true;
+    installTitlebarActionsSlot();
+    const onSubscriptionScan = vi.fn();
+    const onNavigate = vi.fn();
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: vi.fn() }],
+        }),
+      },
+    });
+    vi.stubGlobal(
+      "BarcodeDetector",
+      class {
+        async detect() {
+          return [
+            {
+              rawValue:
+                "clash://install-config?url=https%3A%2F%2Fexample.com%2Ffrom-qr&name=Home",
+            },
+          ];
+        }
+      },
+    );
+    const readyState = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      "readyState",
+    );
+    Object.defineProperty(HTMLMediaElement.prototype, "readyState", {
+      configurable: true,
+      get: () => HTMLMediaElement.HAVE_CURRENT_DATA,
+    });
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    try {
+      render(<Home onSubscriptionScan={onSubscriptionScan} onNavigate={onNavigate} />);
+      fireEvent.click(screen.getByTestId("home-scan-button"));
+      await waitFor(() => {
+        expect(onSubscriptionScan).toHaveBeenCalledWith({
+          kind: "url",
+          url: "https://example.com/from-qr",
+          name: "Home",
+        });
+      });
+      expect(onNavigate).toHaveBeenCalledWith("subs");
+      expect(screen.queryByRole("dialog", { name: t("subs.importTitle") })).not.toBeInTheDocument();
+    } finally {
+      play.mockRestore();
+      vi.unstubAllGlobals();
+      if (readyState) {
+        Object.defineProperty(HTMLMediaElement.prototype, "readyState", readyState);
+      }
+      removeTitlebarActionsSlot();
+    }
   });
 
   it("re-reads status and settings after an out-of-window state change", async () => {

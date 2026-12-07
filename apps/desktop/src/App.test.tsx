@@ -922,6 +922,8 @@ describe("App", () => {
     });
     const header = view.getByTestId("phone-header");
     expect(header).toHaveClass("phone-header", "absolute", "top-0");
+    expect(header.querySelector("h1")).toHaveTextContent("ice-box");
+    expect(header).not.toHaveTextContent(APP_VERSION);
     expect(header.querySelector("h2")).toBeNull();
     const tabBar = view.getByTestId("phone-tab-bar");
     expect(tabBar).toHaveClass("phone-tab-bar", "rounded-full");

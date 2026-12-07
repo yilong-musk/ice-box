@@ -11,6 +11,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "../../desktop/src/App";
+import type { ScannedSubscription } from "../../desktop/src/lib/subscriptionQr";
 import { api } from "./browser-api";
 import { bridgeStoredPreferences } from "./demo-preferences";
 import { applyPhoneFixtures } from "./phone-api";
@@ -34,6 +35,13 @@ const NAV_INSET_PX = 24;
  */
 const STATUS_INSET_PX = 32;
 
+/** Album pick has no camera roll in the iframe, so it fills a fixed subscription. */
+const DEMO_ALBUM_SCAN: ScannedSubscription = {
+  kind: "url",
+  url: "https://demo.ice-box.dev/airport.yaml",
+  name: "Demo Airport",
+};
+
 applyPhoneFixtures(api);
 
 // The landing page draws both system bars over the iframe; when the page is
@@ -52,6 +60,6 @@ applyFlagEmojiPolyfill(flagFontUrl);
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <App demoAlbumScan={DEMO_ALBUM_SCAN} />
   </React.StrictMode>,
 );

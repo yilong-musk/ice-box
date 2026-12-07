@@ -36,6 +36,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { CapsuleToast, useCapsuleToast } from "../components/CapsuleToast";
 import { TitlebarActions } from "../components/TitlebarActions";
 import { ImportSubscriptionDialog } from "../components/ImportSubscriptionDialog";
+import type { ScannedSubscription } from "../lib/subscriptionQr";
 import { ShareSubscriptionDialog } from "../components/ShareSubscriptionDialog";
 import { ErrorAlert, WarnAlert } from "../components/StatusAlert";
 import { Button } from "@/components/ui/button";
@@ -92,9 +93,19 @@ function activeSubscriptionId(items: SubscriptionMeta[]): string | null {
 type Props = {
   /** When false the page stays mounted but its title-bar action is hidden. */
   active?: boolean;
+  /** A scan staged from the phone home screen. Applied once, then cleared. */
+  importSeed?: ScannedSubscription | null;
+  onImportSeedConsumed?: () => void;
+  /** Website demo album result. Installed apps leave this unset. */
+  demoAlbumScan?: ScannedSubscription;
 };
 
-export function Subscriptions({ active = true }: Props) {
+export function Subscriptions({
+  active = true,
+  importSeed = null,
+  onImportSeedConsumed,
+  demoAlbumScan,
+}: Props) {
   const { resolved: lang } = useLanguagePreference();
   const dateLocale = formatLocale(lang);
   const phone = isPhoneShell();
@@ -106,6 +117,8 @@ export function Subscriptions({ active = true }: Props) {
   // "no subscriptions".
   const [loaded, setLoaded] = useState(() => readSubscriptionsSnapshot() !== undefined);
   const [importOpen, setImportOpen] = useState(false);
+  const [dialogSeed, setDialogSeed] = useState<ScannedSubscription | null>(null);
+  const appliedSeedRef = useRef<ScannedSubscription | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
@@ -154,6 +167,17 @@ export function Subscriptions({ active = true }: Props) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Home stages a scan and switches here. The page may mount on that same
+  // turn, so the seed is read after commit and applied once per object.
+  useEffect(() => {
+    if (!active || !importSeed || appliedSeedRef.current === importSeed) return;
+    appliedSeedRef.current = importSeed;
+    setDialogSeed(importSeed);
+    setError(null);
+    setImportOpen(true);
+    onImportSeedConsumed?.();
+  }, [active, importSeed, onImportSeedConsumed]);
 
   // The tray Subscriptions submenu switches the active subscription while this page may
   // be on screen. Re-read the index so the active badge and switch follow
@@ -576,7 +600,12 @@ export function Subscriptions({ active = true }: Props) {
         open={importOpen}
         busy={busy}
         error={error}
-        onOpenChange={setImportOpen}
+        seed={dialogSeed}
+        demoAlbumScan={demoAlbumScan}
+        onOpenChange={(next) => {
+          setImportOpen(next);
+          if (!next) setDialogSeed(null);
+        }}
         onImportUrl={async (url, name, autoUpdate, interval) => {
           const ok = await run(
             async () => {
