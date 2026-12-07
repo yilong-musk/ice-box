@@ -47,6 +47,7 @@ import { ErrorAlert } from "@/components/StatusAlert";
 import { WindowControls } from "@/components/WindowControls";
 import { cn } from "@/lib/utils";
 import { APP_VERSION } from "./lib/appVersion";
+import type { ScannedSubscription } from "./lib/subscriptionQr";
 import { isDesktopShell, isPhoneShell } from "@platform/shell";
 import {
   detectWindowChrome,
@@ -392,10 +393,10 @@ function TitleBar({ label }: { label: string }) {
   );
 }
 
-function App() {
+function App({ demoAlbumScan }: { demoAlbumScan?: ScannedSubscription } = {}) {
   return (
     <RuntimeStoreProvider>
-      <AppShell />
+      <AppShell demoAlbumScan={demoAlbumScan} />
     </RuntimeStoreProvider>
   );
 }
@@ -441,7 +442,7 @@ function SidebarCollapseToggle({
   );
 }
 
-function AppShell() {
+function AppShell({ demoAlbumScan }: { demoAlbumScan?: ScannedSubscription }) {
   const [sidebarOpen, setSidebarOpen] = useState(readSidebarOpen);
   const sidebarOpenRef = useRef(sidebarOpen);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -515,6 +516,10 @@ function AppShell() {
     void resizeWindowWidthBy(grow ? SIDEBAR_WIDTH_DELTA_PX : 0, windowMinSize(open));
   }, []);
   const [tab, setTab] = useState<Tab>("home");
+  const [importSeed, setImportSeed] = useState<ScannedSubscription | null>(null);
+  const consumeImportSeed = useCallback(() => {
+    setImportSeed(null);
+  }, []);
   const [visited, setVisited] = useState<ReadonlySet<Tab>>(
     () => new Set<Tab>(["home"]),
   );
@@ -696,6 +701,8 @@ function AppShell() {
         <KeptPane tab="home" active={tab === "home"}>
           <HomePage
             onNavigate={selectTab}
+            onSubscriptionScan={setImportSeed}
+            demoAlbumScan={demoAlbumScan}
             active={pageTab === "home"}
             onStatus={setGlobalStatus}
           />
@@ -713,7 +720,12 @@ function AppShell() {
       )}
       {visited.has("subs") && (
         <TabPane tab="subs" active={tab === "subs"}>
-          <SubscriptionsPage active={tab === "subs"} />
+          <SubscriptionsPage
+            active={tab === "subs"}
+            importSeed={importSeed}
+            onImportSeedConsumed={consumeImportSeed}
+            demoAlbumScan={demoAlbumScan}
+          />
         </TabPane>
       )}
       {visited.has("rules") && (
@@ -773,14 +785,9 @@ function AppShell() {
             className="phone-header absolute inset-x-0 top-0 z-30 flex items-center gap-2.5 px-4 pt-[max(0.75rem,var(--phone-status-inset))] pb-3"
           >
             <StatusLogo status={status} size={32} />
-            <div className="min-w-0 flex-1">
-              <h1 className="font-heading text-sm font-medium tracking-tight">
-                ice-box
-              </h1>
-              <p className="mt-0.5 text-[11px] leading-none text-muted-foreground dark:text-foreground/50 tabular-nums">
-                {APP_VERSION}
-              </p>
-            </div>
+            <h1 className="min-w-0 flex-1 font-heading text-sm font-medium tracking-tight">
+              ice-box
+            </h1>
             <div data-titlebar-actions className="flex shrink-0 items-center">
               <TitlebarActionSlots
                 items={slotItems}

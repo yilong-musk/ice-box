@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { usePaneVisible } from "@/lib/paneVisibility";
-import { Copy, Maximize2, Power, Terminal } from "lucide-react";
+import { Copy, Maximize2, Power, ScanLine, Terminal } from "lucide-react";
 import {
   api,
   formatInvokeError,
@@ -28,6 +28,9 @@ import {
 import { MemoryCard } from "../components/MemoryCard";
 import { TrafficChart } from "../components/TrafficChart";
 import { ConnectionStatsCard } from "../components/ConnectionStatsCard";
+import { SubscriptionQrScreen } from "../components/SubscriptionQrScreen";
+import { TitlebarActions } from "../components/TitlebarActions";
+import type { ScannedSubscription } from "../lib/subscriptionQr";
 import { ProxyModePicker } from "../components/ProxyModePicker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -58,6 +61,10 @@ import { useTransient } from "../lib/transient";
 type Props = {
   onBusyChange?: (busy: boolean) => void;
   onNavigate?: (tab: "subs" | "connections") => void;
+  /** A phone-home scan. The subscriptions page imports it. */
+  onSubscriptionScan?: (scan: ScannedSubscription) => void;
+  /** Website demo album result. Installed apps leave this unset. */
+  demoAlbumScan?: ScannedSubscription;
   /** When false the page stays mounted but stops polling. */
   active?: boolean;
   /** Reports fresh status up to App so the global poll can be skipped while
@@ -135,7 +142,14 @@ function keepIfSame<T>(prev: T | null, next: T): T {
   return prev != null && jsonEqual(prev, next) ? prev : next;
 }
 
-export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Props) {
+export function Home({
+  onBusyChange,
+  onNavigate,
+  onSubscriptionScan,
+  demoAlbumScan,
+  active = true,
+  onStatus,
+}: Props) {
   useLanguagePreference();
   const phone = isPhoneShell();
   const { nextGeneration, isStale } = useGenerationGuard();
@@ -167,6 +181,7 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   const [settingsSaving, setSettingsSaving] = useState(false);
   /** Optimistic Allow LAN state while a settings save is in flight. */
   const [lanOverride, setLanOverride] = useState<boolean | null>(null);
+  const [homeScannerOpen, setHomeScannerOpen] = useState(false);
   const activeRef = useRef(active);
   const settingsRef = useRef<AppSettings | null>(null);
   const [copiedCliProxy, flashCopiedCliProxy] = useTransient(false);
@@ -761,6 +776,12 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
   const permissionRequired = status?.tun_status === "permission_required";
   const recoveryRequired = status?.tun_status === "recovery_required";
 
+  function onHomeScan(parsed: ScannedSubscription) {
+    setHomeScannerOpen(false);
+    onSubscriptionScan?.(parsed);
+    onNavigate?.("subs");
+  }
+
   return (
     <div
       ref={homePanelRef}
@@ -772,6 +793,22 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
       )}
       data-testid="home-panel"
     >
+      {phone ? (
+        <TitlebarActions>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={t("subs.importFromQr")}
+            title={t("subs.importFromQr")}
+            data-icon-only=""
+            data-testid="home-scan-button"
+            onClick={() => setHomeScannerOpen(true)}
+          >
+            <ScanLine aria-hidden="true" />
+          </Button>
+        </TitlebarActions>
+      ) : null}
       {phone && status?.vpn_permission === "denied" && (
         <WarnAlert className="shrink-0">{t("home.warn.vpnPermission")}</WarnAlert>
       )}
@@ -1273,6 +1310,13 @@ export function Home({ onBusyChange, onNavigate, active = true, onStatus }: Prop
           stale={status?.helper_stale === true}
         />
       )}
+      {phone && homeScannerOpen ? (
+        <SubscriptionQrScreen
+          demoAlbumScan={demoAlbumScan}
+          onClose={() => setHomeScannerOpen(false)}
+          onResult={onHomeScan}
+        />
+      ) : null}
     </div>
   );
 }

@@ -16,6 +16,9 @@ import {
 import { Subscriptions } from "./Subscriptions";
 
 const phoneShell = vi.hoisted(() => ({ value: false }));
+const decodeQr = vi.hoisted(() => vi.fn((): { data: string } | null => null));
+
+vi.mock("jsqr", () => ({ default: decodeQr }));
 
 vi.mock("@platform/shell", () => ({
   isPhoneShell: () => phoneShell.value,
@@ -154,6 +157,9 @@ describe("Subscriptions", () => {
     expect(
       within(dialog).getByRole("button", { name: t("subs.importFromFile") }),
     ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: t("subs.importFromQr") }),
+    ).not.toBeInTheDocument();
   });
 
   it("re-reads the active subscription after a tray switch", async () => {
@@ -884,6 +890,248 @@ describe("Subscriptions", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
+  });
+
+  it("imports a subscription link scanned from a QR code on the phone", async () => {
+    phoneShell.value = true;
+    listSubscriptions.mockResolvedValue([]);
+    const add = vi.mocked(api.addSubscription).mockResolvedValue(sampleMeta());
+    const stop = vi.fn();
+    const getUserMedia = vi.fn().mockResolvedValue({
+      getTracks: () => [{ stop }],
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia },
+    });
+    vi.stubGlobal(
+      "BarcodeDetector",
+      class {
+        async detect() {
+          return [
+            {
+              rawValue:
+                "clash://install-config?url=https%3A%2F%2Fexample.com%2Ffrom-qr&name=Home",
+            },
+          ];
+        }
+      },
+    );
+    const readyState = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      "readyState",
+    );
+    Object.defineProperty(HTMLMediaElement.prototype, "readyState", {
+      configurable: true,
+      get: () => HTMLMediaElement.HAVE_CURRENT_DATA,
+    });
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue(undefined);
+
+    try {
+      render(<Subscriptions />);
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: t("subs.importTitle") })).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole("button", { name: t("subs.importTitle") }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importFromQr") }));
+      const scanner = within(dialog).getByTestId("sub-import-qr-screen");
+      expect(within(scanner).getByTestId("sub-import-qr-video")).toBeInTheDocument();
+      expect(within(scanner).getByRole("button", { name: t("subs.importQrAlbum") })).toBeInTheDocument();
+      expect(await within(dialog).findByLabelText(t("subs.url"))).toHaveValue(
+        "https://example.com/from-qr",
+      );
+      expect(within(dialog).queryByTestId("sub-import-qr-screen")).not.toBeInTheDocument();
+      expect(within(dialog).getByLabelText(t("subs.name"))).toHaveValue("Home");
+      fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importAction") }));
+      await waitFor(() => {
+        expect(add).toHaveBeenCalledWith(
+          "https://example.com/from-qr",
+          "Home",
+          false,
+          "twelve_hours",
+        );
+      });
+      await waitFor(() => {
+        expect(stop).toHaveBeenCalled();
+      });
+    } finally {
+      play.mockRestore();
+      vi.unstubAllGlobals();
+      if (readyState) {
+        Object.defineProperty(HTMLMediaElement.prototype, "readyState", readyState);
+      }
+    }
+  });
+
+  it("decodes a camera frame when the platform QR detector is missing", async () => {
+    phoneShell.value = true;
+    listSubscriptions.mockResolvedValue([]);
+    const add = vi.mocked(api.addSubscription).mockResolvedValue(sampleMeta());
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }),
+      },
+    });
+    decodeQr.mockReturnValue({ data: "https://example.com/from-frame" });
+    const readyState = Object.getOwnPropertyDescriptor(
+      HTMLMediaElement.prototype,
+      "readyState",
+    );
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (
+      this: HTMLMediaElement,
+    ) {
+      Object.defineProperty(this, "readyState", { configurable: true, value: 2 });
+      Object.defineProperty(this, "videoWidth", { configurable: true, value: 32 });
+      Object.defineProperty(this, "videoHeight", { configurable: true, value: 32 });
+      return Promise.resolve();
+    });
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: () => undefined,
+      getImageData: () => ({ data: new Uint8ClampedArray(16), width: 2, height: 2 }),
+    } as unknown as CanvasRenderingContext2D);
+
+    try {
+      render(<Subscriptions />);
+      fireEvent.click(await screen.findByRole("button", { name: t("subs.importTitle") }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importFromQr") }));
+      expect(within(dialog).getByTestId("sub-import-qr-video")).toBeInTheDocument();
+      expect(await within(dialog).findByLabelText(t("subs.url"))).toHaveValue(
+        "https://example.com/from-frame",
+      );
+      expect(within(dialog).queryByTestId("sub-import-qr-screen")).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(decodeQr).toHaveBeenCalled();
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importAction") }));
+      await waitFor(() => {
+        expect(add).toHaveBeenCalledWith(
+          "https://example.com/from-frame",
+          undefined,
+          false,
+          "twelve_hours",
+        );
+      });
+    } finally {
+      decodeQr.mockReset();
+      decodeQr.mockReturnValue(null);
+      play.mockRestore();
+      getContext.mockRestore();
+      if (readyState) {
+        Object.defineProperty(HTMLMediaElement.prototype, "readyState", readyState);
+      }
+    }
+  });
+
+  it("imports a subscription QR chosen from the album", async () => {
+    phoneShell.value = true;
+    listSubscriptions.mockResolvedValue([]);
+    const add = vi.mocked(api.addSubscription).mockResolvedValue(sampleMeta());
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(() => new Promise(() => {})) },
+    });
+    decodeQr.mockReturnValue({ data: "https://example.com/from-album" });
+    class FakeImage {
+      naturalWidth = 64;
+      naturalHeight = 64;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: () => undefined,
+      getImageData: () => ({ data: new Uint8ClampedArray(16), width: 2, height: 2 }),
+    } as unknown as CanvasRenderingContext2D);
+
+    try {
+      render(<Subscriptions />);
+      fireEvent.click(await screen.findByRole("button", { name: t("subs.importTitle") }));
+      const dialog = await screen.findByRole("dialog", { name: t("subs.importTitle") });
+      fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importFromQr") }));
+      fireEvent.change(within(dialog).getByTestId("sub-import-qr-album"), {
+        target: { files: [new File(["png"], "code.png", { type: "image/png" })] },
+      });
+      expect(await within(dialog).findByLabelText(t("subs.url"))).toHaveValue(
+        "https://example.com/from-album",
+      );
+      expect(within(dialog).queryByTestId("sub-import-qr-screen")).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importAction") }));
+      await waitFor(() => {
+        expect(add).toHaveBeenCalledWith(
+          "https://example.com/from-album",
+          undefined,
+          false,
+          "twelve_hours",
+        );
+      });
+    } finally {
+      decodeQr.mockReset();
+      decodeQr.mockReturnValue(null);
+      getContext.mockRestore();
+    }
+  });
+
+  it("treats album as a scanned demo subscription when a demo result is provided", async () => {
+    phoneShell.value = true;
+    listSubscriptions.mockResolvedValue([]);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(() => new Promise(() => {})) },
+    });
+
+    render(
+      <Subscriptions
+        demoAlbumScan={{
+          kind: "url",
+          url: "https://demo.ice-box.dev/airport.yaml",
+          name: "Demo Airport",
+        }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: t("subs.importTitle") }));
+    const dialog = await screen.findByRole("dialog", { name: t("subs.importTitle") });
+    fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importFromQr") }));
+    fireEvent.click(screen.getByRole("button", { name: t("subs.importQrAlbum") }));
+    expect(dialog).toBeInTheDocument();
+    expect(await within(dialog).findByLabelText(t("subs.url"))).toHaveValue(
+      "https://demo.ice-box.dev/airport.yaml",
+    );
+    expect(within(dialog).getByLabelText(t("subs.name"))).toHaveValue("Demo Airport");
+    expect(within(dialog).getByRole("button", { name: t("subs.importFromUrl") })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(decodeQr).not.toHaveBeenCalled();
+  });
+
+  it("imports a subscription handed off from the home scanner", async () => {
+    phoneShell.value = true;
+    listSubscriptions.mockResolvedValue([]);
+    const add = vi.mocked(api.addSubscription).mockResolvedValue(sampleMeta());
+    const consumed = vi.fn();
+    const seed = {
+      kind: "url" as const,
+      url: "https://example.com/from-home",
+      name: "Home",
+    };
+    render(<Subscriptions importSeed={seed} onImportSeedConsumed={consumed} />);
+    const dialog = await screen.findByRole("dialog", { name: t("subs.importTitle") });
+    expect(within(dialog).getByLabelText(t("subs.url"))).toHaveValue(seed.url);
+    expect(within(dialog).getByLabelText(t("subs.name"))).toHaveValue("Home");
+    expect(consumed).toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: t("subs.importAction") }));
+    await waitFor(() => {
+      expect(add).toHaveBeenCalledWith(seed.url, "Home", false, "twelve_hours");
+    });
+    expect(vi.mocked(clearNodesSnapshot)).toHaveBeenCalled();
   });
 
   it("hides refresh and the subscription link for a file import", async () => {
