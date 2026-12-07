@@ -12,10 +12,9 @@ import { api, formatInvokeError, type ConnectionRow } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { connectionChain, connectionTarget, processName } from "@/lib/connections";
+import { connectionChain, connectionTarget } from "@/lib/connections";
 import { t } from "@/lib/i18n";
 import { formatBytes } from "@/lib/traffic";
-import { TONE_WASH } from "@/lib/tone";
 import { cn } from "@/lib/utils";
 
 const POLL_MS = 1000;
@@ -91,36 +90,22 @@ const TONE_CHIP = {
   up: "bg-traffic-up/10 text-traffic-up",
 } as const;
 
-function ConnectionLine({
-  row,
-  usage,
-}: {
-  row: ConnectionRow;
-  /** Upload plus download relative to the largest total in the preview, 0 to 1. */
-  usage: number;
-}) {
+function ConnectionLine({ row }: { row: ConnectionRow }) {
   const target = connectionTarget(row) || t("common.dash");
-  const process = processName(row.process_path);
-  const chain = connectionChain(row);
-  const detail = [process, chain].filter(Boolean).join(" · ") || t("common.dash");
+  const detail = connectionChain(row) || t("common.dash");
   return (
     <div
       role="listitem"
-      className="relative grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-0.5 py-1"
+      className={cn(
+        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1",
+        // Step odd rows toward the page. Light mode needs a heavier mix
+        // because --background sits close to --card.
+        "odd:bg-[color-mix(in_oklch,var(--card),var(--background)_86%)]",
+        "dark:odd:bg-[color-mix(in_oklch,var(--card),var(--background)_40%)]",
+      )}
       data-testid="home-connection-row"
     >
-      {usage > 0 ? (
-        <div
-          aria-hidden="true"
-          className={cn(
-            "pointer-events-none absolute inset-y-0 start-0 bg-linear-to-r rtl:bg-linear-to-l",
-            TONE_WASH.ok,
-          )}
-          style={{ width: `${usage * 100}%` }}
-          data-testid="home-connection-usage"
-        />
-      ) : null}
-      <div className="relative min-w-0">
+      <div className="min-w-0">
         <span
           className="block truncate text-xs font-medium"
           title={target}
@@ -140,7 +125,7 @@ function ConnectionLine({
       </div>
       <span
         dir="ltr"
-        className="relative whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground"
+        className="whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground"
         data-testid="home-connection-traffic"
       >
         <span className="text-traffic-down">↓</span> {formatBytes(row.download)}{" "}
@@ -211,7 +196,6 @@ export function ConnectionStatsCard({
 
   const dash = "—";
   const rows = snapshot?.connections ?? [];
-  const maxTotal = rows.reduce((max, row) => Math.max(max, row.upload + row.download), 0);
   const empty = !running
     ? t("connections.stopped")
     : error
@@ -274,14 +258,14 @@ export function ConnectionStatsCard({
             {empty}
           </p>
         ) : (
-          <ScrollArea type="scroll" scrollHideDelay={600} className="min-h-0 flex-1 overflow-hidden">
+          <ScrollArea
+            type="scroll"
+            scrollHideDelay={600}
+            className="min-h-0 flex-1 overflow-hidden"
+          >
             <div role="list" aria-label={t("connections.listAria")} className="flex flex-col">
               {rows.map((row) => (
-                <ConnectionLine
-                  key={row.id}
-                  row={row}
-                  usage={maxTotal > 0 ? (row.upload + row.download) / maxTotal : 0}
-                />
+                <ConnectionLine key={row.id} row={row} />
               ))}
             </div>
           </ScrollArea>
