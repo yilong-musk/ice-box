@@ -97,7 +97,7 @@ function ConnectionLine({ row }: { row: ConnectionRow }) {
     <div
       role="listitem"
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1",
+        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-md px-2 py-1",
         // Step odd rows toward the page. Light mode needs a heavier mix
         // because --background sits close to --card.
         "odd:bg-[color-mix(in_oklch,var(--card),var(--background)_86%)]",
