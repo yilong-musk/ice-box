@@ -182,9 +182,28 @@ fn fetch_origin() -> Option<ExitSample> {
     read_limited(&agent, TRACE_URL).and_then(|body| parse_trace(&body))
 }
 
+/// What [`observe`] can say without waiting for the network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExitObservation {
+    /// No sample yet, and a request is in flight or has not finished.
+    Probing,
+    /// The last request for this key finished without an address.
+    Down,
+    /// A sample is available. A refresh may still be in flight.
+    Up(ExitSample),
+}
+
+fn observation(sample: Option<ExitSample>, inflight: bool, settled_miss: bool) -> ExitObservation {
+    match sample {
+        Some(sample) => ExitObservation::Up(sample),
+        None if inflight || !settled_miss => ExitObservation::Probing,
+        None => ExitObservation::Down,
+    }
+}
+
 /// Cached exit for `key`. Starts a probe when the sample is missing or stale.
 /// Returns immediately; the first sample appears on a later status read.
-pub(crate) fn observe(key: &str, proxy_url: &str) -> Option<ExitSample> {
+pub(crate) fn observe(key: &str, proxy_url: &str) -> ExitObservation {
     let mut slot = lock();
     let same = slot.key == key;
     let age = slot.fetched_at.elapsed();
@@ -195,8 +214,12 @@ pub(crate) fn observe(key: &str, proxy_url: &str) -> Option<ExitSample> {
             age < RETRY_AFTER_MISS
         };
     let current = if same { slot.sample.clone() } else { None };
-    if fresh || slot.inflight_key.as_deref() == Some(key) {
-        return current;
+    let inflight = slot.inflight_key.as_deref() == Some(key);
+    // A miss counts only after a completed attempt for this key. An empty
+    // cache and a switch to another outbound are not misses.
+    let settled_miss = same && slot.sample.is_none() && slot.inflight_key.is_none();
+    if fresh || inflight {
+        return observation(current, inflight, settled_miss);
     }
     let generation = slot.generation;
     slot.inflight_key = Some(key.to_string());
@@ -223,8 +246,10 @@ pub(crate) fn observe(key: &str, proxy_url: &str) -> Option<ExitSample> {
         if slot.inflight_key.as_deref() == Some(key) {
             slot.inflight_key = None;
         }
+        // The attempt never started. The next status read tries again.
+        return observation(current, true, false);
     }
-    current
+    observation(current, true, false)
 }
 
 fn fetch_exit(proxy_url: &str) -> Option<ExitSample> {
@@ -307,6 +332,66 @@ mod tests {
     #[test]
     fn a_closed_proxy_does_not_invent_an_address() {
         assert!(fetch_exit("http://127.0.0.1:1").is_none());
+    }
+
+    #[test]
+    fn a_settled_miss_is_down_and_an_inflight_read_stays_probing() {
+        use super::{lock, observation, observe, ExitObservation, ExitSample};
+
+        let sample = ExitSample {
+            ip: "1.1.1.1".into(),
+            country: Some("US".into()),
+        };
+        assert!(matches!(
+            observation(Some(sample.clone()), true, false),
+            ExitObservation::Up(seen) if seen == sample
+        ));
+        assert!(matches!(
+            observation(None, true, true),
+            ExitObservation::Probing
+        ));
+        assert!(matches!(
+            observation(None, false, false),
+            ExitObservation::Probing
+        ));
+        assert!(matches!(
+            observation(None, false, true),
+            ExitObservation::Down
+        ));
+
+        super::clear();
+        {
+            let mut slot = lock();
+            slot.key = "node".into();
+            slot.fetched_at = std::time::Instant::now();
+            slot.sample = None;
+            slot.inflight_key = None;
+        }
+        assert!(matches!(
+            observe("node", "http://127.0.0.1:1"),
+            ExitObservation::Down
+        ));
+        assert!(lock().inflight_key.is_none());
+
+        {
+            let mut slot = lock();
+            slot.inflight_key = Some("node".into());
+        }
+        assert!(matches!(
+            observe("node", "http://127.0.0.1:1"),
+            ExitObservation::Probing
+        ));
+
+        {
+            let mut slot = lock();
+            slot.sample = Some(sample.clone());
+            slot.inflight_key = Some("node".into());
+        }
+        match observe("node", "http://127.0.0.1:1") {
+            ExitObservation::Up(seen) => assert_eq!(seen, sample),
+            other => panic!("expected the cached exit, got {other:?}"),
+        }
+        super::clear();
     }
 
     #[test]

@@ -83,6 +83,23 @@ const VPN_STATE: Record<TunnelStatus, { labelKey: MessageKey; dotClassName: stri
   stopped: { labelKey: "home.vpnState.disconnected", dotClassName: "bg-muted-foreground/40" },
 };
 
+/** Header badge while the service is up. `off` is the service-stopped look. */
+const EXIT_BADGE = {
+  ok: { badge: "bg-ok/12 text-ok dark:bg-ok/18", dot: "bg-ok" },
+  down: {
+    badge: "bg-destructive/10 text-destructive dark:bg-destructive/20",
+    dot: "bg-destructive",
+  },
+  probing: { badge: "bg-warn/12 text-warn dark:bg-warn/18", dot: "animate-pulse bg-warn" },
+  off: { badge: "text-muted-foreground", dot: "bg-muted-foreground/45" },
+} as const;
+
+const EXIT_TITLE = {
+  ok: "home.exit.ok",
+  down: "home.exit.down",
+  probing: "home.exit.probing",
+} as const satisfies Record<string, MessageKey>;
+
 const GROUP_TYPES = ["selector", "urltest", "fallback", "loadbalance"];
 
 function formatOutbound(tag: string, nodes: NodeInfo[]): string {
@@ -556,6 +573,20 @@ export function Home({
       : landingPending
         ? "probing"
         : "idle";
+  // While probing is on, the header badge follows the exit. A fresh selection
+  // hides the previous address, so it reads as in flight until status catches up.
+  const exitHealth: "ok" | "down" | "probing" | null =
+    !running || !probeEnabled
+      ? null
+      : snapshotWins || statusOutbound?.landing_probe === "probing"
+        ? "probing"
+        : landingIp || statusOutbound?.landing_probe === "ok"
+          ? "ok"
+          : statusOutbound?.landing_probe === "down"
+            ? "down"
+            : statusOutbound
+              ? "probing"
+              : null;
   const outboundRows: {
     label: string;
     value: string;
@@ -761,6 +792,8 @@ export function Home({
   const proxyBackendLabel = activeBackendTun
     ? t("home.backend.tun")
     : t("home.backend.system");
+  const badgeTone = exitHealth ?? (proxyOn ? "ok" : "off");
+  const badgeStyle = EXIT_BADGE[badgeTone];
   // One wiring for the phone's round button and the desktop's labelled one.
   const powerButtonProps = {
     type: "button",
@@ -953,20 +986,14 @@ export function Home({
               <CardAction>
                 <Badge
                   variant="secondary"
-                  className={cn(
-                    "-my-0.5 h-5 gap-1 px-1.5 text-[11px]",
-                    proxyOn
-                      ? "bg-ok/12 text-ok dark:bg-ok/18"
-                      : "text-muted-foreground",
-                  )}
+                  className={cn("-my-0.5 h-5 gap-1 px-1.5 text-[11px]", badgeStyle.badge)}
+                  title={exitHealth ? t(EXIT_TITLE[exitHealth]) : undefined}
                   data-testid="home-backend-badge"
+                  data-exit={exitHealth ?? (proxyOn ? "on" : "off")}
                 >
                   <span
                     aria-hidden="true"
-                    className={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      proxyOn ? "bg-ok" : "bg-muted-foreground/45",
-                    )}
+                    className={cn("size-1.5 shrink-0 rounded-full", badgeStyle.dot)}
                   />
                   {proxyBackendLabel}
                 </Badge>

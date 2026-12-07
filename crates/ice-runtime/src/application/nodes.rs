@@ -223,21 +223,30 @@ pub fn outbound_summary(
     let shown_now = group_now.filter(|_| is_group);
     // Exit probes hit a third-party HTTPS endpoint through the mixed inbound.
     // Off by settings (`probe_exit_ip`) or when the core is stopped.
-    let (landing_ip, landing_country) = if running && probe_exit_ip_enabled(settings) {
+    let (landing_ip, landing_country, landing_probe) = if running && probe_exit_ip_enabled(settings)
+    {
         match (settings, exit_proxy_url(state, settings)) {
             (Some(settings), Some(proxy)) => {
                 let key =
                     exit_probe_cache_key(settings, &proxy, &outbound.tag, shown_now.as_deref());
                 match super::exit_probe::observe(&key, &proxy) {
-                    Some(sample) => (Some(sample.ip), sample.country),
-                    None => (None, None),
+                    super::exit_probe::ExitObservation::Up(sample) => {
+                        (Some(sample.ip), sample.country, Some(LandingProbe::Ok))
+                    }
+                    super::exit_probe::ExitObservation::Probing => {
+                        (None, None, Some(LandingProbe::Probing))
+                    }
+                    super::exit_probe::ExitObservation::Down => {
+                        (None, None, Some(LandingProbe::Down))
+                    }
                 }
             }
-            _ => (None, None),
+            // The core is up but the mixed inbound port is not known yet.
+            _ => (None, None, Some(LandingProbe::Probing)),
         }
     } else {
         super::exit_probe::clear();
-        (None, None)
+        (None, None, None)
     };
     // The user's own origin, measured directly (see `observe_origin`). Same
     // gate as the landing probe; `clear` above drops it when that is off.
@@ -257,6 +266,7 @@ pub fn outbound_summary(
             group_now: shown_now,
             landing_ip,
             landing_country,
+            landing_probe,
             origin_ip,
             origin_country,
         }),

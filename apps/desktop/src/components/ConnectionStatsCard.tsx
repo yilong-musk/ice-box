@@ -98,10 +98,11 @@ function ConnectionLine({ row }: { row: ConnectionRow }) {
       role="listitem"
       className={cn(
         "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-md px-2 py-1",
-        // Step odd rows toward the page. Light mode needs a heavier mix
-        // because --background sits close to --card.
+        // Light mode steps odd rows toward the page, which sits just under the
+        // card. Dark mode's page is darker than the card, so the stripe lifts
+        // toward white instead.
         "odd:bg-[color-mix(in_oklch,var(--card),var(--background)_86%)]",
-        "dark:odd:bg-[color-mix(in_oklch,var(--card),var(--background)_40%)]",
+        "dark:odd:bg-[color-mix(in_oklch,var(--card),white_7%)]",
       )}
       data-testid="home-connection-row"
     >
@@ -210,7 +211,7 @@ export function ConnectionStatsCard({
       className={cn("min-h-0 w-full min-w-0", className)}
       data-testid="home-connection-stats"
     >
-      <CardContent className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="-mx-(--card-spacing) flex shrink-0 items-start">
           <div className="grid min-w-0 flex-1 grid-cols-3 divide-x divide-border/70 rtl:divide-x-reverse">
             <StatCell

@@ -69,6 +69,8 @@ export type SelectedOutbound = {
   group_now: string | null;
   landing_ip?: string | null;
   landing_country?: string | null;
+  /** Set while the core is running and exit probing is enabled. */
+  landing_probe?: "ok" | "down" | "probing" | null;
   origin_ip?: string | null;
   origin_country?: string | null;
 };
