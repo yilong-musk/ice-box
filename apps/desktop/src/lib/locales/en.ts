@@ -110,6 +110,7 @@ export const en = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "Exit IP",
   "home.landing.probing": "Probing…",
+  "home.landing.down": "Unreachable",
   "home.landing.off": "Off",
   "home.landingMap.expand": "Expand map",
   "home.landingMap.title": "Landing map",

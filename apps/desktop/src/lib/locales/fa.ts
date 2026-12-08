@@ -111,6 +111,7 @@ export const fa: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "IP خروجی",
   "home.landing.probing": "در حال بررسی…",
+  "home.landing.down": "قطع",
   "home.landing.off": "خاموش",
   "home.landingMap.expand": "بزرگ‌نمایی نقشه",
   "home.landingMap.title": "نقشه خروجی",

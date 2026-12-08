@@ -111,6 +111,7 @@ export const de: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "Ausgangs-IP",
   "home.landing.probing": "Prüfe…",
+  "home.landing.down": "Nicht erreichbar",
   "home.landing.off": "Aus",
   "home.landingMap.expand": "Karte vergrößern",
   "home.landingMap.title": "Ausgangskarte",

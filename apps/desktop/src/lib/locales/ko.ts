@@ -111,6 +111,7 @@ export const ko: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "출구 IP",
   "home.landing.probing": "탐지 중…",
+  "home.landing.down": "연결 안 됨",
   "home.landing.off": "꺼짐",
   "home.landingMap.expand": "지도 펼치기",
   "home.landingMap.title": "출구 지도",

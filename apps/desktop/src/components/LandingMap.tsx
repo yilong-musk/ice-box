@@ -291,7 +291,7 @@ function getMorphDots(): MorphDots {
   return morphDots;
 }
 
-export type LandingMapState = "located" | "probing" | "off" | "idle";
+export type LandingMapState = "located" | "probing" | "down" | "off" | "idle";
 
 /** Centroid of a country, [lat, lon], or null when it is not in the table. */
 export function landingMapCentroid(

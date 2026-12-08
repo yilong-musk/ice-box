@@ -566,13 +566,6 @@ export function Home({
   // this card. The selected node is the phone shell's current-node row.
   const probeEnabled = settings?.probe_exit_ip !== false;
   const landingPending = running && probeEnabled && !landingIp;
-  const landingMapState: LandingMapState = landingIp
-    ? "located"
-    : !probeEnabled
-      ? "off"
-      : landingPending
-        ? "probing"
-        : "idle";
   // While probing is on, the header badge follows the exit. A fresh selection
   // hides the previous address, so it reads as in flight until status catches up.
   const exitHealth: "ok" | "down" | "probing" | null =
@@ -587,6 +580,18 @@ export function Home({
             : statusOutbound
               ? "probing"
               : null;
+  // A miss has no address, same as a probe still in flight. The probe result
+  // separates them; `landingPending` alone would leave a miss on "probing".
+  const landingDown = exitHealth === "down";
+  const landingMapState: LandingMapState = landingIp
+    ? "located"
+    : !probeEnabled
+      ? "off"
+      : landingDown
+        ? "down"
+        : landingPending
+          ? "probing"
+          : "idle";
   const outboundRows: {
     label: string;
     value: string;
@@ -601,12 +606,16 @@ export function Home({
           : landingIp
         : !probeEnabled
           ? t("home.landing.off")
-          : landingPending
-            ? t("home.landing.probing")
-            : t("common.dash"),
+          : landingDown
+            ? t("home.landing.down")
+            : landingPending
+              ? t("home.landing.probing")
+              : t("common.dash"),
       valueClassName: landingIp
         ? "font-mono tabular-nums"
-        : "text-muted-foreground",
+        : landingDown
+          ? "text-destructive"
+          : "text-muted-foreground",
       testId: "home-outbound-ip",
     },
   ];

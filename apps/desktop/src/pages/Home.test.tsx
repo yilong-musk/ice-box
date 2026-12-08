@@ -1686,6 +1686,8 @@ describe("Home", () => {
     const okBadge = within(ok.container).getByTestId("home-backend-badge");
     expect(okBadge).toHaveClass("text-ok");
     expect(okBadge).toHaveAttribute("title", t("home.exit.ok"));
+    expect(within(ok.container).getByTestId("home-outbound-ip")).toHaveTextContent("1.36.1.1");
+    expect(within(ok.container).getByTestId("landing-map")).toHaveAttribute("data-state", "located");
     ok.unmount();
 
     getStatus.mockResolvedValue({
@@ -1710,6 +1712,13 @@ describe("Home", () => {
     expect(probingBadge).toHaveClass("text-warn");
     expect(probingBadge.querySelector("span")).toHaveClass("bg-warn");
     expect(probingBadge).toHaveAttribute("title", t("home.exit.probing"));
+    expect(within(probing.container).getByTestId("home-outbound-ip")).toHaveTextContent(
+      t("home.landing.probing"),
+    );
+    expect(within(probing.container).getByTestId("landing-map")).toHaveAttribute(
+      "data-state",
+      "probing",
+    );
     probing.unmount();
 
     getStatus.mockResolvedValue({
@@ -1734,6 +1743,10 @@ describe("Home", () => {
     expect(downBadge).toHaveClass("text-destructive");
     expect(downBadge.querySelector("span")).toHaveClass("bg-destructive");
     expect(downBadge).toHaveAttribute("title", t("home.exit.down"));
+    const downIp = within(down.container).getByTestId("home-outbound-ip");
+    expect(downIp).toHaveTextContent(t("home.landing.down"));
+    expect(downIp).toHaveClass("text-destructive");
+    expect(within(down.container).getByTestId("landing-map")).toHaveAttribute("data-state", "down");
   });
 
   it("connects and disconnects the VPN from the power button on the phone shell", async () => {

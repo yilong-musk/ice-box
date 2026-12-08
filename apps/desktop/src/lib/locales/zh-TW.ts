@@ -110,6 +110,7 @@ export const zhTw: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag}（{type}）",
   "home.outbound.ip": "落地 IP",
   "home.landing.probing": "探測中…",
+  "home.landing.down": "不通",
   "home.landing.off": "未開啟",
   "home.landingMap.expand": "展開地圖",
   "home.landingMap.title": "落地地圖",

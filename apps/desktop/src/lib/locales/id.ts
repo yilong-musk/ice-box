@@ -111,6 +111,7 @@ export const id: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "IP keluar",
   "home.landing.probing": "Mendeteksi…",
+  "home.landing.down": "Tidak terjangkau",
   "home.landing.off": "Mati",
   "home.landingMap.expand": "Perluas peta",
   "home.landingMap.title": "Peta titik keluar",

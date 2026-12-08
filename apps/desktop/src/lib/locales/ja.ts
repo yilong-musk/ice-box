@@ -111,6 +111,7 @@ export const ja: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag}（{type}）",
   "home.outbound.ip": "出口 IP",
   "home.landing.probing": "確認中…",
+  "home.landing.down": "届きません",
   "home.landing.off": "オフ",
   "home.landingMap.expand": "マップを拡大",
   "home.landingMap.title": "出口マップ",

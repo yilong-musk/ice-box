@@ -111,6 +111,7 @@ export const ru: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "Выходной IP",
   "home.landing.probing": "Проверка…",
+  "home.landing.down": "Недоступен",
   "home.landing.off": "Откл.",
   "home.landingMap.expand": "Развернуть карту",
   "home.landingMap.title": "Карта выхода",

@@ -111,6 +111,7 @@ export const ptBr: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "IP de saída",
   "home.landing.probing": "Detectando…",
+  "home.landing.down": "Inacessível",
   "home.landing.off": "Desativado",
   "home.landingMap.expand": "Expandir mapa",
   "home.landingMap.title": "Mapa de saída",

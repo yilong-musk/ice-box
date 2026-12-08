@@ -111,6 +111,7 @@ export const tr: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "Çıkış IP'si",
   "home.landing.probing": "Yoklanıyor…",
+  "home.landing.down": "Ulaşılamıyor",
   "home.landing.off": "Kapalı",
   "home.landingMap.expand": "Haritayı genişlet",
   "home.landingMap.title": "Çıkış haritası",

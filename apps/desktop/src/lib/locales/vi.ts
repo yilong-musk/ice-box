@@ -111,6 +111,7 @@ export const vi: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "IP đầu ra",
   "home.landing.probing": "Đang dò…",
+  "home.landing.down": "Không thông",
   "home.landing.off": "Tắt",
   "home.landingMap.expand": "Mở rộng bản đồ",
   "home.landingMap.title": "Bản đồ đầu ra",

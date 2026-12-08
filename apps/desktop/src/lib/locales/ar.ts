@@ -111,6 +111,7 @@ export const ar: Record<MessageKey, string> = {
   "home.outboundTyped": "{tag} ({type})",
   "home.outbound.ip": "IP المخرج",
   "home.landing.probing": "جارٍ الفحص…",
+  "home.landing.down": "غير متصل",
   "home.landing.off": "معطّل",
   "home.landingMap.expand": "توسيع الخريطة",
   "home.landingMap.title": "خريطة المخرج",
