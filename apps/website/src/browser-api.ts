@@ -624,6 +624,7 @@ export const api = {
           outbound_type: node.outbound_type,
           group_now: node.group_now,
           landing_ip: running ? DEMO_LANDING_IP : null,
+          landing_probe: running ? "ok" : null,
           landing_country: running
             ? demoLandingCountry(node.group_now ?? node.tag, demoLanguage())
             : null,

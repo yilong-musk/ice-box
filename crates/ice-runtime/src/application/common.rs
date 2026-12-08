@@ -184,6 +184,18 @@ pub struct MemoryUsage {
     pub bands: crate::proc_memory::MemoryBands,
 }
 
+/// What the exit probe last concluded for the selected outbound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandingProbe {
+    /// A request is in flight and no sample is available yet.
+    Probing,
+    /// The trace returned an address.
+    Ok,
+    /// The last request finished without an address. A retry is scheduled.
+    Down,
+}
+
 /// The exit Home shows. Member lists stay on the Nodes page and the tray.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SelectedOutbound {
@@ -195,6 +207,9 @@ pub struct SelectedOutbound {
     /// ISO 3166-1 alpha-2 country of that IP, from the same probe. Absent when
     /// the probe has not landed or Cloudflare did not report a country.
     pub landing_country: Option<String>,
+    /// Present while the core is running and exit probing is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landing_probe: Option<LandingProbe>,
     /// The user's own public IP, from the same trace sent directly (not
     /// through the core's proxy). Same setting gate as the landing probe.
     pub origin_ip: Option<String>,

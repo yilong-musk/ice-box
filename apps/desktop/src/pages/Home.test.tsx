@@ -1635,6 +1635,120 @@ describe("Home", () => {
     expect(view.getByTestId("home-backend-badge")).toHaveTextContent(t("home.backend.system"));
   });
 
+  it("colors the proxy badge from the exit probe", async () => {
+    const status = {
+      core: {
+        status: "running",
+        message: null,
+        inbound_host: "127.0.0.1",
+        inbound_port: 17890,
+      },
+      subscription_count: 1,
+      proxy_recovery_warning: null,
+      system_proxy_applied: true,
+      system_proxy_recorded: true,
+      system_proxy_available: true,
+      has_nodes: true,
+      ...tunStatus,
+    };
+    getSettings.mockResolvedValue({
+      mixed_listen: "127.0.0.1",
+      mixed_port: 17890,
+      clash_api_listen: "127.0.0.1",
+      clash_api_port: 19090,
+      selected_tag: "Proxies",
+      auto_set_system_proxy: true,
+      proxy_service_enabled: true,
+      allow_lan: false,
+      proxy_mode: "rule",
+      probe_exit_ip: true,
+      tun: tunSettings,
+    });
+
+    getStatus.mockResolvedValue({
+      ...status,
+      selected_outbound: {
+        tag: "Proxies",
+        outbound_type: "selector",
+        group_now: "HK-1",
+        landing_ip: "1.36.1.1",
+        landing_country: "HK",
+        landing_probe: "ok",
+      },
+    });
+    const ok = render(<Home />);
+    await waitFor(() => {
+      expect(within(ok.container).getByTestId("home-backend-badge")).toHaveAttribute(
+        "data-exit",
+        "ok",
+      );
+    });
+    const okBadge = within(ok.container).getByTestId("home-backend-badge");
+    expect(okBadge).toHaveClass("text-ok");
+    expect(okBadge).toHaveAttribute("title", t("home.exit.ok"));
+    expect(within(ok.container).getByTestId("home-outbound-ip")).toHaveTextContent("1.36.1.1");
+    expect(within(ok.container).getByTestId("landing-map")).toHaveAttribute("data-state", "located");
+    ok.unmount();
+
+    getStatus.mockResolvedValue({
+      ...status,
+      selected_outbound: {
+        tag: "Proxies",
+        outbound_type: "selector",
+        group_now: "HK-1",
+        landing_ip: null,
+        landing_country: null,
+        landing_probe: "probing",
+      },
+    });
+    const probing = render(<Home />);
+    await waitFor(() => {
+      expect(within(probing.container).getByTestId("home-backend-badge")).toHaveAttribute(
+        "data-exit",
+        "probing",
+      );
+    });
+    const probingBadge = within(probing.container).getByTestId("home-backend-badge");
+    expect(probingBadge).toHaveClass("text-warn");
+    expect(probingBadge.querySelector("span")).toHaveClass("bg-warn");
+    expect(probingBadge).toHaveAttribute("title", t("home.exit.probing"));
+    expect(within(probing.container).getByTestId("home-outbound-ip")).toHaveTextContent(
+      t("home.landing.probing"),
+    );
+    expect(within(probing.container).getByTestId("landing-map")).toHaveAttribute(
+      "data-state",
+      "probing",
+    );
+    probing.unmount();
+
+    getStatus.mockResolvedValue({
+      ...status,
+      selected_outbound: {
+        tag: "Proxies",
+        outbound_type: "selector",
+        group_now: "HK-1",
+        landing_ip: null,
+        landing_country: null,
+        landing_probe: "down",
+      },
+    });
+    const down = render(<Home />);
+    await waitFor(() => {
+      expect(within(down.container).getByTestId("home-backend-badge")).toHaveAttribute(
+        "data-exit",
+        "down",
+      );
+    });
+    const downBadge = within(down.container).getByTestId("home-backend-badge");
+    expect(downBadge).toHaveClass("text-destructive");
+    expect(downBadge.querySelector("span")).toHaveClass("bg-destructive");
+    expect(downBadge).toHaveAttribute("title", t("home.exit.down"));
+    const downIp = within(down.container).getByTestId("home-outbound-ip");
+    expect(downIp).toHaveTextContent(t("home.landing.down"));
+    expect(downIp).toHaveClass("text-destructive");
+    expect(within(down.container).getByTestId("landing-map")).toHaveAttribute("data-state", "down");
+  });
+
   it("connects and disconnects the VPN from the power button on the phone shell", async () => {
     phoneShell.value = true;
     getStatus.mockResolvedValue({
