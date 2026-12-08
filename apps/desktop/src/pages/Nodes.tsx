@@ -550,6 +550,12 @@ export function Nodes({
   const [running, setRunning] = useState(
     () => readNodesSnapshot()?.running ?? false,
   );
+  // A snapshot's `running` is only a hint for the controls. The prefetch can
+  // store the last committed status the backend served while startup still
+  // held the orchestration lock, when the core was already starting but the
+  // served view still said "stopped". The stopped warning waits for a status
+  // this page read itself, so that stale hint never flashes on first paint.
+  const [statusKnown, setStatusKnown] = useState(false);
   const [listReady, setListReady] = useState(
     () => (readNodesSnapshot()?.nodes.length ?? 0) > 0,
   );
@@ -797,7 +803,14 @@ export function Nodes({
       ]);
       if (isStale(gen) || !activeRef.current) return;
       const selected = resolveSelectedTag(settings.selected_tag, n);
-      const runningNow = status?.core.status === "running";
+      // A `refresh_pending` status is the runtime's last committed view served
+      // while a mutation holds the orchestration lock (cold-start auto-start
+      // included). Its core state can lag reality, so it neither confirms nor
+      // moves the running state.
+      const statusPending = status == null || status.refresh_pending === true;
+      const runningNow = statusPending
+        ? runningRef.current
+        : status.core.status === "running";
       const prevNodes = nodesRef.current;
       let subscriptionUpdated = false;
       if (Array.isArray(subscriptions)) {
@@ -834,6 +847,7 @@ export function Nodes({
       setNodes((prev) => reuseUnchangedNodes(prev, n));
       setSelectedTag((prev) => (prev === selected ? prev : selected));
       setRunning((prev) => (prev === runningNow ? prev : runningNow));
+      if (!statusPending) setStatusKnown(true);
       writeNodesSnapshot({
         nodes: n,
         selectedTag: selected,
@@ -1330,7 +1344,7 @@ export function Nodes({
       ) : null}
       {error && <ErrorAlert className="shrink-0">{error}</ErrorAlert>}
 
-      {!running && nodes.length > 0 && (
+      {statusKnown && !running && nodes.length > 0 && (
         <WarnAlert className="shrink-0">
           {t("nodes.notRunningWarn")}
         </WarnAlert>
