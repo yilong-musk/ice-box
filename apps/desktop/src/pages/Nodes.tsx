@@ -555,7 +555,7 @@ export function Nodes({
   // held the orchestration lock, when the core was already starting but the
   // served view still said "stopped". The stopped warning waits for a status
   // this page read itself, so that stale hint never flashes on first paint.
-  const [statusKnown, setStatusKnown] = useState(false);
+  const [statusSettled, setStatusSettled] = useState(false);
   const [listReady, setListReady] = useState(
     () => (readNodesSnapshot()?.nodes.length ?? 0) > 0,
   );
@@ -847,7 +847,7 @@ export function Nodes({
       setNodes((prev) => reuseUnchangedNodes(prev, n));
       setSelectedTag((prev) => (prev === selected ? prev : selected));
       setRunning((prev) => (prev === runningNow ? prev : runningNow));
-      if (!statusPending) setStatusKnown(true);
+      if (!statusPending) setStatusSettled(true);
       writeNodesSnapshot({
         nodes: n,
         selectedTag: selected,
@@ -895,6 +895,10 @@ export function Nodes({
   useEffect(() => {
     activeRef.current = active;
     if (!active) {
+      // Polling stops while another tab is shown, so the last settled status
+      // can age before the next visit. Forget it here instead of on
+      // activation: the warning must not paint once while the refresh runs.
+      setStatusSettled(false);
       nextGeneration();
       return;
     }
@@ -1344,7 +1348,7 @@ export function Nodes({
       ) : null}
       {error && <ErrorAlert className="shrink-0">{error}</ErrorAlert>}
 
-      {statusKnown && !running && nodes.length > 0 && (
+      {statusSettled && !running && nodes.length > 0 && (
         <WarnAlert className="shrink-0">
           {t("nodes.notRunningWarn")}
         </WarnAlert>

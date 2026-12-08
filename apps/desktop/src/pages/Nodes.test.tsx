@@ -329,6 +329,75 @@ describe("Nodes", () => {
     });
   });
 
+  it("keeps a running service running through a pending status read", async () => {
+    useFlatProfile();
+    const { container } = render(<Nodes />);
+    const view = within(container);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: t("nodes.batchTest") })).toBeEnabled();
+    });
+
+    // A mutation holds the orchestration lock and serves the previous
+    // committed view. Once this refresh has painted, it must not have moved
+    // the page back to stopped.
+    listNodes.mockResolvedValue([
+      { tag: "fresh-node", outbound_type: "trojan", group_now: null, group_all: null },
+    ]);
+    getStatus.mockResolvedValue({
+      core: { status: "stopped", message: null, inbound_host: null, inbound_port: null },
+      refresh_pending: true,
+      subscription_count: 1,
+      proxy_recovery_warning: null,
+      system_proxy_applied: false,
+      system_proxy_recorded: false,
+      system_proxy_available: true,
+    });
+    await act(async () => {
+      stateChangedHandler?.();
+    });
+    await view.findByText("fresh-node");
+
+    expect(view.queryByText(t("nodes.notRunningWarn"))).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: t("nodes.batchTest") })).toBeEnabled();
+  });
+
+  it("waits for a fresh status after the pane was hidden", async () => {
+    useFlatProfile();
+    getStatus.mockResolvedValue({
+      core: { status: "stopped", message: null, inbound_host: null, inbound_port: null },
+      refresh_pending: false,
+      subscription_count: 1,
+      proxy_recovery_warning: null,
+      system_proxy_applied: false,
+      system_proxy_recorded: false,
+      system_proxy_available: true,
+    });
+    const { container, rerender } = render(<Nodes />);
+    const view = within(container);
+    await waitFor(() => {
+      expect(view.getByText(t("nodes.notRunningWarn"))).toBeInTheDocument();
+    });
+
+    // The hidden pane stops polling; the service starts meanwhile. Coming
+    // back must not paint the stopped warning once from the stale read.
+    rerender(<Nodes active={false} />);
+    getStatus.mockResolvedValue({
+      core: { status: "running", message: null, inbound_host: "127.0.0.1", inbound_port: 17890 },
+      refresh_pending: false,
+      subscription_count: 1,
+      proxy_recovery_warning: null,
+      system_proxy_applied: true,
+      system_proxy_recorded: true,
+      system_proxy_available: true,
+    });
+    rerender(<Nodes active />);
+
+    expect(view.queryByText(t("nodes.notRunningWarn"))).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: t("nodes.batchTest") })).toBeEnabled();
+    });
+  });
+
   it("publishes the selected node to the shared snapshot", async () => {
     useFlatProfile();
     const { container } = render(<Nodes />);
