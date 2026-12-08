@@ -1775,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "ice-app"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-engine",
  "serde",
@@ -1784,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "ice-box"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1814,7 +1814,7 @@ dependencies = [
 
 [[package]]
 name = "ice-box-mobile"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-app",
  "ice-config",
@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "ice-cli"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-config",
  "ice-core",
@@ -1853,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "ice-codegen"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-runtime",
  "ice-types",
@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "ice-config"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "getrandom 0.2.17",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "ice-config-guard"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-rule-set",
  "ice-types",
@@ -1888,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "ice-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "ice-spawn",
@@ -1906,14 +1906,14 @@ dependencies = [
 
 [[package]]
 name = "ice-elevate"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "ice-engine"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-config",
  "ice-subscription",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "ice-helper"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-config-guard",
  "ice-spawn",
@@ -1941,7 +1941,7 @@ dependencies = [
 
 [[package]]
 name = "ice-proxy-sys"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "ice-config",
@@ -1956,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "ice-rule-set"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "flate2",
  "regex-syntax",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "ice-runtime"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "fs2",
  "ice-config",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "ice-spawn"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "libc",
  "tracing",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "ice-subscription"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "ice-tun-helper-proto"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-types",
  "serde",
@@ -2034,7 +2034,7 @@ dependencies = [
 
 [[package]]
 name = "ice-tun-journal"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-types",
  "libc",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "ice-tun-launcher"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-config-guard",
  "ice-spawn",
@@ -2057,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "ice-tun-pin"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "sha2 0.10.9",
  "windows-sys 0.59.0",
@@ -2065,7 +2065,7 @@ dependencies = [
 
 [[package]]
 name = "ice-tun-sys"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ice-config-guard",
  "ice-helper",
@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "ice-types"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -4645,7 +4645,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-tunnel"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",

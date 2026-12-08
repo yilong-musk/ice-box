@@ -164,12 +164,12 @@ async function verifyMockedHomeData(page) {
     throw new Error("Live Demo must show the MCP navigation entry");
   }
 
-  const currentNode = (
-    await page.getByTestId("home-proxy-current-node").textContent({ timeout: 15_000 })
-  )?.trim();
-  if (!currentNode || currentNode === "—") {
+  // Desktop Home replaced the selected-node row with the Allow LAN switch.
+  const allowLan = page.getByTestId("home-allow-lan");
+  await allowLan.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await allowLan.getAttribute("role")) !== "switch") {
     throw new Error(
-      `Live Demo proxy status card must show the selected node, got ${JSON.stringify(currentNode)}`,
+      `Live Demo proxy status card must show the Allow LAN switch, got role ${JSON.stringify(await allowLan.getAttribute("role"))}`,
     );
   }
 }

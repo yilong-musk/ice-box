@@ -5,8 +5,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-08
+
+### Highlights
+
+- Desktop Home lists the busiest live connections and an Allow LAN switch.
+  The proxy badge follows the exit probe: green, yellow, or red.
+- The phone imports a subscription from a `clash://` or `sing-box://` QR code.
+- Switching between system proxy and TUN no longer drops traffic or points
+  the OS proxy at a closed port, and quitting waits when TUN cleanup cannot
+  be confirmed.
+- A helper that does not match the app refreshes through the usual
+  authorization dialog. Linux falls back from `pkexec` to `sudo` when no
+  polkit agent is available.
+- sing-box is 1.14.7. The default TUN address is `172.19.0.1/30`.
+
+### Added
+
+- Desktop Home scrolls the busiest 100 live connections beside the traffic
+  chart. Each row is the target, the outbound chain, and the byte counts,
+  with rounded stripes. The session total stays the full count.
+- Proxy status on desktop Home replaces the current-node row with an Allow
+  LAN switch. Saving it waits out the same way as TUN, and the phone Home
+  still shows the selected node.
+- On the phone, scanning a subscription QR code imports it through the
+  existing subscription path. The camera replaces the import dialog. Only
+  `clash://` and `sing-box://` links are accepted; desktop import stays URL
+  and file.
+- The website gives the headless CLI its own section after the downloads,
+  with a CLI link in the nav.
+
 ### Changed
 
+- The Home proxy badge follows the exit probe: green when an address is
+  known, yellow while probing, and red after a miss.
 - An installed helper whose core or helper binary does not match the app is
   refreshed through the normal authorization dialog at launch and again when
   TUN is enabled. Linux falls back from `pkexec` to `sudo` when no polkit
@@ -81,6 +113,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Release pipeline:
 
+- A final release becomes GitHub latest only when its version is at least as
+  high as every published final release, so republishing an older draft cannot
+  move `/releases/latest` backwards. Updater key rotation is removed; the
+  signing key must match the committed public key, and replacing it means
+  installed clients have to reinstall.
 - Release preflight now refuses a new tag while `CHANGELOG.md` still has
   `[Unreleased]` entries, so a delayed release cannot silently ship unlisted
   changes; an existing tag is exempt so recovery reruns still work.
@@ -152,6 +189,10 @@ CI and supply chain:
   that later receive the signing secrets.
 - The gate lints `.github/` with actionlint (including ShellCheck on inline
   scripts) and zizmor.
+- The settled-miss exit probe check reads a local cache, so a parallel
+  test cannot clear the shared one between assertions.
+- Home documentation screenshots look for the Allow LAN switch. The proxy
+  status card no longer shows the selected node.
 
 ## [0.4.3] - 2026-12-03
 

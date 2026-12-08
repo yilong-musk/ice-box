@@ -201,26 +201,42 @@ fn observation(sample: Option<ExitSample>, inflight: bool, settled_miss: bool) -
     }
 }
 
+struct CachedProbe {
+    current: Option<ExitSample>,
+    fresh: bool,
+    inflight: bool,
+    settled_miss: bool,
+}
+
+/// What the cache can answer without starting a request.
+///
+/// A miss counts only after a completed attempt for this key. An empty cache
+/// and a switch to another outbound are not misses.
+fn cached_probe(slot: &Cache, key: &str) -> CachedProbe {
+    let same = slot.key == key;
+    let age = slot.fetched_at.elapsed();
+    CachedProbe {
+        current: if same { slot.sample.clone() } else { None },
+        fresh: same
+            && if slot.sample.is_some() {
+                age < FRESH
+            } else {
+                age < RETRY_AFTER_MISS
+            },
+        inflight: slot.inflight_key.as_deref() == Some(key),
+        settled_miss: same && slot.sample.is_none() && slot.inflight_key.is_none(),
+    }
+}
+
 /// Cached exit for `key`. Starts a probe when the sample is missing or stale.
 /// Returns immediately; the first sample appears on a later status read.
 pub(crate) fn observe(key: &str, proxy_url: &str) -> ExitObservation {
     let mut slot = lock();
-    let same = slot.key == key;
-    let age = slot.fetched_at.elapsed();
-    let fresh = same
-        && if slot.sample.is_some() {
-            age < FRESH
-        } else {
-            age < RETRY_AFTER_MISS
-        };
-    let current = if same { slot.sample.clone() } else { None };
-    let inflight = slot.inflight_key.as_deref() == Some(key);
-    // A miss counts only after a completed attempt for this key. An empty
-    // cache and a switch to another outbound are not misses.
-    let settled_miss = same && slot.sample.is_none() && slot.inflight_key.is_none();
-    if fresh || inflight {
-        return observation(current, inflight, settled_miss);
+    let cached = cached_probe(&slot, key);
+    if cached.fresh || cached.inflight {
+        return observation(cached.current, cached.inflight, cached.settled_miss);
     }
+    let current = cached.current;
     let generation = slot.generation;
     slot.inflight_key = Some(key.to_string());
     let probe_key = key.to_string();
@@ -336,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_settled_miss_is_down_and_an_inflight_read_stays_probing() {
-        use super::{lock, observation, observe, ExitObservation, ExitSample};
+        use super::{cached_probe, observation, Cache, ExitObservation, ExitSample};
 
         let sample = ExitSample {
             ip: "1.1.1.1".into(),
@@ -359,39 +375,30 @@ mod tests {
             ExitObservation::Down
         ));
 
-        super::clear();
-        {
-            let mut slot = lock();
-            slot.key = "node".into();
-            slot.fetched_at = std::time::Instant::now();
-            slot.sample = None;
-            slot.inflight_key = None;
-        }
+        // Local cache: the process-global one is shared with parallel tests.
+        let mut slot = Cache::empty();
+        slot.key = "node".into();
+        slot.fetched_at = std::time::Instant::now();
+        let cached = cached_probe(&slot, "node");
+        assert!(cached.fresh && !cached.inflight);
         assert!(matches!(
-            observe("node", "http://127.0.0.1:1"),
+            observation(cached.current, cached.inflight, cached.settled_miss),
             ExitObservation::Down
         ));
-        assert!(lock().inflight_key.is_none());
 
-        {
-            let mut slot = lock();
-            slot.inflight_key = Some("node".into());
-        }
+        slot.inflight_key = Some("node".into());
+        let cached = cached_probe(&slot, "node");
         assert!(matches!(
-            observe("node", "http://127.0.0.1:1"),
+            observation(cached.current, cached.inflight, cached.settled_miss),
             ExitObservation::Probing
         ));
 
-        {
-            let mut slot = lock();
-            slot.sample = Some(sample.clone());
-            slot.inflight_key = Some("node".into());
-        }
-        match observe("node", "http://127.0.0.1:1") {
+        slot.sample = Some(sample.clone());
+        let cached = cached_probe(&slot, "node");
+        match observation(cached.current, cached.inflight, cached.settled_miss) {
             ExitObservation::Up(seen) => assert_eq!(seen, sample),
             other => panic!("expected the cached exit, got {other:?}"),
         }
-        super::clear();
     }
 
     #[test]
