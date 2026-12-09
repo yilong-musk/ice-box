@@ -102,7 +102,7 @@ export const vi: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "Chưa xác nhận việc dọn dẹp TUN nên thao tác bật TUN mới bị chặn. Chế độ dự phòng proxy hệ thống không được bật khi việc dọn dẹp chưa chắc chắn; hãy thử khôi phục trước.",
   "home.retryRecovery": "Thử khôi phục lại",
-  "home.proxyStatus": "Trạng thái Proxy",
+  "home.proxyStatus": "Proxy",
   "home.exit.ok": "Lối ra thông",
   "home.exit.down": "Lối ra không thông",
   "home.exit.probing": "Đang dò lối ra",
@@ -114,8 +114,7 @@ export const vi: Record<MessageKey, string> = {
   "home.landing.down": "Không thông",
   "home.landing.off": "Tắt",
   "home.landingMap.expand": "Mở rộng bản đồ",
-  "home.landingMap.title": "Bản đồ đầu ra",
-  "home.landingMap.desc": "Khu vực của bạn và khu vực đầu ra của nút hiện tại.",
+  "home.landingMap.title": "Lối ra",
   "home.landingMap.close": "Đóng",
   "home.landingMap.you": "Bạn",
   "home.landingMap.exit": "Đầu ra",
@@ -123,7 +122,7 @@ export const vi: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Chưa có đầu ra",
   "home.landingMap.inferred": "ước đoán",
   "home.landingMap.hint":
-    "Khu vực của bạn được đo bằng yêu cầu trực tiếp tới Cloudflare (không qua nút); nếu thất bại sẽ ước đoán từ múi giờ và ngôn ngữ hệ thống. Vị trí là tâm quốc gia/khu vực gần đúng.",
+    "Đo bằng yêu cầu tới Cloudflare; vị trí là ước lượng tương đối.",
   "home.outboundDirect": "Trực tiếp",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Sao chép lệnh Proxy",
@@ -134,7 +133,7 @@ export const vi: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN không khả dụng",
   "home.unsupported":
     "Nền tảng này không hỗ trợ bắt lưu lượng bằng proxy hệ thống hoặc TUN",
-  "home.modeAria": "Chế độ đầu ra",
+  "home.modeAria": "Định tuyến",
   "home.tunMode": "Chế độ TUN",
   "home.allowLan": "Chia sẻ LAN",
   "home.openConnections": "Mở kết nối",

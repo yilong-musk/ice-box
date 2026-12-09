@@ -102,7 +102,7 @@ export const de: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "Die TUN-Bereinigung wurde nicht bestätigt, daher ist eine neue TUN-Aktivierung gesperrt. Der Wechsel zum Systemproxy bleibt bis zur Klärung deaktiviert; versuche zuerst die Wiederherstellung erneut.",
   "home.retryRecovery": "Wiederherstellung erneut versuchen",
-  "home.proxyStatus": "Proxy-Status",
+  "home.proxyStatus": "Proxy",
   "home.exit.ok": "Ausgang erreichbar",
   "home.exit.down": "Ausgang nicht erreichbar",
   "home.exit.probing": "Ausgang wird geprüft",
@@ -114,8 +114,7 @@ export const de: Record<MessageKey, string> = {
   "home.landing.down": "Nicht erreichbar",
   "home.landing.off": "Aus",
   "home.landingMap.expand": "Karte vergrößern",
-  "home.landingMap.title": "Ausgangskarte",
-  "home.landingMap.desc": "Deine Region und die Ausgangsregion des aktuellen Knotens.",
+  "home.landingMap.title": "Ausgang",
   "home.landingMap.close": "Schließen",
   "home.landingMap.you": "Standort",
   "home.landingMap.exit": "Ausgang",
@@ -123,7 +122,7 @@ export const de: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Noch kein Ausgang",
   "home.landingMap.inferred": "geschätzt",
   "home.landingMap.hint":
-    "Deine Region wird über eine direkte Anfrage an Cloudflare (ohne Knoten) ermittelt; bei Fehlschlag wird sie aus Systemzeitzone und Sprache geschätzt. Positionen sind ungefähre Landeszentren.",
+    "Über eine Anfrage an Cloudflare gemessen; die Position ist eine ungefähre Schätzung.",
   "home.outboundDirect": "Direkt",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Proxy-Befehl kopieren",
@@ -134,7 +133,7 @@ export const de: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN nicht verfügbar",
   "home.unsupported":
     "Systemproxy und TUN-Erfassung werden auf dieser Plattform nicht unterstützt",
-  "home.modeAria": "Ausgangsmodus",
+  "home.modeAria": "Routing",
   "home.tunMode": "TUN-Modus",
   "home.allowLan": "LAN-Freigabe",
   "home.openConnections": "Verbindungen öffnen",

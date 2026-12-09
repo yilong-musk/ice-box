@@ -102,7 +102,7 @@ export const id: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "Pembersihan TUN belum terkonfirmasi, sehingga aktivasi TUN baru diblokir. Fallback proksi sistem tidak diaktifkan selama pembersihan belum pasti; coba ulang pemulihan terlebih dahulu.",
   "home.retryRecovery": "Coba Ulang Pemulihan",
-  "home.proxyStatus": "Status Proksi",
+  "home.proxyStatus": "Proksi",
   "home.exit.ok": "Keluar terjangkau",
   "home.exit.down": "Keluar tidak terjangkau",
   "home.exit.probing": "Mendeteksi keluar",
@@ -114,8 +114,7 @@ export const id: Record<MessageKey, string> = {
   "home.landing.down": "Tidak terjangkau",
   "home.landing.off": "Mati",
   "home.landingMap.expand": "Perluas peta",
-  "home.landingMap.title": "Peta titik keluar",
-  "home.landingMap.desc": "Wilayah Anda dan wilayah keluar node saat ini.",
+  "home.landingMap.title": "Keluar",
   "home.landingMap.close": "Tutup",
   "home.landingMap.you": "Anda",
   "home.landingMap.exit": "Keluar",
@@ -123,7 +122,7 @@ export const id: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Belum ada titik keluar",
   "home.landingMap.inferred": "perkiraan",
   "home.landingMap.hint":
-    "Wilayah Anda diukur melalui permintaan langsung ke Cloudflare (tidak melalui node); jika gagal, wilayah diperkirakan dari zona waktu dan bahasa sistem. Posisi merupakan perkiraan titik tengah negara.",
+    "Diukur dengan permintaan ke Cloudflare; posisi merupakan perkiraan.",
   "home.outboundDirect": "Langsung",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Salin Perintah Proksi",
@@ -134,7 +133,7 @@ export const id: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN tidak tersedia",
   "home.unsupported":
     "Proksi sistem dan pengambilalihan TUN tidak didukung di platform ini",
-  "home.modeAria": "Mode Outbound",
+  "home.modeAria": "Perutean",
   "home.tunMode": "Mode TUN",
   "home.allowLan": "Berbagi LAN",
   "home.openConnections": "Buka Koneksi",

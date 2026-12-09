@@ -102,7 +102,7 @@ export const es: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "La limpieza de TUN no está confirmada, por lo que se bloqueó una nueva activación de TUN. No se activa el respaldo de proxy del sistema mientras la limpieza sea incierta; reintenta primero la recuperación.",
   "home.retryRecovery": "Reintentar recuperación",
-  "home.proxyStatus": "Estado del proxy",
+  "home.proxyStatus": "Proxy",
   "home.exit.ok": "Salida disponible",
   "home.exit.down": "Salida sin conexión",
   "home.exit.probing": "Sondeando la salida",
@@ -114,8 +114,7 @@ export const es: Record<MessageKey, string> = {
   "home.landing.down": "Sin conexión",
   "home.landing.off": "Desactivado",
   "home.landingMap.expand": "Ampliar mapa",
-  "home.landingMap.title": "Mapa de salida",
-  "home.landingMap.desc": "Tu región y la región de salida del nodo actual.",
+  "home.landingMap.title": "Salida",
   "home.landingMap.close": "Cerrar",
   "home.landingMap.you": "Tú",
   "home.landingMap.exit": "Salida",
@@ -123,7 +122,7 @@ export const es: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Sin salida aún",
   "home.landingMap.inferred": "estimada",
   "home.landingMap.hint":
-    "Tu región se obtiene mediante una solicitud directa a Cloudflare (sin pasar por el nodo); si falla, se estima según la zona horaria y el idioma del sistema. Las ubicaciones corresponden al centro aproximado de cada país.",
+    "Se mide con una solicitud a Cloudflare; la ubicación es una estimación aproximada.",
   "home.outboundDirect": "Directo",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Copiar comando de proxy",
@@ -134,7 +133,7 @@ export const es: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN no disponible",
   "home.unsupported":
     "El proxy del sistema y la captura por TUN no son compatibles con esta plataforma",
-  "home.modeAria": "Modo de salida",
+  "home.modeAria": "Enrutamiento",
   "home.tunMode": "Modo TUN",
   "home.allowLan": "Compartir LAN",
   "home.openConnections": "Abrir conexiones",

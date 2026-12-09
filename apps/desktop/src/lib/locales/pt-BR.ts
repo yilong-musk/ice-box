@@ -102,7 +102,7 @@ export const ptBr: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "A limpeza do TUN não foi confirmada, então uma nova ativação do TUN está bloqueada. O retorno ao proxy do sistema não é ativado enquanto a limpeza estiver incerta; tente a recuperação primeiro.",
   "home.retryRecovery": "Tentar recuperação novamente",
-  "home.proxyStatus": "Status do proxy",
+  "home.proxyStatus": "Proxy",
   "home.exit.ok": "Saída acessível",
   "home.exit.down": "Saída inacessível",
   "home.exit.probing": "Sondando a saída",
@@ -114,8 +114,7 @@ export const ptBr: Record<MessageKey, string> = {
   "home.landing.down": "Inacessível",
   "home.landing.off": "Desativado",
   "home.landingMap.expand": "Expandir mapa",
-  "home.landingMap.title": "Mapa de saída",
-  "home.landingMap.desc": "Sua região e a região de saída do nó atual.",
+  "home.landingMap.title": "Saída",
   "home.landingMap.close": "Fechar",
   "home.landingMap.you": "Você",
   "home.landingMap.exit": "Saída",
@@ -123,7 +122,7 @@ export const ptBr: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Sem saída ainda",
   "home.landingMap.inferred": "estimado",
   "home.landingMap.hint":
-    "Sua região é medida com uma solicitação direta à Cloudflare (sem passar pelo nó); se falhar, ela é estimada pelo fuso horário e idioma do sistema. As posições são centros aproximados de cada país.",
+    "Medido por uma solicitação à Cloudflare; a posição é uma estimativa aproximada.",
   "home.outboundDirect": "Direto",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Copiar comando de proxy",
@@ -135,7 +134,7 @@ export const ptBr: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN indisponível",
   "home.unsupported":
     "A captura por proxy do sistema e TUN não é suportada nesta plataforma",
-  "home.modeAria": "Modo de saída",
+  "home.modeAria": "Roteamento",
   "home.tunMode": "Modo TUN",
   "home.allowLan": "Compartilhar LAN",
   "home.openConnections": "Abrir conexões",

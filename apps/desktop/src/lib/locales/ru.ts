@@ -102,7 +102,7 @@ export const ru: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "Очистка TUN не подтверждена, поэтому новый запуск TUN заблокирован. Возврат к системному прокси отключён до завершения очистки; сначала повторите восстановление.",
   "home.retryRecovery": "Повторить восстановление",
-  "home.proxyStatus": "Состояние прокси",
+  "home.proxyStatus": "Прокси",
   "home.exit.ok": "Выход доступен",
   "home.exit.down": "Выход недоступен",
   "home.exit.probing": "Проверка выхода",
@@ -114,8 +114,7 @@ export const ru: Record<MessageKey, string> = {
   "home.landing.down": "Недоступен",
   "home.landing.off": "Откл.",
   "home.landingMap.expand": "Развернуть карту",
-  "home.landingMap.title": "Карта выхода",
-  "home.landingMap.desc": "Ваш регион и регион выхода текущего узла.",
+  "home.landingMap.title": "Выход",
   "home.landingMap.close": "Закрыть",
   "home.landingMap.you": "Вы",
   "home.landingMap.exit": "Выход",
@@ -123,7 +122,7 @@ export const ru: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Нет данных о выходе",
   "home.landingMap.inferred": "предположительно",
   "home.landingMap.hint":
-    "Ваш регион определяется прямым запросом к Cloudflare (минуя узел); при неудаче оценивается по часовому поясу и языку системы. Координаты соответствуют приблизительным центрам стран.",
+    "Измерено запросом к Cloudflare; местоположение — приблизительная оценка.",
   "home.outboundDirect": "Напрямую",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Копировать команду прокси",
@@ -134,7 +133,7 @@ export const ru: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN недоступен",
   "home.unsupported":
     "Системный прокси и перехват TUN не поддерживаются на этой платформе",
-  "home.modeAria": "Режим маршрутизации",
+  "home.modeAria": "Маршрутизация",
   "home.tunMode": "Режим TUN",
   "home.allowLan": "Доступ из LAN",
   "home.openConnections": "Открыть подключения",
