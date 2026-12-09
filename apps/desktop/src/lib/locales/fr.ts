@@ -102,7 +102,7 @@ export const fr: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "Le nettoyage de TUN n'est pas confirmé, bloquant toute nouvelle activation de TUN. Le repli sur le proxy système reste désactivé tant que le nettoyage est incertain ; relancez d'abord la récupération.",
   "home.retryRecovery": "Relancer la récupération",
-  "home.proxyStatus": "État du proxy",
+  "home.proxyStatus": "Proxy",
   "home.exit.ok": "Sortie joignable",
   "home.exit.down": "Sortie injoignable",
   "home.exit.probing": "Sondage de la sortie",
@@ -114,8 +114,7 @@ export const fr: Record<MessageKey, string> = {
   "home.landing.down": "Injoignable",
   "home.landing.off": "Désactivé",
   "home.landingMap.expand": "Agrandir la carte",
-  "home.landingMap.title": "Carte de sortie",
-  "home.landingMap.desc": "Votre région et la région de sortie du nœud actuel.",
+  "home.landingMap.title": "Sortie",
   "home.landingMap.close": "Fermer",
   "home.landingMap.you": "Vous",
   "home.landingMap.exit": "Sortie",
@@ -123,7 +122,7 @@ export const fr: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Aucune sortie pour l'instant",
   "home.landingMap.inferred": "estimée",
   "home.landingMap.hint":
-    "Votre région est mesurée par une requête directe vers Cloudflare (hors nœud) ; en cas d'échec, elle est estimée à partir du fuseau horaire et de la langue système. Les positions sont les centres approximatifs des pays.",
+    "Mesuré par une requête vers Cloudflare ; la position est une estimation approximative.",
   "home.outboundDirect": "Direct",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Copier la commande proxy",
@@ -134,7 +133,7 @@ export const fr: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN indisponible",
   "home.unsupported":
     "Le proxy système et la capture TUN ne sont pas pris en charge sur cette plateforme",
-  "home.modeAria": "Mode de sortie",
+  "home.modeAria": "Routage",
   "home.tunMode": "Mode TUN",
   "home.allowLan": "Partage LAN",
   "home.openConnections": "Ouvrir les connexions",

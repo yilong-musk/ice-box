@@ -102,7 +102,7 @@ export const uk: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "Очищення TUN не підтверджено, тому повторне увімкнення TUN заблоковано. Перехід на системний проксі вимкнено, доки статус очищення невідомий; спершу повторіть відновлення.",
   "home.retryRecovery": "Повторити відновлення",
-  "home.proxyStatus": "Стан проксі",
+  "home.proxyStatus": "Проксі",
   "home.exit.ok": "Вихід доступний",
   "home.exit.down": "Вихід недоступний",
   "home.exit.probing": "Перевірка виходу",
@@ -114,8 +114,7 @@ export const uk: Record<MessageKey, string> = {
   "home.landing.down": "Недоступний",
   "home.landing.off": "Вимк.",
   "home.landingMap.expand": "Розгорнути карту",
-  "home.landingMap.title": "Карта виходу",
-  "home.landingMap.desc": "Ваш регіон і регіон виходу поточного вузла.",
+  "home.landingMap.title": "Вихід",
   "home.landingMap.close": "Закрити",
   "home.landingMap.you": "Ви",
   "home.landingMap.exit": "Вихід",
@@ -123,7 +122,7 @@ export const uk: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Виходу ще немає",
   "home.landingMap.inferred": "приблизно",
   "home.landingMap.hint":
-    "Ваш регіон визначається прямим запитом до Cloudflare (в обхід вузла); якщо це не вдається, він оцінюється за часовим поясом і мовою системи. Позначки вказують на приблизні центри країн.",
+    "Виміряно запитом до Cloudflare; місцеположення — приблизна оцінка.",
   "home.outboundDirect": "Напряму",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Скопіювати команду проксі",
@@ -135,7 +134,7 @@ export const uk: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN недоступний",
   "home.unsupported":
     "Перехоплення через системний проксі та TUN не підтримується на цій платформі",
-  "home.modeAria": "Режим виходу",
+  "home.modeAria": "Маршрутизація",
   "home.tunMode": "Режим TUN",
   "home.allowLan": "Доступ з LAN",
   "home.openConnections": "Відкрити з'єднання",

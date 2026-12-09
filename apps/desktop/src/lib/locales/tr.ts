@@ -102,7 +102,7 @@ export const tr: Record<MessageKey, string> = {
   "home.warn.recoveryRequired":
     "TUN temizliği doğrulanamadığı için yeni TUN etkinleştirmesi engellendi. Temizlik belirsizken sistem proxy yedeği etkinleştirilmez; önce kurtarmayı yeniden deneyin.",
   "home.retryRecovery": "Kurtarmayı Yeniden Dene",
-  "home.proxyStatus": "Proxy Durumu",
+  "home.proxyStatus": "Proxy",
   "home.exit.ok": "Çıkış açık",
   "home.exit.down": "Çıkışa ulaşılamıyor",
   "home.exit.probing": "Çıkış yoklanıyor",
@@ -114,8 +114,7 @@ export const tr: Record<MessageKey, string> = {
   "home.landing.down": "Ulaşılamıyor",
   "home.landing.off": "Kapalı",
   "home.landingMap.expand": "Haritayı genişlet",
-  "home.landingMap.title": "Çıkış haritası",
-  "home.landingMap.desc": "Sizin bölgeniz ve mevcut düğümün çıkış bölgesi.",
+  "home.landingMap.title": "Çıkış",
   "home.landingMap.close": "Kapat",
   "home.landingMap.you": "Siz",
   "home.landingMap.exit": "Çıkış",
@@ -123,7 +122,7 @@ export const tr: Record<MessageKey, string> = {
   "home.landingMap.noExit": "Henüz çıkış yok",
   "home.landingMap.inferred": "tahmini",
   "home.landingMap.hint":
-    "Bölgeniz Cloudflare'e yapılan doğrudan bir istekle (düğümden geçmeden) ölçülür; bu başarısız olursa sistem saat dilimi ve dilinden tahmin edilir. Konumlar yaklaşık ülke merkezleridir.",
+    "Cloudflare'a yapılan istekle ölçülür; konum yaklaşık bir tahmindir.",
   "home.outboundDirect": "Doğrudan",
   "home.outboundGroupNow": "{tag} → {now}",
   "home.copyCliProxy": "Proxy Komutunu Kopyala",
@@ -134,7 +133,7 @@ export const tr: Record<MessageKey, string> = {
   "home.tunUnavailable": "TUN kullanılamıyor",
   "home.unsupported":
     "Sistem proxy ve TUN yakalama bu platformda desteklenmiyor",
-  "home.modeAria": "Çıkış Modu",
+  "home.modeAria": "Yönlendirme",
   "home.tunMode": "TUN Modu",
   "home.allowLan": "LAN paylaşımı",
   "home.openConnections": "Bağlantıları aç",

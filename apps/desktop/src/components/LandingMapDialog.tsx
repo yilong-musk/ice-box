@@ -292,14 +292,9 @@ export function LandingMapDialog({
           className="landing-map-dialog fixed left-1/2 top-1/2 z-50 grid max-h-[90vh] w-[calc(100%-2rem)] max-w-5xl grid-rows-[auto_minmax(0,1fr)_auto_auto] gap-3 rounded-xl border border-border bg-background p-5 shadow-lg outline-none"
         >
           <div data-lm-chrome className="flex items-start justify-between gap-3">
-            <div className="grid gap-1">
-              <DialogPrimitive.Title className="text-base font-semibold">
-                {t("home.landingMap.title")}
-              </DialogPrimitive.Title>
-              <DialogPrimitive.Description className="text-sm text-muted-foreground">
-                {t("home.landingMap.desc")}
-              </DialogPrimitive.Description>
-            </div>
+            <DialogPrimitive.Title className="text-base font-semibold">
+              {t("home.landingMap.title")}
+            </DialogPrimitive.Title>
             <DialogPrimitive.Close asChild>
               <Button
                 type="button"
