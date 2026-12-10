@@ -14,6 +14,7 @@ import {
   removeTitlebarActionsSlot,
   titlebarActionsSlot,
 } from "../test/titlebar";
+import { openSelectList, pickSelectOption } from "@/test/pickSelect";
 import { Rules } from "./Rules";
 
 const phoneShell = vi.hoisted(() => ({ value: false }));
@@ -619,21 +620,20 @@ describe("Rules", () => {
     expect(
       (screen.getByLabelText(t("ruleForm.matchValue")) as HTMLInputElement).value,
     ).toBe("example.com");
-    expect(
-      (screen.getByLabelText(t("ruleForm.matcherType")) as HTMLSelectElement).value,
-    ).toBe("domain");
-    expect(
-      (screen.getByLabelText(t("ruleForm.outbound")) as HTMLSelectElement).value,
-    ).toBe("block");
+    expect(screen.getByRole("combobox", { name: t("ruleForm.matcherType") })).toHaveTextContent(
+      t("ruleType.domain"),
+    );
+    expect(screen.getByRole("combobox", { name: t("ruleForm.outbound") })).toHaveTextContent(
+      t("ruleForm.blockOption"),
+    );
 
     fireEvent.change(screen.getByLabelText(t("ruleForm.matchValue")), {
       target: { value: "edited.com, second.com" },
     });
-    const outbound = screen.getByLabelText(t("ruleForm.outbound")) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(within(outbound).getByRole("option", { name: "n1" })).toBeInTheDocument();
-    });
-    fireEvent.change(outbound, { target: { value: "n1" } });
+    const outbound = screen.getByRole("combobox", { name: t("ruleForm.outbound") });
+    const outboundList = await openSelectList(outbound);
+    expect(within(outboundList).getByRole("option", { name: "n1" })).toBeInTheDocument();
+    fireEvent.click(within(outboundList).getByRole("option", { name: "n1" }));
     screen.getByRole("button", { name: t("ruleForm.save") }).click();
 
     await waitFor(() => {
@@ -676,9 +676,9 @@ describe("Rules", () => {
     await waitFor(() => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
-    expect(
-      (screen.getByLabelText(t("ruleForm.matcherType")) as HTMLSelectElement).value,
-    ).toBe("port");
+    expect(screen.getByRole("combobox", { name: t("ruleForm.matcherType") })).toHaveTextContent(
+      t("ruleType.port"),
+    );
     expect(
       (screen.getByLabelText(t("ruleForm.matchValue")) as HTMLInputElement).value,
     ).toBe("443");
@@ -782,18 +782,15 @@ describe("Rules", () => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
     expect(screen.getByLabelText(t("ruleForm.matchValue"))).toBeInTheDocument();
-    expect(screen.getByLabelText(t("ruleForm.outbound"))).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: t("ruleForm.outbound") })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: t("ruleForm.add") })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(t("ruleForm.matchValue")), {
       target: { value: "x.io, y.io" },
     });
-    const outbound = screen.getByLabelText(t("ruleForm.outbound")) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        within(outbound).getByRole("option", { name: "n1" }),
-      ).toBeInTheDocument();
-    });
-    fireEvent.change(outbound, { target: { value: "n1" } });
+    const outbound = screen.getByRole("combobox", { name: t("ruleForm.outbound") });
+    const outboundList = await openSelectList(outbound);
+    expect(within(outboundList).getByRole("option", { name: "n1" })).toBeInTheDocument();
+    fireEvent.click(within(outboundList).getByRole("option", { name: "n1" }));
     screen.getByRole("button", { name: t("ruleForm.add") }).click();
 
     await waitFor(() => {
@@ -815,16 +812,15 @@ describe("Rules", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: t("rules.addCustom") }));
-    const outbound = screen.getByLabelText(t("ruleForm.outbound")) as HTMLSelectElement;
-    await waitFor(() => {
-      expect(
-        within(outbound).getByRole("option", {
-          name: `Proxies${t("ruleForm.strategyGroupSuffix")}`,
-        }),
-      ).toBeInTheDocument();
-    });
+    const outbound = screen.getByRole("combobox", { name: t("ruleForm.outbound") });
+    const outboundList = await openSelectList(outbound);
     expect(
-      within(outbound).getByRole("option", { name: t("ruleForm.directOption") }),
+      within(outboundList).getByRole("option", {
+        name: `Proxies${t("ruleForm.strategyGroupSuffix")}`,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(outboundList).getByRole("option", { name: t("ruleForm.directOption") }),
     ).toBeInTheDocument();
   });
 
@@ -836,9 +832,10 @@ describe("Rules", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: t("rules.addCustom") }));
-    fireEvent.change(screen.getByLabelText(t("ruleForm.matcherType")), {
-      target: { value: "ip_is_private" },
-    });
+    await pickSelectOption(
+      screen.getByRole("combobox", { name: t("ruleForm.matcherType") }),
+      t("ruleType.ipIsPrivate"),
+    );
     const checkbox = screen.getByRole("checkbox", {
       name: t("ruleType.ipIsPrivate"),
     });
@@ -889,9 +886,10 @@ describe("Rules", () => {
     fireEvent.change(input, { target: { value: "BiliVideo.COM" } });
     expect(input.value).toBe("bilivideo.com");
 
-    fireEvent.change(screen.getByLabelText(t("ruleForm.matcherType")), {
-      target: { value: "domain_regex" },
-    });
+    await pickSelectOption(
+      screen.getByRole("combobox", { name: t("ruleForm.matcherType") }),
+      t("ruleType.domainRegex"),
+    );
     const regexInput = screen.getByLabelText(t("ruleForm.matchValue")) as HTMLInputElement;
     fireEvent.change(regexInput, { target: { value: "[A-Z]+\\.CN$" } });
     expect(regexInput.value).toBe("[A-Z]+\\.CN$");

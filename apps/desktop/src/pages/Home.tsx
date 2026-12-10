@@ -48,7 +48,7 @@ import {
   ItemSeparator,
   ItemTitle,
 } from "@/components/ui/item";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { TunInstallDialog, useTunInstallDialog } from "../components/TunInstallDialog";
 import { LandingMap, type LandingMapState } from "@/components/LandingMap";
 import { LandingMapDialog } from "@/components/LandingMapDialog";
@@ -983,7 +983,7 @@ export function Home({
             </CardContent>
           </Card>
         ) : (
-        <Card size="sm" className="w-full min-w-0">
+        <Card size="sm" className="w-full min-w-0 overflow-visible">
           <CardHeader>
             <CardTitle
               className="truncate text-xs font-medium text-muted-foreground"
@@ -1040,7 +1040,7 @@ export function Home({
                       <div className="ms-auto flex shrink-0 items-center">
                         <Switch
                           checked={tunOverride ?? configuredTun}
-                          onCheckedChange={(pressed) => {
+                          onChange={(pressed) => {
                             const s = settings;
                             if (pressed) {
                               if (!s) return;
@@ -1085,7 +1085,7 @@ export function Home({
                             !settings ||
                             status?.tun_available === false
                           }
-                          size="lg"
+                          size="sm"
                           aria-label={t("home.tunMode")}
                         />
                       </div>
@@ -1103,9 +1103,9 @@ export function Home({
                     <div className="flex shrink-0 items-center">
                       <Switch
                         checked={lanOverride ?? settings?.allow_lan === true}
-                        onCheckedChange={(pressed) => onToggleAllowLan(pressed)}
+                        onChange={(pressed) => onToggleAllowLan(pressed)}
                         disabled={busy || settingsSaving || !settings}
-                        size="lg"
+                        size="sm"
                         aria-label={t("home.allowLan")}
                         data-testid="home-allow-lan"
                       />

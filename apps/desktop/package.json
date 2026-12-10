@@ -21,6 +21,8 @@
     "@tailwindcss/vite": "^4.3.3",
     "@tauri-apps/api": "^2.12.5",
     "@tauri-apps/plugin-opener": "^2",
+    "@ui-sdk/core": "0.1.0-beta.13",
+    "@ui-sdk/react": "0.1.0-beta.13",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "country-flag-emoji-polyfill": "^0.1.10",

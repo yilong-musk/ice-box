@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/card";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { copyText } from "../lib/clipboard";
 import { t, useLanguagePreference } from "../lib/i18n";
 import { useTransient } from "../lib/transient";
@@ -119,7 +119,7 @@ export function Mcp({ active = true }: { active?: boolean }) {
             <WarnAlert>{t("mcp.unavailable")}</WarnAlert>
           ) : null}
 
-          <Card size="sm" className="w-full">
+          <Card size="sm" className="w-full overflow-visible">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Bot className="size-4 text-primary" aria-hidden="true" />
@@ -141,7 +141,7 @@ export function Mcp({ active = true }: { active?: boolean }) {
                   checked={status?.enabled ?? false}
                   disabled={busy || !status || !supported}
                   aria-label={t("mcp.enable")}
-                  onCheckedChange={(checked) => void setEnabled(checked === true)}
+                  onChange={(checked) => void setEnabled(checked === true)}
                 />
                 <FieldLabel htmlFor="mcp-enabled">{t("mcp.enable")}</FieldLabel>
               </Field>

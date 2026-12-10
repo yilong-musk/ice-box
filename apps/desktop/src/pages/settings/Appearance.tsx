@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import {
   LANGUAGE_LABELS,
   SUPPORTED_LANGUAGES,
@@ -52,63 +49,53 @@ export function AppearanceCard({
 }) {
   return (
     <SettingsSection title={t("settings.appearance")}>
-      <SettingsRow label={t("settings.language")} htmlFor="settings-language">
-        <NativeSelect
-          id="settings-language"
-          aria-label={t("settings.language")}
-          size="sm"
-          className="w-40"
+      <SettingsRow label={t("settings.language")}>
+        <GlassSelect
+          label={t("settings.language")}
+          labelHidden
+          className="w-40 shrink-0"
           value={language}
           disabled={busy || !loaded}
-          onChange={(e) => {
-            const value = e.target.value;
-            if (isLanguagePreference(value)) {
+          onValueChange={(value) => {
+            if (value && isLanguagePreference(value)) {
               onLanguageChange(value);
             }
           }}
-        >
-          <NativeSelectOption value="system">
-            {t("settings.language.system")}
-          </NativeSelectOption>
-          {SUPPORTED_LANGUAGES.map((code) => (
-            <NativeSelectOption key={code} value={code}>
-              {LANGUAGE_LABELS[code]}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          options={[
+            { value: "system", label: t("settings.language.system") },
+            ...SUPPORTED_LANGUAGES.map((code) => ({
+              value: code,
+              label: LANGUAGE_LABELS[code],
+            })),
+          ]}
+        />
       </SettingsRow>
-      <SettingsRow label={t("settings.theme")} htmlFor="settings-theme">
-        <NativeSelect
-          id="settings-theme"
-          aria-label={t("settings.theme")}
-          size="sm"
-          className="w-40"
+      <SettingsRow label={t("settings.theme")}>
+        <GlassSelect
+          label={t("settings.theme")}
+          labelHidden
+          className="w-40 shrink-0"
           value={themePreference}
-          onChange={(e) => {
-            const value = e.target.value;
+          onValueChange={(value) => {
             if (value === "system" || value === "light" || value === "dark") {
               setThemePreference(value);
             }
           }}
-        >
-          {APPEARANCE_OPTIONS.map(([value, labelKey]) => (
-            <NativeSelectOption key={value} value={value}>
-              {t(labelKey)}
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
+          options={APPEARANCE_OPTIONS.map(([value, labelKey]) => ({
+            value,
+            label: t(labelKey),
+          }))}
+        />
       </SettingsRow>
       {trayMode !== null && (
-        <SettingsRow label={t("settings.tray")} htmlFor="settings-tray">
-          <NativeSelect
-            id="settings-tray"
-            aria-label={t("settings.tray")}
-            size="sm"
-            className="w-40"
+        <SettingsRow label={t("settings.tray")}>
+          <GlassSelect
+            label={t("settings.tray")}
+            labelHidden
+            className="w-40 shrink-0"
             value={trayMode}
             disabled={busy || !loaded}
-            onChange={(e) => {
-              const value = e.target.value;
+            onValueChange={(value) => {
               if (
                 value === "icon_and_speed" ||
                 value === "icon" ||
@@ -117,13 +104,11 @@ export function AppearanceCard({
                 onTrayModeChange(value);
               }
             }}
-          >
-            {TRAY_MODES.map(([value, labelKey]) => (
-              <NativeSelectOption key={value} value={value}>
-                {t(labelKey)}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+            options={TRAY_MODES.map(([value, labelKey]) => ({
+              value,
+              label: t(labelKey),
+            }))}
+          />
         </SettingsRow>
       )}
     </SettingsSection>

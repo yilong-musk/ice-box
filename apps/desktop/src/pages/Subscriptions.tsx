@@ -46,7 +46,8 @@ import {
   CardDescription,
   CardTitle,
 } from "@/components/ui/card";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
+import { Field } from "@/components/ui/field";
 import { Label } from "@/components/ui/label";
 import {
   Item,
@@ -59,10 +60,6 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
 import { cn } from "@/lib/utils";
 import { formatLocale, t, useLanguagePreference } from "../lib/i18n";
 import { isPhoneShell } from "@platform/shell";
@@ -532,22 +529,19 @@ export function Subscriptions({
                               It replaces a switch plus a second dropdown, so
                               the off state is a frequency choice too. */}
                           <Field orientation="horizontal" className="w-auto gap-1.5">
-                            <FieldLabel
-                              htmlFor={`sub-auto-${s.id}`}
-                              className="leading-none text-muted-foreground"
-                            >
+                            <span className="text-sm leading-none text-muted-foreground">
                               {t("subs.autoUpdate")}
-                            </FieldLabel>
-                            <NativeSelect
-                              id={`sub-auto-${s.id}`}
-                              size="sm"
-                              className="w-auto"
+                            </span>
+                            <GlassSelect
+                              label={t("subs.autoUpdate")}
+                              labelHidden
+                              className="w-36"
                               value={autoUpdateChoiceValue(s)}
                               disabled={busy}
-                              onChange={(e) => {
-                                const choice = parseAutoUpdateChoice(
-                                  e.target.value,
-                                );
+                              onValueChange={(value) => {
+                                const choice = value
+                                  ? parseAutoUpdateChoice(value)
+                                  : null;
                                 if (!choice) return;
                                 void run(() =>
                                   api.setSubscriptionAutoUpdate(
@@ -559,19 +553,17 @@ export function Subscriptions({
                                   ),
                                 );
                               }}
-                            >
-                              <NativeSelectOption value={AUTO_UPDATE_NEVER}>
-                                {autoUpdateNeverLabel()}
-                              </NativeSelectOption>
-                              {AUTO_UPDATE_INTERVALS.map((interval) => (
-                                <NativeSelectOption
-                                  key={interval}
-                                  value={interval}
-                                >
-                                  {intervalLabel(interval)}
-                                </NativeSelectOption>
-                              ))}
-                            </NativeSelect>
+                              options={[
+                                {
+                                  value: AUTO_UPDATE_NEVER,
+                                  label: autoUpdateNeverLabel(),
+                                },
+                                ...AUTO_UPDATE_INTERVALS.map((interval) => ({
+                                  value: interval,
+                                  label: intervalLabel(interval),
+                                })),
+                              ]}
+                            />
                           </Field>
                         </ItemFooter>
                       )}

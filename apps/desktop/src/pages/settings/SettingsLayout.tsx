@@ -34,7 +34,7 @@ export function SettingsSection({
       </CardHeader>
       <div
         data-slot="settings-rows"
-        className="flex flex-col overflow-hidden rounded-xl bg-card ring-1 ring-border"
+        className="flex flex-col overflow-visible rounded-xl bg-card ring-1 ring-border"
       >
         {children}
       </div>

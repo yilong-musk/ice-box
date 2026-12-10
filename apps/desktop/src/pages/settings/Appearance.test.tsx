@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ComponentProps } from "react";
-import { fireEvent, render, within } from "@testing-library/react";
+import { render, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { t } from "../../lib/i18n";
+import { LANGUAGE_LABELS, t } from "../../lib/i18n";
+import { pickSelectOption } from "@/test/pickSelect";
 import { AppearanceCard } from "./Appearance";
 
 /** Every test starts from a loaded macOS card; `overrides` narrows it. */
@@ -30,18 +31,18 @@ function renderCard(
 }
 
 describe("AppearanceCard", () => {
-  it("reports theme, language and menu-bar picks", () => {
+  it("reports theme, language and menu-bar picks", async () => {
     const { container, setThemePreference, onLanguageChange, onTrayModeChange } =
       renderCard();
 
-    fireEvent.change(within(container).getByLabelText(t("settings.theme")), {
-      target: { value: "dark" },
-    });
+    await pickSelectOption(
+      within(container).getByRole("combobox", { name: t("settings.theme") }),
+      t("settings.appearance.dark"),
+    );
     expect(setThemePreference).toHaveBeenCalledWith("dark");
 
-    fireEvent.change(within(container).getByLabelText(t("settings.language")), {
-      target: { value: "en" },
-    });
+    const language = within(container).getByRole("combobox", { name: t("settings.language") });
+    await pickSelectOption(language, LANGUAGE_LABELS.en);
     expect(onLanguageChange).toHaveBeenCalledWith("en");
 
     for (const next of [
@@ -60,21 +61,19 @@ describe("AppearanceCard", () => {
       "pt-BR",
       "uk",
     ] as const) {
-      fireEvent.change(within(container).getByLabelText(t("settings.language")), {
-        target: { value: next },
-      });
+      await pickSelectOption(language, LANGUAGE_LABELS[next]);
       expect(onLanguageChange).toHaveBeenCalledWith(next);
     }
 
-    const tray = within(container).getByLabelText(t("settings.tray"));
-    expect(tray).toHaveValue("icon_and_speed");
-    fireEvent.change(tray, { target: { value: "speed" } });
+    const tray = within(container).getByRole("combobox", { name: t("settings.tray") });
+    expect(tray).toHaveTextContent(t("settings.trayIconAndSpeed"));
+    await pickSelectOption(tray, t("settings.traySpeedOnly"));
     expect(onTrayModeChange).toHaveBeenCalledWith("speed");
   });
 
   it("hides the menu-bar row where there is no menu bar", () => {
     const { container } = renderCard({ trayMode: null });
-    expect(within(container).queryByLabelText(t("settings.tray"))).toBeNull();
+    expect(within(container).queryByRole("combobox", { name: t("settings.tray") })).toBeNull();
   });
 
   it("orders language first, then theme, then the menu bar item", () => {
@@ -98,7 +97,7 @@ describe("AppearanceCard", () => {
 
   it("locks the menu-bar picker before settings load and while a save runs", () => {
     const { container, rerender, onTrayModeChange } = renderCard();
-    const tray = () => within(container).getByLabelText(t("settings.tray"));
+    const tray = () => within(container).getByRole("combobox", { name: t("settings.tray") });
     expect(tray()).toBeEnabled();
 
     rerender(
@@ -114,7 +113,7 @@ describe("AppearanceCard", () => {
       />,
     );
     expect(tray()).toBeDisabled();
-    expect(tray()).toHaveValue("icon");
+    expect(tray()).toHaveTextContent(t("settings.trayIconOnly"));
 
     rerender(
       <AppearanceCard
@@ -129,6 +128,6 @@ describe("AppearanceCard", () => {
       />,
     );
     expect(tray()).toBeDisabled();
-    expect(tray()).toHaveValue("icon");
+    expect(tray()).toHaveTextContent(t("settings.trayIconOnly"));
   });
 });

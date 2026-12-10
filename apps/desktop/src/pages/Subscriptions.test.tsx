@@ -3,6 +3,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatLocale, t } from "../lib/i18n";
+import {
+  autoUpdateNeverLabel,
+  intervalLabel,
+} from "../lib/subscriptionAutoUpdate";
+import { openSelectList, pickSelectOption } from "@/test/pickSelect";
 import { api } from "../api/client";
 import { clearNodesSnapshot } from "../lib/nodes";
 import {
@@ -134,7 +139,7 @@ describe("Subscriptions", () => {
     await waitFor(() => {
       expect(view.getByText("a")).toBeInTheDocument();
     });
-    expect(view.queryByLabelText(t("subs.autoUpdate"))).not.toBeInTheDocument();
+    expect(view.queryByRole("combobox", { name: t("subs.autoUpdate") })).not.toBeInTheDocument();
   });
 
   it("opens the import dialog from the subscription list", async () => {
@@ -809,11 +814,14 @@ describe("Subscriptions", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: t("subs.importTitle") }));
     const dialog = await screen.findByRole("dialog");
-    const choice = within(dialog).getByLabelText(t("subs.autoUpdate"));
-    expect(choice).toHaveValue("twelve_hours");
+    const choice = within(dialog).getByRole("combobox", { name: t("subs.autoUpdate") });
+    expect(choice).toHaveTextContent(intervalLabel("twelve_hours"));
     // "Never" is the first option, then the intervals.
-    expect(within(choice).getAllByRole("option")[0]).toHaveValue("never");
-    fireEvent.change(choice, { target: { value: "six_hours" } });
+    const list = await openSelectList(choice);
+    expect(within(list).getAllByRole("option")[0]).toHaveTextContent(
+      autoUpdateNeverLabel(),
+    );
+    fireEvent.click(within(list).getByRole("option", { name: intervalLabel("six_hours") }));
 
     fireEvent.change(
       within(dialog).getByPlaceholderText(t("subs.urlPlaceholder")),
@@ -844,9 +852,10 @@ describe("Subscriptions", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: t("subs.importTitle") }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByLabelText(t("subs.autoUpdate")), {
-      target: { value: "never" },
-    });
+    await pickSelectOption(
+      within(dialog).getByRole("combobox", { name: t("subs.autoUpdate") }),
+      autoUpdateNeverLabel(),
+    );
     fireEvent.change(
       within(dialog).getByPlaceholderText(t("subs.urlPlaceholder")),
       { target: { value: "https://example.com/new" } },
@@ -1147,7 +1156,7 @@ describe("Subscriptions", () => {
     expect(view.getByText(t("subs.fileBadge"))).toBeInTheDocument();
     const row = view.getByText("local").closest("[data-slot=item]") as HTMLElement;
     expect(within(row).queryByRole("button", { name: t("common.update") })).not.toBeInTheDocument();
-    expect(within(row).queryByLabelText(t("subs.autoUpdate"))).not.toBeInTheDocument();
+    expect(within(row).queryByRole("combobox", { name: t("subs.autoUpdate") })).not.toBeInTheDocument();
 
     fireEvent.click(within(row).getByRole("button", { name: t("subs.share") }));
     const dialog = await screen.findByRole("alertdialog");
@@ -1176,11 +1185,11 @@ describe("Subscriptions", () => {
     });
 
     const rowA = view.getByText("a").closest("[data-slot=item]") as HTMLElement;
-    const dropdownA = within(rowA).getByLabelText(t("subs.autoUpdate"));
-    expect(dropdownA).toHaveValue("one_hour");
+    const dropdownA = within(rowA).getByRole("combobox", { name: t("subs.autoUpdate") });
+    expect(dropdownA).toHaveTextContent(intervalLabel("one_hour"));
 
     // Turning auto-update off keeps the frequency the user had picked.
-    fireEvent.change(dropdownA, { target: { value: "never" } });
+    await pickSelectOption(dropdownA, autoUpdateNeverLabel());
     await waitFor(() => {
       expect(setAutoUpdate).toHaveBeenCalledWith(
         "11111111-1111-1111-1111-111111111111",
@@ -1192,9 +1201,9 @@ describe("Subscriptions", () => {
     // A subscription that is off shows "Never", and turning it back on saves
     // the interval it still stores.
     const rowB = view.getByText("b").closest("[data-slot=item]") as HTMLElement;
-    const dropdownB = within(rowB).getByLabelText(t("subs.autoUpdate"));
-    expect(dropdownB).toHaveValue("never");
-    fireEvent.change(dropdownB, { target: { value: "six_hours" } });
+    const dropdownB = within(rowB).getByRole("combobox", { name: t("subs.autoUpdate") });
+    expect(dropdownB).toHaveTextContent(autoUpdateNeverLabel());
+    await pickSelectOption(dropdownB, intervalLabel("six_hours"));
     await waitFor(() => {
       expect(setAutoUpdate).toHaveBeenCalledWith(
         "22222222-2222-2222-2222-222222222222",
@@ -1222,14 +1231,14 @@ describe("Subscriptions", () => {
     // Activation has no control of its own; the row's only control is the
     // auto-update dropdown.
     expect(within(rowB).queryAllByRole("switch")).toHaveLength(0);
-    expect(within(rowB).getByLabelText(t("subs.autoUpdate"))).toBeInTheDocument();
+    expect(within(rowB).getByRole("combobox", { name: t("subs.autoUpdate") })).toBeInTheDocument();
     expect(rowA).toHaveAttribute("aria-current", "true");
     expect(rowB).not.toHaveAttribute("aria-current");
 
     // Clicking the already-active row or a control inside a row does nothing.
     fireEvent.click(rowA);
-    const autoUpdate = within(rowB).getByLabelText(t("subs.autoUpdate"));
-    fireEvent.change(autoUpdate, { target: { value: "six_hours" } });
+    const autoUpdate = within(rowB).getByRole("combobox", { name: t("subs.autoUpdate") });
+    await pickSelectOption(autoUpdate, intervalLabel("six_hours"));
     await waitFor(() => expect(autoUpdate).toBeEnabled());
     expect(setActive).not.toHaveBeenCalled();
 

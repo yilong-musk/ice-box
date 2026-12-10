@@ -2,7 +2,7 @@
 
 import { type Dispatch, type SetStateAction } from "react";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import {
   formatPortValidationError,
 } from "../../lib/listenValidation";
@@ -100,10 +100,11 @@ export function PortsCard({
       >
         <Switch
           id="settings-allow-lan"
+          size="sm"
           checked={form.allow_lan}
           disabled={disabled}
           aria-label={t("settings.allowLan")}
-          onCheckedChange={(checked) => {
+          onChange={(checked) => {
             clearFieldError("mixed_listen");
             setForm({ ...form, allow_lan: checked === true });
           }}
@@ -116,10 +117,11 @@ export function PortsCard({
       >
         <Switch
           id="settings-probe-exit-ip"
+          size="sm"
           checked={form.probe_exit_ip}
           disabled={disabled}
           aria-label={t("settings.probeExitIp")}
-          onCheckedChange={(checked) => {
+          onChange={(checked) => {
             setForm({ ...form, probe_exit_ip: checked === true });
           }}
         />

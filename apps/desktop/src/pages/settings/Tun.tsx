@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useRef, useState } from "react";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { formatInvokeError, formatUiMessage, api, type AppSettings, type StatusResponse } from "../../api/client";
 import { t, type MessageKey } from "../../lib/i18n";
 import { HelperActions } from "./Helper";
@@ -68,6 +68,7 @@ export function TunCard({
       >
         <Switch
           id="settings-tun-enabled"
+          size="sm"
           checked={form.tun.enabled}
           disabled={
             busy ||
@@ -80,7 +81,7 @@ export function TunCard({
             status?.helper_stale === true
           }
           aria-label={t("settings.tunEnable")}
-          onCheckedChange={(checked) => {
+          onChange={(checked) => {
             if (switchingRef.current) return;
             if (
               checked === true &&

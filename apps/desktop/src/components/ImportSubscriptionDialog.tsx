@@ -5,11 +5,8 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { Input } from "@/components/ui/input";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
 import { ErrorAlert, WarnAlert } from "@/components/StatusAlert";
 import type { SubscriptionAutoUpdateInterval } from "@/api/client";
 import { SubscriptionQrScreen } from "@/components/SubscriptionQrScreen";
@@ -355,27 +352,25 @@ function ImportSubscriptionDialog({
                     />
                   </Field>
                   {phone || mode !== "url" ? null : (
-                    <Field>
-                      <FieldLabel htmlFor="import-sub-auto-update">
-                        {t("subs.autoUpdate")}
-                      </FieldLabel>
-                      <NativeSelect
-                        id="import-sub-auto-update"
-                        size="sm"
-                        value={autoUpdateChoice}
-                        disabled={locked}
-                        onChange={(event) => setAutoUpdateChoice(event.target.value)}
-                      >
-                        <NativeSelectOption value={AUTO_UPDATE_NEVER}>
-                          {autoUpdateNeverLabel()}
-                        </NativeSelectOption>
-                        {AUTO_UPDATE_INTERVALS.map((interval) => (
-                          <NativeSelectOption key={interval} value={interval}>
-                            {intervalLabel(interval)}
-                          </NativeSelectOption>
-                        ))}
-                      </NativeSelect>
-                    </Field>
+                    <GlassSelect
+                      label={t("subs.autoUpdate")}
+                      className="w-full"
+                      value={autoUpdateChoice}
+                      disabled={locked}
+                      onValueChange={(value) => {
+                        if (value) setAutoUpdateChoice(value);
+                      }}
+                      options={[
+                        {
+                          value: AUTO_UPDATE_NEVER,
+                          label: autoUpdateNeverLabel(),
+                        },
+                        ...AUTO_UPDATE_INTERVALS.map((interval) => ({
+                          value: interval,
+                          label: intervalLabel(interval),
+                        })),
+                      ]}
+                    />
                   )}
                 </FieldGroup>
                 {httpWarn ? <WarnAlert>{t("subs.httpWarn")}</WarnAlert> : null}

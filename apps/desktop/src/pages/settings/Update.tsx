@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { formatProgress } from "../../components/UpdateAvailableDialog";
 import { APP_VERSION } from "../../lib/appVersion";
 import { t } from "../../lib/i18n";
@@ -94,10 +94,11 @@ export function UpdateCard({
       >
         <Switch
           id="settings-check-app-updates"
+          size="sm"
           checked={checkAppUpdates}
           disabled={busy || !loaded}
           aria-label={t("settings.updateAutoCheck")}
-          onCheckedChange={(checked) => {
+          onChange={(checked) => {
             onCheckAppUpdatesChange(checked === true);
           }}
         />

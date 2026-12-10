@@ -599,9 +599,14 @@ try {
     .locator('[data-testid="settings-stack"][data-loaded="true"]')
     .waitFor({ timeout: 15_000 });
   await waitForTheme(frame, false);
-  if ((await frame.locator("#settings-theme").inputValue()) !== "light") {
+  const themeSelect = frame.getByRole("combobox", {
+    name: appText("en", "settings.theme"),
+  });
+  const shown = (await themeSelect.innerText()).replace(/\s+/g, " ").trim();
+  const lightLabel = appText("en", "settings.appearance.light");
+  if (shown !== lightLabel) {
     throw new Error(
-      `Settings theme select must reflect "light" after returning from hidden Activity, got ${JSON.stringify(await frame.locator("#settings-theme").inputValue())}`,
+      `Settings theme select must reflect "light" after returning from hidden Activity, got ${JSON.stringify(shown)}`,
     );
   }
 

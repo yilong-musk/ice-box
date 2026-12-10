@@ -11,11 +11,13 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { THEME_STORAGE_KEY } from "../lib/theme";
 import {
+  LANGUAGE_LABELS,
   LANGUAGE_STORAGE_KEY,
   persistLanguagePreference,
   t,
   isMessageKey,
 } from "../lib/i18n";
+import { pickSelectOption } from "@/test/pickSelect";
 import { Settings } from "./Settings";
 import { RuntimeStoreProvider } from "../lib/runtimeStore";
 import { APP_VERSION } from "../lib/appVersion";
@@ -422,7 +424,7 @@ describe("Settings", () => {
     const view = within(container);
 
     const mixedInput = await view.findByLabelText(t("settings.mixedListen"));
-    const language = view.getByLabelText(t("settings.language"));
+    const language = view.getByRole("combobox", { name: t("settings.language") });
     expect(mixedInput).toBeDisabled();
     expect(language).toBeDisabled();
 
@@ -464,7 +466,7 @@ describe("Settings", () => {
 
     const mixedInput = view.getByLabelText(t("settings.mixedListen"));
     expect(mixedInput).toBeDisabled();
-    expect(view.getByLabelText(t("settings.language"))).toBeDisabled();
+    expect(view.getByRole("combobox", { name: t("settings.language") })).toBeDisabled();
     expect(saveSettings).not.toHaveBeenCalled();
   });
 
@@ -509,25 +511,27 @@ describe("Settings", () => {
     const view = within(container);
 
     await waitFor(() => {
-      expect(view.getByLabelText(t("settings.theme"))).toHaveValue("system");
+      expect(view.getByRole("combobox", { name: t("settings.theme") })).toHaveTextContent(
+        t("settings.appearance.system"),
+      );
     });
     // The card keeps a section title next to the per-control field labels.
     expect(view.getByText(t("settings.appearance"))).toBeInTheDocument();
-    const theme = view.getByLabelText(t("settings.theme"));
+    const theme = view.getByRole("combobox", { name: t("settings.theme") });
 
-    fireEvent.change(theme, { target: { value: "light" } });
-    expect(theme).toHaveValue("light");
+    await pickSelectOption(theme, t("settings.appearance.light"));
+    expect(theme).toHaveTextContent(t("settings.appearance.light"));
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(saveSettings).not.toHaveBeenCalled();
 
-    fireEvent.change(theme, { target: { value: "dark" } });
+    await pickSelectOption(theme, t("settings.appearance.dark"));
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
     expect(saveSettings).not.toHaveBeenCalled();
 
-    fireEvent.change(theme, { target: { value: "system" } });
-    expect(theme).toHaveValue("system");
+    await pickSelectOption(theme, t("settings.appearance.system"));
+    expect(theme).toHaveTextContent(t("settings.appearance.system"));
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
     expect(saveSettings).not.toHaveBeenCalled();
   });
@@ -537,9 +541,9 @@ describe("Settings", () => {
     const view = within(container);
 
     await waitFor(() =>
-      expect(view.getByLabelText(t("settings.language"))).toBeInTheDocument(),
+      expect(view.getByRole("combobox", { name: t("settings.language") })).toBeInTheDocument(),
     );
-    expect(view.queryByLabelText(t("settings.tray"))).toBeNull();
+    expect(view.queryByRole("combobox", { name: t("settings.tray") })).toBeNull();
   });
 
   it("persists the menu bar item mode when the platform supports it", async () => {
@@ -548,12 +552,12 @@ describe("Settings", () => {
     const view = within(container);
 
     await waitFor(() =>
-      expect(view.getByLabelText(t("settings.tray"))).toBeInTheDocument(),
+      expect(view.getByRole("combobox", { name: t("settings.tray") })).toBeInTheDocument(),
     );
-    const tray = view.getByLabelText(t("settings.tray"));
-    expect(tray).toHaveValue("icon_and_speed");
+    const tray = view.getByRole("combobox", { name: t("settings.tray") });
+    expect(tray).toHaveTextContent(t("settings.trayIconAndSpeed"));
 
-    fireEvent.change(tray, { target: { value: "speed" } });
+    await pickSelectOption(tray, t("settings.traySpeedOnly"));
     await waitFor(
       () =>
         expect(saveSettings).toHaveBeenCalledWith(
@@ -568,7 +572,7 @@ describe("Settings", () => {
     const { container } = render(<Settings />);
     const view = within(container);
     await waitFor(() =>
-      expect(view.getByLabelText(t("settings.tray"))).toBeInTheDocument(),
+      expect(view.getByRole("combobox", { name: t("settings.tray") })).toBeInTheDocument(),
     );
 
     const titles = Array.from(
@@ -754,7 +758,7 @@ describe("Settings", () => {
 
     await waitFor(() => {
       expect(saveSettings).toHaveBeenCalledWith({ launch_at_login: true });
-      expect(toggle).toHaveAttribute("data-state", "checked");
+      expect(toggle).toHaveAttribute("aria-checked", "true");
     });
   });
 
@@ -773,7 +777,7 @@ describe("Settings", () => {
 
     await waitFor(() => {
       expect(saveSettings).toHaveBeenCalledWith({ launch_at_login: true });
-      expect(toggle).toHaveAttribute("data-state", "unchecked");
+      expect(toggle).toHaveAttribute("aria-checked", "false");
       expect(container.textContent).toContain("app.autostart_failed");
     });
     // The refused write must not be reported as a saved settings change.
@@ -788,7 +792,7 @@ describe("Settings", () => {
     const { container } = render(<Settings />);
     const view = within(container);
     // The language pick un-disables when settings and status are loaded.
-    const language = await view.findByLabelText(t("settings.language"));
+    const language = await view.findByRole("combobox", { name: t("settings.language") });
     await waitFor(() => expect(language).not.toBeDisabled());
 
     expect(
@@ -801,13 +805,13 @@ describe("Settings", () => {
     const view = within(container);
 
     await waitFor(() => {
-      expect(view.getByLabelText(t("settings.language"))).toBeInTheDocument();
+      expect(view.getByRole("combobox", { name: t("settings.language") })).toBeInTheDocument();
     });
-    const language = view.getByLabelText(t("settings.language"));
-    expect(language).toHaveValue("system");
+    const language = view.getByRole("combobox", { name: t("settings.language") });
+    expect(language).toHaveTextContent(t("settings.language.system"));
 
-    fireEvent.change(language, { target: { value: "en" } });
-    expect(language).toHaveValue("en");
+    await pickSelectOption(language, LANGUAGE_LABELS.en);
+    expect(language).toHaveTextContent(LANGUAGE_LABELS.en);
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("en");
     expect(document.documentElement.lang).toBe("en");
     await waitFor(() => {
@@ -816,8 +820,8 @@ describe("Settings", () => {
       );
     });
 
-    fireEvent.change(language, { target: { value: "zh" } });
-    expect(language).toHaveValue("zh");
+    await pickSelectOption(language, LANGUAGE_LABELS.zh);
+    expect(language).toHaveTextContent(LANGUAGE_LABELS.zh);
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe("zh");
     expect(document.documentElement.lang).toBe("zh");
   });
@@ -826,9 +830,9 @@ describe("Settings", () => {
     const { container, rerender } = render(<Settings active />);
     const view = within(container);
 
-    const language = await view.findByLabelText(t("settings.language"));
+    const language = await view.findByRole("combobox", { name: t("settings.language") });
     await waitFor(() => expect(language).not.toBeDisabled());
-    fireEvent.change(language, { target: { value: "en" } });
+    await pickSelectOption(language, LANGUAGE_LABELS.en);
     rerender(<Settings active={false} />);
 
     await waitFor(() => {
@@ -945,7 +949,9 @@ describe("Settings", () => {
 
     await waitFor(() => {
       expect(view.getByDisplayValue("18080")).toBeInTheDocument();
-      expect(view.getByLabelText(t("settings.language"))).toHaveValue("en");
+      expect(view.getByRole("combobox", { name: t("settings.language") })).toHaveTextContent(
+        LANGUAGE_LABELS.en,
+      );
     });
   });
 
@@ -1047,14 +1053,14 @@ describe("Settings", () => {
       expect(view.getByLabelText(t("settings.tunEnable"))).toBeInTheDocument();
     });
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
 
     fireEvent.click(view.getByLabelText(t("settings.tunEnable")));
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "checked",
+      "aria-checked",
+      "true",
     );
 
     await waitFor(
@@ -1080,8 +1086,8 @@ describe("Settings", () => {
     const view = within(container);
     await waitFor(() => {
       expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-        "data-state",
-        "unchecked",
+        "aria-checked",
+        "false",
       );
     });
     fireEvent.click(view.getByLabelText(t("settings.tunEnable")));
@@ -1090,8 +1096,8 @@ describe("Settings", () => {
       expect(container.textContent).toContain("disk full");
     });
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
   });
 
@@ -1153,15 +1159,15 @@ describe("Settings", () => {
     const view = within(container);
     await waitFor(() => {
       expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-        "data-state",
-        "checked",
+        "aria-checked",
+        "true",
       );
     });
 
     fireEvent.click(view.getByLabelText(t("settings.tunEnable")));
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
     await waitFor(
       () => {
@@ -1194,8 +1200,8 @@ describe("Settings", () => {
     fireEvent.click(view.getByLabelText(t("settings.tunEnable")));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
     expect(saveSettings).not.toHaveBeenCalled();
 
@@ -1206,8 +1212,8 @@ describe("Settings", () => {
     });
     expect(saveSettings).not.toHaveBeenCalled();
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
 
     // Second attempt: confirm -> install runs, then the TUN-on setting saves.
@@ -1223,8 +1229,8 @@ describe("Settings", () => {
     });
     await waitFor(() => {
       expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-        "data-state",
-        "checked",
+        "aria-checked",
+        "true",
       );
     });
   });
@@ -1261,8 +1267,8 @@ describe("Settings", () => {
     });
     await waitFor(() => {
       expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-        "data-state",
-        "checked",
+        "aria-checked",
+        "true",
       );
     });
   });
@@ -1318,8 +1324,8 @@ describe("Settings", () => {
     expect(saveSettings).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
   });
 
@@ -1341,8 +1347,8 @@ describe("Settings", () => {
     });
     expect(saveSettings).not.toHaveBeenCalled();
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
   });
 
@@ -1381,8 +1387,8 @@ describe("Settings", () => {
     expect(saveSettings).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain(t("common.saved"));
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
   });
 
@@ -1412,8 +1418,8 @@ describe("Settings", () => {
       expect(container.textContent).toContain(t("settings.helperStatusUnconfirmed"));
       expect(saveSettings).not.toHaveBeenCalled();
       expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-        "data-state",
-        "unchecked",
+        "aria-checked",
+        "false",
       );
     } finally {
       vi.useRealTimers();
@@ -1451,7 +1457,7 @@ describe("Settings", () => {
     const view = within(container);
 
     await waitFor(() => {
-      expect(view.getByLabelText(t("settings.theme"))).toBeInTheDocument();
+      expect(view.getByRole("combobox", { name: t("settings.theme") })).toBeInTheDocument();
     });
     expect(view.queryByText(t("settings.tun"))).not.toBeInTheDocument();
     expect(
@@ -1549,8 +1555,8 @@ describe("Settings", () => {
       expect(container.textContent).toContain(t("common.withIface", { iface: "utun42" }));
     });
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "checked",
+      "aria-checked",
+      "true",
     );
   });
 
@@ -1684,8 +1690,8 @@ describe("Settings", () => {
 
     await waitFor(() => {
       expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-        "data-state",
-        "checked",
+        "aria-checked",
+        "true",
       );
     });
 
@@ -1704,8 +1710,8 @@ describe("Settings", () => {
       { timeout: 2000 },
     );
     expect(view.getByLabelText(t("settings.tunEnable"))).toHaveAttribute(
-      "data-state",
-      "unchecked",
+      "aria-checked",
+      "false",
     );
   });
 

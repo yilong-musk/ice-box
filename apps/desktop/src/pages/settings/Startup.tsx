@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { t } from "../../lib/i18n";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
 
@@ -27,10 +27,11 @@ export function StartupCard({
       >
         <Switch
           id="settings-launch-at-login"
+          size="sm"
           checked={enabled}
           disabled={busy || !loaded}
           aria-label={t("settings.launchAtLogin")}
-          onCheckedChange={(checked) => onChange(checked === true)}
+          onChange={(checked) => onChange(checked === true)}
         />
       </SettingsRow>
     </SettingsSection>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Switch } from "@/components/ui/switch";
+import { Switch } from "@/components/liquid-glass/controls/Switch";
 import { t } from "../../lib/i18n";
 import type { AppSettings } from "../../api/client";
 import { SettingsRow, SettingsSection } from "./SettingsLayout";
@@ -26,10 +26,11 @@ export function Ipv6Card({
       <SettingsRow label={t("settings.ipv6Enable")} htmlFor="settings-ipv6">
         <Switch
           id="settings-ipv6"
+          size="sm"
           checked={form.ipv6}
           disabled={busy || !loaded}
           aria-label={t("settings.ipv6Enable")}
-          onCheckedChange={(checked) => {
+          onChange={(checked) => {
             const enabled = checked === true;
             setForm({
               ...form,
@@ -48,10 +49,11 @@ export function Ipv6Card({
       >
         <Switch
           id="settings-prefer-ipv6"
+          size="sm"
           checked={form.prefer_ipv6}
           disabled={busy || !loaded || !form.ipv6}
           aria-label={t("settings.preferIpv6")}
-          onCheckedChange={(checked) => {
+          onChange={(checked) => {
             const prefer = checked === true;
             setForm({
               ...form,

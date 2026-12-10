@@ -50,6 +50,10 @@ ensureLocalStorage();
 
 // jsdom reports "en-US", so the system language preference resolves to English.
 
+if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {
+  Element.prototype.getAnimations = () => [];
+}
+
 if (typeof window.ResizeObserver === "undefined") {
   window.ResizeObserver = class {
     observe() {}

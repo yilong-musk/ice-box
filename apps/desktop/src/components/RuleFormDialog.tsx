@@ -13,11 +13,8 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { Input } from "@/components/ui/input";
-import {
-  NativeSelect,
-  NativeSelectOption,
-} from "@/components/ui/native-select";
 import {
   buildCustomRule,
   customRuleFormValues,
@@ -69,10 +66,8 @@ function RuleFormDialog({
   // that must not wipe edits made before the switch.
   const wasOpenRef = useRef(false);
   const fieldId = useId();
-  const matcherTypeId = `${fieldId}-matcher-type`;
   const matcherBoolId = `${fieldId}-matcher-bool`;
   const matchValueId = `${fieldId}-match-value`;
-  const outboundId = `${fieldId}-outbound`;
 
   useLayoutEffect(() => {
     const opening = open && !wasOpenRef.current;
@@ -196,27 +191,21 @@ function RuleFormDialog({
             </DialogPrimitive.Description>
           </div>
           <FieldGroup className="flex flex-col gap-2.5">
-            <Field>
-              <FieldLabel htmlFor={matcherTypeId}>
-                {t("ruleForm.matcherType")}
-              </FieldLabel>
-              <NativeSelect
-                id={matcherTypeId}
-                aria-label={t("ruleForm.matcherType")}
-                value={matcherKey}
-                onChange={(e) => {
-                  setMatcherKey(e.target.value);
-                  setMatcherValue("");
-                  setCustomError(null);
-                }}
-              >
-                {RULE_MATCHER_DEFS.map((d) => (
-                  <NativeSelectOption key={d.key} value={d.key}>
-                    {t(d.label)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </Field>
+            <GlassSelect
+              label={t("ruleForm.matcherType")}
+              className="w-full"
+              value={matcherKey}
+              onValueChange={(value) => {
+                if (!value) return;
+                setMatcherKey(value);
+                setMatcherValue("");
+                setCustomError(null);
+              }}
+              options={RULE_MATCHER_DEFS.map((d) => ({
+                value: d.key,
+                label: t(d.label),
+              }))}
+            />
             {previewDef?.kind === "boolean" ? (
               <Field>
                 <FieldLabel htmlFor={matcherBoolId}>
@@ -274,37 +263,29 @@ function RuleFormDialog({
                 />
               </Field>
             )}
-            <Field>
-              <FieldLabel htmlFor={outboundId}>
-                {t("ruleForm.outbound")}
-              </FieldLabel>
-              <NativeSelect
-                id={outboundId}
-                aria-label={t("ruleForm.outbound")}
-                value={outbound}
-                onChange={(e) => setOutbound(e.target.value)}
-              >
-                <NativeSelectOption value="direct">
-                  {t("ruleForm.directOption")}
-                </NativeSelectOption>
-                <NativeSelectOption value="block">
-                  {t("ruleForm.blockOption")}
-                </NativeSelectOption>
-                {nodeOptions.map((n) => (
-                  <NativeSelectOption key={n.tag} value={n.tag}>
-                    {n.tag}
-                    {STRATEGY_GROUP_TYPES.includes(n.outbound_type)
+            <GlassSelect
+              label={t("ruleForm.outbound")}
+              className="w-full"
+              value={outbound}
+              onValueChange={(value) => {
+                if (value) setOutbound(value);
+              }}
+              options={[
+                { value: "direct", label: t("ruleForm.directOption") },
+                { value: "block", label: t("ruleForm.blockOption") },
+                ...nodeOptions.map((n) => ({
+                  value: n.tag,
+                  label: `${n.tag}${
+                    STRATEGY_GROUP_TYPES.includes(n.outbound_type)
                       ? t("ruleForm.strategyGroupSuffix")
-                      : ""}
-                  </NativeSelectOption>
-                ))}
-                {!outboundListed ? (
-                  <NativeSelectOption value={outbound}>
-                    {outbound}
-                  </NativeSelectOption>
-                ) : null}
-              </NativeSelect>
-            </Field>
+                      : ""
+                  }`,
+                })),
+                ...(!outboundListed
+                  ? [{ value: outbound, label: outbound }]
+                  : []),
+              ]}
+            />
           </FieldGroup>
           {customError ? <FieldError>{customError}</FieldError> : null}
           {previewRule ? (

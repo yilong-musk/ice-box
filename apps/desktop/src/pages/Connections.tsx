@@ -29,7 +29,7 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { GlassSelect } from "@/components/liquid-glass/glass-select";
 import { cn } from "@/lib/utils";
 import {
   connectionChain,
@@ -395,24 +395,22 @@ export function Connections({ active = true }: { active?: boolean }) {
         </CardHeader>
         <CardContent className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
           <div className="flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
-            <NativeSelect
-              size="sm"
-              className="w-auto shrink-0"
+            <GlassSelect
+              label={t("connections.sortAria")}
+              labelHidden
+              className="w-44 shrink-0"
               value={sort}
-              onChange={(e) => {
-                const value = parseConnectionSort(e.target.value);
-                if (!value) return;
-                setSort(value);
-                writeConnectionSort(value);
+              onValueChange={(value) => {
+                const next = value ? parseConnectionSort(value) : null;
+                if (!next) return;
+                setSort(next);
+                writeConnectionSort(next);
               }}
-              aria-label={t("connections.sortAria")}
-            >
-              {CONNECTION_SORTS.map((id) => (
-                <NativeSelectOption key={id} value={id}>
-                  {t(`connections.sort.${id}`)}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+              options={CONNECTION_SORTS.map((id) => ({
+                value: id,
+                label: t(`connections.sort.${id}`),
+              }))}
+            />
             <span
               className="ms-auto min-w-0 truncate text-xs tabular-nums text-muted-foreground"
               data-testid="connections-summary"

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionRow, ConnectionsResponse } from "../api/contracts";
 import { CONNECTION_SORT_STORAGE_KEY } from "../lib/connections";
 import { t } from "../lib/i18n";
+import { openSelectList, pickSelectOption } from "@/test/pickSelect";
 import { Connections } from "./Connections";
 
 const listConnections = vi.fn();
@@ -205,13 +206,13 @@ describe("Connections", () => {
       expect(view.getAllByTestId("connection-row")).toHaveLength(2);
     });
     const sort = view.getByRole("combobox", { name: t("connections.sortAria") });
-    expect(sort).toHaveValue("newest");
-    fireEvent.change(sort, { target: { value: "download" } });
+    expect(sort).toHaveTextContent(t("connections.sort.newest"));
+    await pickSelectOption(sort, t("connections.sort.download"));
     expect(targets(container)).toEqual(["api.github.com:443", "1.1.1.1:53"]);
-    fireEvent.change(sort, { target: { value: "upload" } });
+    await pickSelectOption(sort, t("connections.sort.upload"));
     expect(targets(container)).toEqual(["1.1.1.1:53", "api.github.com:443"]);
     // Totals: 1.1.1.1 9010 bytes, api.github.com 5120 bytes.
-    fireEvent.change(sort, { target: { value: "total" } });
+    await pickSelectOption(sort, t("connections.sort.total"));
     expect(targets(container)).toEqual(["1.1.1.1:53", "api.github.com:443"]);
   });
 
@@ -221,16 +222,16 @@ describe("Connections", () => {
     await waitFor(() => {
       expect(within(first.container).getAllByTestId("connection-row")).toHaveLength(2);
     });
-    fireEvent.change(
+    await pickSelectOption(
       within(first.container).getByRole("combobox", { name: t("connections.sortAria") }),
-      { target: { value: "download" } },
+      t("connections.sort.download"),
     );
     first.unmount();
 
     const { container } = render(<Connections />);
     expect(
       within(container).getByRole("combobox", { name: t("connections.sortAria") }),
-    ).toHaveValue("download");
+    ).toHaveTextContent(t("connections.sort.download"));
     await waitFor(() => {
       expect(within(container).getAllByTestId("connection-row")).toHaveLength(2);
     });
@@ -530,9 +531,13 @@ describe("Connections", () => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
     expect(screen.getByText(t("ruleForm.title"))).toBeInTheDocument();
-    expect(screen.getByLabelText(t("ruleForm.matcherType"))).toHaveValue("domain_suffix");
+    expect(screen.getByRole("combobox", { name: t("ruleForm.matcherType") })).toHaveTextContent(
+      t("ruleType.domainSuffix"),
+    );
     expect(screen.getByLabelText(t("ruleForm.matchValue"))).toHaveValue("api.github.com");
-    expect(screen.getByLabelText(t("ruleForm.outbound"))).toHaveValue("direct");
+    expect(screen.getByRole("combobox", { name: t("ruleForm.outbound") })).toHaveTextContent(
+      t("ruleForm.directOption"),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: t("ruleForm.add") }));
     await waitFor(() => {
@@ -554,13 +559,16 @@ describe("Connections", () => {
     await waitFor(() => {
       expect(screen.getByLabelText(t("ruleForm.matchValue"))).toHaveValue("1.1.1.1/32");
     });
-    expect(screen.getByLabelText(t("ruleForm.matcherType"))).toHaveValue("ip_cidr");
-    expect(screen.getByLabelText(t("ruleForm.outbound"))).toHaveValue("direct");
-    expect(
-      within(screen.getByLabelText(t("ruleForm.outbound"))).getByRole("option", {
-        name: "node-a",
-      }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: t("ruleForm.matcherType") })).toHaveTextContent(
+      t("ruleType.ipCidr"),
+    );
+    expect(screen.getByRole("combobox", { name: t("ruleForm.outbound") })).toHaveTextContent(
+      t("ruleForm.directOption"),
+    );
+    const outboundList = await openSelectList(
+      screen.getByRole("combobox", { name: t("ruleForm.outbound") }),
+    );
+    expect(within(outboundList).getByRole("option", { name: "node-a" })).toBeInTheDocument();
   });
 
   it("does not dismiss a custom-rule save that is still in flight", async () => {
@@ -699,7 +707,9 @@ describe("Connections", () => {
     );
 
     expect(screen.getByLabelText(t("ruleForm.matchValue"))).toHaveValue("kept.example");
-    expect(screen.getByLabelText(t("ruleForm.outbound"))).toHaveValue("direct");
+    expect(screen.getByRole("combobox", { name: t("ruleForm.outbound") })).toHaveTextContent(
+      t("ruleForm.directOption"),
+    );
   });
 
   it("draws a bounded number of rows and says the list is cut", async () => {

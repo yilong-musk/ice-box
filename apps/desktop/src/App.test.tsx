@@ -44,6 +44,7 @@ import {
   isMessageKey,
 } from "./lib/i18n";
 import { clearNodesSnapshot } from "./lib/nodes";
+import { pickSelectOption } from "@/test/pickSelect";
 
 const phoneShell = vi.hoisted(() => ({ value: false }));
 const desktopShell = vi.hoisted(() => ({ value: true }));
@@ -418,16 +419,16 @@ describe("App", () => {
     fireEvent.click(view.getByRole("button", { name: t("app.nav.settings") }));
 
     await waitFor(() => {
-      expect(view.getByLabelText(t("settings.theme"))).toBeInTheDocument();
+      expect(view.getByRole("combobox", { name: t("settings.theme") })).toBeInTheDocument();
     });
-    const theme = view.getByLabelText(t("settings.theme"));
+    const theme = view.getByRole("combobox", { name: t("settings.theme") });
 
-    fireEvent.change(theme, { target: { value: "dark" } });
+    await pickSelectOption(theme, t("settings.appearance.dark"));
     expect(document.documentElement.classList.contains("dark")).toBe(true);
-    fireEvent.change(theme, { target: { value: "light" } });
+    await pickSelectOption(theme, t("settings.appearance.light"));
     expect(document.documentElement.classList.contains("dark")).toBe(false);
-    fireEvent.change(theme, { target: { value: "system" } });
-    expect(theme).toHaveValue("system");
+    await pickSelectOption(theme, t("settings.appearance.system"));
+    expect(theme).toHaveTextContent(t("settings.appearance.system"));
   });
 
   it("places the app brand at the bottom of the sidebar", () => {

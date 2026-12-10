@@ -13,7 +13,7 @@ describe("StartupCard", () => {
     );
     const card = within(container);
     const toggle = card.getByRole("switch", { name: t("settings.launchAtLogin") });
-    expect(toggle).toHaveAttribute("data-state", "unchecked");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
 
     fireEvent.click(toggle);
     expect(onChange).toHaveBeenCalledWith(true);
@@ -26,7 +26,7 @@ describe("StartupCard", () => {
     );
     const toggle = () =>
       within(container).getByRole("switch", { name: t("settings.launchAtLogin") });
-    expect(toggle()).toHaveAttribute("data-state", "checked");
+    expect(toggle()).toHaveAttribute("aria-checked", "true");
 
     rerender(<StartupCard enabled busy loaded onChange={onChange} />);
     fireEvent.click(toggle());

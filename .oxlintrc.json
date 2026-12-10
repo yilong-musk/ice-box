@@ -83,6 +83,15 @@
           }
         ]
       }
+    },
+    {
+      "files": [
+        "apps/desktop/src/components/liquid-glass/**"
+      ],
+      "rules": {
+        "no-unused-expressions": "off",
+        "unicorn/no-useless-spread": "off"
+      }
     }
   ]
 }
