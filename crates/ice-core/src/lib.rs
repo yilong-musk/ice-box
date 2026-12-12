@@ -7,6 +7,7 @@ mod clash_api;
 mod clash_port;
 mod error;
 mod health;
+mod listeners;
 mod log_rotate;
 mod pid;
 mod process;
@@ -33,6 +34,7 @@ pub use health::{
     SequenceHealthProbe, TcpHealthProbe, HEALTHCHECK_POLL_INTERVAL, HEALTHCHECK_TIMEOUT,
     SPAWN_HEALTHCHECK_TIMEOUT,
 };
+pub use listeners::{stop_listen_owner, tcp_listen_owners, ListenOwner};
 pub use log_rotate::{
     cap_log_file, log_file_oversized, trim_log_file, truncate_log_file, APP_LOG_KEEP,
     CORE_LOG_KEEP, CORE_LOG_MAX_BYTES, SIZED_LOG_MAX_BYTES, SIZED_LOG_TRIM_BYTES,
@@ -1200,7 +1202,7 @@ fn shebang_script_path(image: &str) -> Option<&str> {
 /// Unix uses `proc_pidpath` (macOS) or `/proc/{pid}/exe` (Linux), not
 /// `ps -o command=` (argv0 is forgeable via `exec -a`). Windows uses
 /// `QueryFullProcessImageNameW`.
-fn process_image_path(pid: u32) -> Option<String> {
+pub(crate) fn process_image_path(pid: u32) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
         macos_proc_pidpath(pid)

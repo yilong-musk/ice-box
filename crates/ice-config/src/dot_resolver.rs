@@ -16,9 +16,9 @@ pub struct DotResolver {
     pub server_name: &'static str,
 }
 
-/// Preference order. The probe keeps the first two that answer. All entries
-/// are global, region-neutral public resolvers, so no single territory is
-/// implied by the default.
+/// Preference order. The probe keeps the first two that answer. The first
+/// five are global public resolvers and win whenever they answer. The last
+/// two are used only when no earlier handshake succeeds.
 pub const DOT_CANDIDATES: &[DotResolver] = &[
     DotResolver {
         address: "1.1.1.1",
@@ -39,6 +39,14 @@ pub const DOT_CANDIDATES: &[DotResolver] = &[
     DotResolver {
         address: "194.242.2.2",
         server_name: "dns.mullvad.net",
+    },
+    DotResolver {
+        address: "223.5.5.5",
+        server_name: "dns.alidns.com",
+    },
+    DotResolver {
+        address: "1.12.12.12",
+        server_name: "dot.pub",
     },
 ];
 
@@ -209,6 +217,16 @@ mod tests {
         let selected = select_dot_resolvers(&[false, false, false, false, true]).expect("one");
         assert_eq!(selected.secondary, None);
         assert_eq!(selected.addresses(), vec!["194.242.2.2"]);
+    }
+
+    #[test]
+    fn the_last_two_are_used_only_after_the_first_five_miss() {
+        let mut reached = vec![false; DOT_CANDIDATES.len()];
+        let tail = reached.len() - 2;
+        reached[tail] = true;
+        reached[tail + 1] = true;
+        let selected = select_dot_resolvers(&reached).expect("pair");
+        assert_eq!(selected.addresses(), vec!["223.5.5.5", "1.12.12.12"]);
     }
 
     #[test]

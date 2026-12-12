@@ -82,9 +82,13 @@ into `ice-config` or the UI.
   `ForeignJournal` (belongs to another installation; nothing was touched).
 - `stop_elevated_core` reclaims an orphaned root-owned core so it cannot hold
   the inbound / Clash API ports and make the next start fail with
-  `bind: address already in use`. `reapply_dns_if_stale` repairs system DNS
-  that drifted after wake or a network change while adapter and routes stayed
-  intact.
+  `bind: address already in use`. Before the diagnostic core binds again, a
+  listener that is this install's sing-box is stopped; another program is
+  reported by name and pid; a port with no listener is retried until it can
+  be bound, for up to the kernel TCP close window (60s). The core is not
+  started while that bind still fails.
+  `reapply_dns_if_stale` repairs system DNS that drifted after wake or a
+  network change while adapter and routes stayed intact.
 
 ## Platform constraints
 
@@ -117,12 +121,15 @@ bypass policy. Rule ordering is significant; see the
   queries enter TUN instead of staying on a LAN resolver. The addresses are
   the first DNS-over-TLS resolvers that answer a one-second probe, in this
   order: Cloudflare `1.1.1.1`, Quad9 `9.9.9.9`, Google `8.8.8.8`, AdGuard
-  `94.140.14.14`, Mullvad `194.242.2.2`. All are global, region-neutral
-  providers, so the default carries no territorial preference. The probe runs
-  before the core installs routes. If it cannot start, Cloudflare and Quad9
-  are used. If none answer, TUN setup stops before any DNS change. Journal the
-  previous DNS and compare before restoring it. Core process bypass precedes
-  DNS hijack to prevent the core's own DNS requests from looping.
+  `94.140.14.14`, Mullvad `194.242.2.2`, AliDNS `223.5.5.5`, DNSPod
+  `1.12.12.12`. The first five are global, region-neutral providers and win
+  whenever they answer, so the default carries no territorial preference.
+  AliDNS and DNSPod are installed only when no earlier handshake succeeds.
+  The probe runs before the core installs routes. If it cannot start,
+  Cloudflare and Quad9 are used. If none answer, TUN setup stops before any
+  DNS change. Journal the previous DNS and compare before restoring it. Core
+  process bypass precedes DNS hijack to prevent the core's own DNS requests
+  from looping.
 - Before starting the elevated core, wait until `0.0.0.0` resolves to a
   physical NIC (not a leftover `utun`) and pin that name as
   `route.default_interface` with `auto_detect_interface: false`. Launch restore

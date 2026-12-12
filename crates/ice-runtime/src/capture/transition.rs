@@ -813,14 +813,15 @@ impl CaptureController {
         if restart_diagnostic {
             tracing::info!("disable_tun: regenerating diagnostic config and restarting core");
             self.rewrite_config(settings, CaptureIntent::Diagnostic)?;
+            let mut bins = vec![binary.clone()];
+            bins.extend(crate::orchestrate::elevated_core_binaries());
             let core_paths = build_core_paths(&self.paths, settings, binary)?;
-            // The app's own clash API `/traffic` stream can still hold the
-            // clash port in CLOSE_WAIT right after the elevated core's
-            // shutdown; wait for the ports to be bindable again before the
-            // restart (macOS would otherwise fail the fresh bind).
-            if !wait_for_core_ports_released(settings) {
-                tracing::warn!("disable_tun: core ports still occupied after restore");
-            }
+            // Bind first. This install's leftover sing-box is stopped; another
+            // program is reported by name and pid; only a port with no listener
+            // is retried. A failed probe does not start the core.
+            release_core_ports_for_restart(settings, &bins, || {
+                backend.stop_elevated_core().map_err(map_tun)
+            })?;
             core.start(&core_paths).map_err(AppError::from)?;
         }
         Ok(())

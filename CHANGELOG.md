@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- TUN starts on a network where DNS-over-TLS to Cloudflare, Quad9, Google,
+  AdGuard, and Mullvad does not answer. The probe still prefers those five.
+  AliDNS `223.5.5.5` and DNSPod `1.12.12.12` are used only when no earlier
+  handshake succeeds. If nobody answers, TUN still stops before changing DNS.
+- Switching from TUN back to a diagnostic core no longer starts sing-box while
+  its listen port is still unbindable. A leftover listener from this install's
+  sing-box is stopped first. Another program is reported by name and pid.
+  A port with no listener is retried until it can be bound, for up to the
+  kernel TCP close window (60s), instead of failing the switch after a few
+  seconds. The core is not started while that bind still fails.
+
 ## [0.4.4] - 2026-12-08
 
 ### Highlights

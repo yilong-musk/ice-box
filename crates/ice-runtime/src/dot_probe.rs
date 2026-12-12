@@ -343,13 +343,13 @@ mod tests {
 
     #[test]
     fn every_candidate_unreachable_fails_the_probe() {
-        let status = interpret_attempts(&[Attempt::Unreachable; 5]);
+        let status = interpret_attempts(&[Attempt::Unreachable; DOT_CANDIDATES.len()]);
         assert_eq!(status, DotProbeStatus::NoneReached);
     }
 
     #[test]
     fn a_probe_that_cannot_start_is_unavailable() {
-        let status = interpret_attempts(&[Attempt::CouldNotProbe; 5]);
+        let status = interpret_attempts(&[Attempt::CouldNotProbe; DOT_CANDIDATES.len()]);
         assert_eq!(status, DotProbeStatus::Unavailable);
     }
 
