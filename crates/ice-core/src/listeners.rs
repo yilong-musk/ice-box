@@ -135,6 +135,7 @@ fn macos_listen_owners(port: u16) -> Vec<ListenOwner> {
 }
 
 /// `lsof -F pc` records: a `p<pid>` line, then a `c<command>` line.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_lsof_pc(text: &str) -> Vec<(u32, String)> {
     let mut pid = None;
     let mut out = Vec::new();
