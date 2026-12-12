@@ -75,6 +75,8 @@ export const uk: Record<MessageKey, string> = {
   "home.power.startTun": "Увімкнути проксі TUN",
   "home.power.stopTun": "Вимкнути проксі TUN",
   "home.power.busy": "Виконується…",
+  "home.power.starting": "Запуск…",
+  "home.power.switching": "Перемикання…",
   "home.power.tunActive": "TUN активний{iface}",
   "home.power.proxyLive": "Системний проксі активний",
   "home.power.recorded": "Зафіксовано; системний проксі можна відновити",

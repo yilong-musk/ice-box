@@ -75,6 +75,8 @@ export const ja: Record<MessageKey, string> = {
   "home.power.startTun": "TUN プロキシを開始",
   "home.power.stopTun": "TUN プロキシを停止",
   "home.power.busy": "処理中…",
+  "home.power.starting": "起動中…",
+  "home.power.switching": "切り替え中…",
   "home.power.tunActive": "TUN が有効{iface}",
   "home.power.proxyLive": "システムプロキシが有効",
   "home.power.recorded": "記録済み（システムプロキシを復元可能）",

@@ -75,6 +75,8 @@ export const zh: Record<MessageKey, string> = {
   "home.power.startTun": "启动TUN代理",
   "home.power.stopTun": "关闭TUN代理",
   "home.power.busy": "处理中…",
+  "home.power.starting": "启动中…",
+  "home.power.switching": "切换中…",
   "home.power.tunActive": "TUN 已接管{iface}",
   "home.power.proxyLive": "系统代理已接管",
   "home.power.recorded": "已记录，可恢复系统代理",

@@ -75,6 +75,8 @@ export const ko: Record<MessageKey, string> = {
   "home.power.startTun": "TUN 프록시 시작",
   "home.power.stopTun": "TUN 프록시 중지",
   "home.power.busy": "처리 중…",
+  "home.power.starting": "시작 중…",
+  "home.power.switching": "전환 중…",
   "home.power.tunActive": "TUN 활성{iface}",
   "home.power.proxyLive": "시스템 프록시 활성",
   "home.power.recorded": "기록됨 · 시스템 프록시를 복원할 수 있습니다",

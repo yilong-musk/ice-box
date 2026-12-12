@@ -86,9 +86,13 @@ into `ice-config` or the UI.
   elevated core binds, before a diagnostic restart, and during recovery.
   A listener that is this install's sing-box is stopped; another program is
   reported by name and pid; a port with no listener is retried until it can
-  be bound, for up to the kernel TCP close window (60s). The core is not
+  be bound, for up to the kernel TCP close window (60s).   The core is not
   started while that bind still fails. A failed TUN enable still reports the
   original error and skips the diagnostic restart when the port stays blocked.
+  Stopping the proxy service does not restart the core, so the same wait runs
+  on the next start. That includes turning the TUN switch off while the
+  service is already stopped and then starting the service again: system
+  proxy is applied only after the port can be bound.
   `reapply_dns_if_stale` repairs system DNS that drifted after wake or a
   network change while adapter and routes stayed intact.
 

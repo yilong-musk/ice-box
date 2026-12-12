@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   be bound, for up to the kernel TCP close window (60s). The core is not
   started while that bind still fails. A failed TUN enable still reports the
   original error and skips the diagnostic restart when the port stays blocked.
+  Stopping the proxy service while TUN is on, turning the TUN switch off, and
+  starting the service again waits for that same port instead of failing
+  immediately and requiring a later retry.
 
 ## [0.4.4] - 2026-12-08
 

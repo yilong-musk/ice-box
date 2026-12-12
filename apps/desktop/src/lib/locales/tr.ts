@@ -75,6 +75,8 @@ export const tr: Record<MessageKey, string> = {
   "home.power.startTun": "TUN Proxy'sini Başlat",
   "home.power.stopTun": "TUN Proxy'sini Durdur",
   "home.power.busy": "İşleniyor…",
+  "home.power.starting": "Başlatılıyor…",
+  "home.power.switching": "Geçiş yapılıyor…",
   "home.power.tunActive": "TUN etkin{iface}",
   "home.power.proxyLive": "Sistem proxy etkin",
   "home.power.recorded": "Kaydedildi; sistem proxy geri yüklenebilir",

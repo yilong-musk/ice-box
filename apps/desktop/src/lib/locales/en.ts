@@ -74,6 +74,8 @@ export const en = {
   "home.power.startTun": "Start TUN Proxy",
   "home.power.stopTun": "Stop TUN Proxy",
   "home.power.busy": "Working…",
+  "home.power.starting": "Starting…",
+  "home.power.switching": "Switching…",
   "home.power.tunActive": "TUN is active{iface}",
   "home.power.proxyLive": "System proxy is active",
   "home.power.recorded": "Recorded; system proxy can be restored",

@@ -66,6 +66,28 @@ where
     }
 }
 
+impl super::CaptureController {
+    /// Free the mixed and Clash API ports before a diagnostic core start.
+    ///
+    /// Stopping the proxy service while TUN is on does not restart the core,
+    /// so the wildcard port can stay unbindable for the kernel close window.
+    /// The next start, including after the TUN switch was turned off while the
+    /// service was already stopped, waits here instead of failing at once.
+    pub(crate) fn release_ports_before_start(
+        &self,
+        settings: &AppSettings,
+        app_binary: &Path,
+    ) -> Result<(), AppError> {
+        let mut backend = self
+            .backend
+            .lock()
+            .map_err(|_| crate::lock_poisoned("capture backend"))?;
+        release_for_restart(settings, app_binary, || {
+            backend.stop_elevated_core().map_err(super::map_tun)
+        })
+    }
+}
+
 /// Make the mixed and Clash API ports bindable before sing-box binds them.
 ///
 /// A listener whose image is this install's sing-box is stopped. Any other

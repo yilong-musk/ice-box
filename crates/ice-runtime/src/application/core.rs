@@ -26,6 +26,9 @@ pub fn start_core_inner(app: &impl AppHost, state: &AppState) -> Result<(), AppE
             settings = ensure_clash_api_port_available(&state.paths, settings)?;
             // Do not hold `proxy` across spawn + healthcheck; start never applies OS proxy.
             let binary = binary_for(app)?;
+            state
+                .capture
+                .release_ports_before_start(&settings, &binary)?;
             let _ = orchestrate_start_with_cache(
                 &state.paths,
                 &settings,
@@ -79,6 +82,12 @@ pub fn start_service(app: &impl AppHost, state: &AppState) -> Result<(), AppErro
             // program grabbed before the core tries (and fails) to bind it.
             settings = ensure_clash_api_port_available(&state.paths, settings)?;
             let binary = binary_for(app)?;
+            // The previous TUN core may be gone while its wildcard port is
+            // still inside the kernel close window. Wait that out here; a
+            // foreign holder still fails immediately.
+            state
+                .capture
+                .release_ports_before_start(&settings, &binary)?;
             let _ = orchestrate_start_with_cache(
                 &state.paths,
                 &settings,

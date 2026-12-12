@@ -75,6 +75,8 @@ export const zhTw: Record<MessageKey, string> = {
   "home.power.startTun": "啟動 TUN 代理",
   "home.power.stopTun": "關閉 TUN 代理",
   "home.power.busy": "處理中…",
+  "home.power.starting": "啟動中…",
+  "home.power.switching": "切換中…",
   "home.power.tunActive": "TUN 已接管{iface}",
   "home.power.proxyLive": "系統代理已接管",
   "home.power.recorded": "已記錄，可還原系統代理",
