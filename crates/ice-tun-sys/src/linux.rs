@@ -1004,6 +1004,13 @@ impl LinuxTunBackend {
 }
 
 impl TunBackend for LinuxTunBackend {
+    fn direct_dns_bootstrap(&self) -> Vec<String> {
+        let Ok(servers) = self.host.dns_servers(LINUX_RESOLV_CONF_SERVICE) else {
+            return Vec::new();
+        };
+        crate::backend::bootstrap_dns_addresses(servers)
+    }
+
     fn capability(&self) -> TunCapability {
         TunCapability {
             supported: true,

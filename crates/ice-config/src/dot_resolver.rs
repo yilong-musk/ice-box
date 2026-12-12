@@ -16,9 +16,10 @@ pub struct DotResolver {
     pub server_name: &'static str,
 }
 
-/// Preference order. The probe keeps the first two that answer. All entries
-/// are global, region-neutral public resolvers, so no single territory is
-/// implied by the default.
+/// Preference order. The probe keeps the first two that return a genuine
+/// answer. These are global public resolvers. A resolver that answers with a
+/// forged address is not a candidate: it would be installed as the resolver
+/// for every hijacked query.
 pub const DOT_CANDIDATES: &[DotResolver] = &[
     DotResolver {
         address: "1.1.1.1",
@@ -50,12 +51,50 @@ pub const FALLBACK_DOT_RESOLVERS: [DotResolver; 2] = [DOT_CANDIDATES[0], DOT_CAN
 /// Stripped before the config is emitted.
 pub const BUILTIN_DOT_ANCHOR_FIELD: &str = "__ice_builtin_dot_anchor";
 
+/// How a candidate produced a genuine answer.
+///
+/// DNS-over-TLS is preferred. Plain UDP/53 is used only when TLS did not
+/// return a genuine answer and UDP did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolverDial {
+    Tls,
+    Udp,
+}
+
 /// Resolvers chosen for one build. `secondary` is absent when only one
-/// candidate answered.
+/// candidate returned a genuine answer. Each side records the dial that
+/// produced that answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectedDot {
     pub primary: DotResolver,
     pub secondary: Option<DotResolver>,
+    pub primary_dial: ResolverDial,
+    pub secondary_dial: ResolverDial,
+}
+
+/// How TUN answers hijacked DNS queries.
+///
+/// `Direct` dials a resolver that returned a genuine answer on the physical
+/// path. `ViaProxy` is used when none did: hijacked queries go out through
+/// the selected proxy, and `bootstrap` (the resolvers already configured on
+/// the host) resolve proxy server names without entering that detour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunDnsPlan {
+    Direct(SelectedDot),
+    ViaProxy { bootstrap: Vec<String> },
+}
+
+impl TunDnsPlan {
+    /// Addresses installed as system DNS so port-53 queries enter the TUN.
+    ///
+    /// In `ViaProxy` these addresses are bait only. The core answers from the
+    /// detoured resolver, not by querying them.
+    pub fn bait_addresses(&self) -> Vec<String> {
+        match self {
+            Self::Direct(selected) => selected.addresses(),
+            Self::ViaProxy { .. } => SelectedDot::fallback().addresses(),
+        }
+    }
 }
 
 impl SelectedDot {
@@ -63,6 +102,8 @@ impl SelectedDot {
         Self {
             primary: FALLBACK_DOT_RESOLVERS[0],
             secondary: Some(FALLBACK_DOT_RESOLVERS[1]),
+            primary_dial: ResolverDial::Tls,
+            secondary_dial: ResolverDial::Tls,
         }
     }
 
@@ -79,38 +120,49 @@ impl SelectedDot {
     }
 }
 
-/// Keep the first two candidates whose `reached` flag is set.
+/// Keep the first two candidates that returned a genuine answer.
 ///
-/// `reached` lines up with [`DOT_CANDIDATES`]. A shorter slice ignores the
-/// remaining candidates.
-pub fn select_dot_resolvers(reached: &[bool]) -> Option<SelectedDot> {
+/// `reached` lines up with [`DOT_CANDIDATES`]. `None` means that candidate
+/// did not. A shorter slice ignores the remaining candidates.
+pub fn select_dot_resolvers(reached: &[Option<ResolverDial>]) -> Option<SelectedDot> {
     let mut chosen = Vec::new();
-    for (resolver, ok) in DOT_CANDIDATES.iter().copied().zip(reached.iter().copied()) {
-        if ok {
-            chosen.push(resolver);
+    for (resolver, dial) in DOT_CANDIDATES.iter().copied().zip(reached.iter().copied()) {
+        if let Some(dial) = dial {
+            chosen.push((resolver, dial));
             if chosen.len() == 2 {
                 break;
             }
         }
     }
-    let primary = *chosen.first()?;
+    let (primary, primary_dial) = *chosen.first()?;
+    let secondary = chosen.get(1).copied();
     Some(SelectedDot {
         primary,
-        secondary: chosen.get(1).copied(),
+        primary_dial,
+        secondary: secondary.map(|(resolver, _)| resolver),
+        secondary_dial: secondary.map(|(_, dial)| dial).unwrap_or(ResolverDial::Tls),
     })
 }
 
-fn dot_server_value(resolver: DotResolver, tag: &str) -> Value {
-    json!({
-        "type": "tls",
-        "tag": tag,
-        "server": resolver.address,
-        "server_port": 853,
-        "tls": {
-            "enabled": true,
-            "server_name": resolver.server_name,
-        },
-    })
+pub(crate) fn dialed_server_value(resolver: DotResolver, dial: ResolverDial, tag: &str) -> Value {
+    match dial {
+        ResolverDial::Tls => json!({
+            "type": "tls",
+            "tag": tag,
+            "server": resolver.address,
+            "server_port": 853,
+            "tls": {
+                "enabled": true,
+                "server_name": resolver.server_name,
+            },
+        }),
+        ResolverDial::Udp => json!({
+            "type": "udp",
+            "tag": tag,
+            "server": resolver.address,
+            "server_port": 53,
+        }),
+    }
 }
 
 fn push_secondary(servers: &mut Vec<Value>, selected: SelectedDot, tag: &str) {
@@ -118,7 +170,7 @@ fn push_secondary(servers: &mut Vec<Value>, selected: SelectedDot, tag: &str) {
         return;
     };
     if secondary.address != selected.primary.address {
-        servers.push(dot_server_value(secondary, tag));
+        servers.push(dialed_server_value(secondary, selected.secondary_dial, tag));
     }
 }
 
@@ -137,7 +189,11 @@ fn fresh_dot_tag(servers: &[Value]) -> String {
 
 /// Windows minimal DNS block for `selected`.
 pub(crate) fn windows_minimal_dns_block(selected: SelectedDot) -> Value {
-    let mut servers = vec![dot_server_value(selected.primary, "dns-remote-0")];
+    let mut servers = vec![dialed_server_value(
+        selected.primary,
+        selected.primary_dial,
+        "dns-remote-0",
+    )];
     push_secondary(&mut servers, selected, "dns-remote-1");
     json!({
         "servers": servers,
@@ -175,7 +231,7 @@ pub(crate) fn apply_selected_dot_anchor(dns: &mut Value, selected: SelectedDot) 
             .and_then(Value::as_str)
             .unwrap_or("dns-remote-0")
             .to_string();
-        *server = dot_server_value(selected.primary, &tag);
+        *server = dialed_server_value(selected.primary, selected.primary_dial, &tag);
         rewrote = true;
     }
     if rewrote {
@@ -190,7 +246,14 @@ mod tests {
 
     #[test]
     fn earlier_candidates_win_over_later_ones() {
-        let selected = select_dot_resolvers(&[false, false, true, true, true]).expect("two");
+        let selected = select_dot_resolvers(&[
+            None,
+            None,
+            Some(ResolverDial::Tls),
+            Some(ResolverDial::Tls),
+            Some(ResolverDial::Udp),
+        ])
+        .expect("two");
         assert_eq!(selected.primary.address, "8.8.8.8");
         assert_eq!(
             selected.secondary.map(|resolver| resolver.address),
@@ -200,20 +263,22 @@ mod tests {
 
     #[test]
     fn the_first_two_successes_are_kept_in_preference_order() {
-        let selected = select_dot_resolvers(&[true, true, true, true, true]).expect("pair");
+        let selected = select_dot_resolvers(&[Some(ResolverDial::Tls); 5]).expect("pair");
         assert_eq!(selected.addresses(), vec!["1.1.1.1", "9.9.9.9"]);
     }
 
     #[test]
     fn a_single_success_is_used_alone() {
-        let selected = select_dot_resolvers(&[false, false, false, false, true]).expect("one");
+        let selected =
+            select_dot_resolvers(&[None, None, None, None, Some(ResolverDial::Udp)]).expect("one");
+        assert_eq!(selected.primary_dial, ResolverDial::Udp);
         assert_eq!(selected.secondary, None);
         assert_eq!(selected.addresses(), vec!["194.242.2.2"]);
     }
 
     #[test]
     fn no_success_selects_nothing() {
-        assert!(select_dot_resolvers(&[false, false, false, false, false]).is_none());
+        assert!(select_dot_resolvers(&[None; 5]).is_none());
     }
 
     #[test]
@@ -231,7 +296,14 @@ mod tests {
 
     #[test]
     fn an_explicit_selection_replaces_the_fallback_block() {
-        let selected = select_dot_resolvers(&[true, false, true, false, false]).expect("pair");
+        let selected = select_dot_resolvers(&[
+            Some(ResolverDial::Tls),
+            None,
+            Some(ResolverDial::Udp),
+            None,
+            None,
+        ])
+        .expect("pair");
         let block = windows_minimal_dns_block(selected);
         assert_eq!(block["servers"][0]["server"], "1.1.1.1");
         assert_eq!(
@@ -239,6 +311,8 @@ mod tests {
             "cloudflare-dns.com"
         );
         assert_eq!(block["servers"][1]["server"], "8.8.8.8");
+        assert_eq!(block["servers"][1]["type"], "udp");
+        assert_eq!(block["servers"][1]["server_port"], 53);
     }
 
     #[test]
@@ -255,7 +329,8 @@ mod tests {
                 { "type": "tls", "tag": "user", "server": "8.8.4.4", "server_port": 853 },
             ],
         });
-        let selected = select_dot_resolvers(&[true, false, false, false, false]).expect("one");
+        let selected =
+            select_dot_resolvers(&[Some(ResolverDial::Tls), None, None, None, None]).expect("one");
         apply_selected_dot_anchor(&mut dns, selected);
         assert!(dns["servers"][0].get(BUILTIN_DOT_ANCHOR_FIELD).is_none());
         assert_eq!(dns["servers"][0]["server"], "1.1.1.1");
@@ -282,7 +357,14 @@ mod tests {
             ],
             "final": "dns-remote-anchor",
         });
-        let selected = select_dot_resolvers(&[true, true, false, false, false]).expect("pair");
+        let selected = select_dot_resolvers(&[
+            Some(ResolverDial::Tls),
+            Some(ResolverDial::Tls),
+            None,
+            None,
+            None,
+        ])
+        .expect("pair");
         apply_selected_dot_anchor(&mut dns, selected);
         assert_eq!(dns["final"], "dns-remote-anchor");
         assert_eq!(dns["servers"][0]["server"], "1.1.1.1");

@@ -7,7 +7,7 @@ use ice_config::{
     config_to_pretty_json, ensure_clash_api_secret, load_group_selections, load_rule_overrides,
     load_settings_for, restore_runtime_config_from_bak, save_settings_for,
     write_runtime_config_bytes, AppError, AppPaths, AppSettings, BuildInput, CaptureIntent,
-    ErrorCode, HostPlatform, LocalTemplate, NormalizedProfile, SelectedDot, UiMessage,
+    ErrorCode, HostPlatform, LocalTemplate, NormalizedProfile, SelectedDot, TunDnsPlan, UiMessage,
 };
 use ice_core::{
     get_mode, resolve_singbox_binary, resolve_singbox_binary_preferring_resource, set_mode,
@@ -309,15 +309,23 @@ pub fn patch_selected_tag_default(
 fn dot_for_build(
     platform: HostPlatform,
     intent: CaptureIntent,
-    chosen: Option<SelectedDot>,
-) -> SelectedDot {
+    chosen: Option<TunDnsPlan>,
+) -> TunDnsPlan {
     if let Some(chosen) = chosen {
         return chosen;
     }
-    if ice_config::tun_avoids_local_dns(platform, intent) {
+    let dot = if ice_config::tun_avoids_local_dns(platform, intent) {
         crate::dot_probe::dot_resolvers_for_config()
     } else {
         SelectedDot::fallback()
+    };
+    TunDnsPlan::Direct(dot)
+}
+
+fn direct_dot(plan: TunDnsPlan) -> SelectedDot {
+    match plan {
+        TunDnsPlan::Direct(dot) => dot,
+        TunDnsPlan::ViaProxy { .. } => SelectedDot::fallback(),
     }
 }
 
@@ -358,7 +366,7 @@ pub(crate) fn generate_config_with_dot(
     settings: &AppSettings,
     capture_intent: CaptureIntent,
     cache: Option<&ProfileCache>,
-    dot: Option<SelectedDot>,
+    dot: Option<TunDnsPlan>,
 ) -> Result<bool, AppError> {
     let scratch;
     let cache = match cache {
@@ -385,7 +393,7 @@ pub(crate) fn generate_config_with_dot(
                 &template,
                 capture_intent,
                 platform,
-                dot_for_build(platform, capture_intent, dot),
+                direct_dot(dot_for_build(platform, capture_intent, dot.clone())),
             )?;
             return write_config_if_changed(&app_paths.config(), &app_paths.config_bak(), &config);
         }
@@ -400,7 +408,7 @@ pub(crate) fn generate_config_with_dot(
             &template,
             capture_intent,
             platform,
-            dot_for_build(platform, capture_intent, dot),
+            direct_dot(dot_for_build(platform, capture_intent, dot)),
         )?;
         return write_config_if_changed(&app_paths.config(), &app_paths.config_bak(), &config);
     }

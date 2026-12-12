@@ -75,6 +75,8 @@ export const ar: Record<MessageKey, string> = {
   "home.power.startTun": "تشغيل بروكسي TUN",
   "home.power.stopTun": "إيقاف بروكسي TUN",
   "home.power.busy": "جارٍ التنفيذ…",
+  "home.power.starting": "جارٍ التشغيل…",
+  "home.power.switching": "جارٍ التبديل…",
   "home.power.tunActive": "وضع TUN نشط{iface}",
   "home.power.proxyLive": "بروكسي النظام نشط",
   "home.power.recorded": "تم التسجيل؛ يمكن استعادة بروكسي النظام",

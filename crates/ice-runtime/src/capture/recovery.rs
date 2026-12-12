@@ -199,8 +199,15 @@ impl CaptureController {
         if core.state().status != CoreStatus::Running || changed {
             if core.state().status == CoreStatus::Running {
                 let _ = core.stop(&self.paths.pid());
-                let _ = wait_for_core_ports_released(settings);
             }
+            let mut backend = self
+                .backend
+                .lock()
+                .map_err(|_| lock_poisoned("capture backend"))?;
+            super::port_release::release_for_restart(settings, &binary, || {
+                backend.stop_elevated_core().map_err(map_tun)
+            })?;
+            drop(backend);
             let core_paths = build_core_paths(&self.paths, settings, binary)?;
             core.start(&core_paths).map_err(AppError::from)?;
         }

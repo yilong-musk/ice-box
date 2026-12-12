@@ -75,6 +75,8 @@ export const fa: Record<MessageKey, string> = {
   "home.power.startTun": "شروع پروکسی TUN",
   "home.power.stopTun": "توقف پروکسی TUN",
   "home.power.busy": "در حال پردازش…",
+  "home.power.starting": "در حال راه‌اندازی…",
+  "home.power.switching": "در حال تعویض…",
   "home.power.tunActive": "TUN فعال است{iface}",
   "home.power.proxyLive": "پروکسی سیستم فعال است",
   "home.power.recorded": "ثبت شده؛ پروکسی سیستم قابل بازیابی است",

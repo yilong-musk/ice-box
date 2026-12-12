@@ -75,6 +75,8 @@ export const id: Record<MessageKey, string> = {
   "home.power.startTun": "Aktifkan Proksi TUN",
   "home.power.stopTun": "Hentikan Proksi TUN",
   "home.power.busy": "Memproses…",
+  "home.power.starting": "Memulai…",
+  "home.power.switching": "Beralih…",
   "home.power.tunActive": "TUN aktif{iface}",
   "home.power.proxyLive": "Proksi sistem aktif",
   "home.power.recorded": "Tercatat; proksi sistem dapat dipulihkan",

@@ -11,7 +11,8 @@ use std::time::SystemTime;
 
 use crate::atomic::write_bytes_atomic;
 use crate::dot_resolver::{
-    apply_selected_dot_anchor, windows_minimal_dns_block, SelectedDot, BUILTIN_DOT_ANCHOR_FIELD,
+    apply_selected_dot_anchor, dialed_server_value, windows_minimal_dns_block, ResolverDial,
+    SelectedDot, TunDnsPlan, BUILTIN_DOT_ANCHOR_FIELD, FALLBACK_DOT_RESOLVERS,
 };
 use crate::is_loopback_host;
 use crate::runtime_config::{prepared_outbound, RuntimeConfig};
@@ -246,6 +247,18 @@ fn minimal_dns_block_for(platform: HostPlatform, intent: CaptureIntent, dot: Sel
     }
 }
 
+fn minimal_dns_block_for_plan(
+    platform: HostPlatform,
+    intent: CaptureIntent,
+    plan: &TunDnsPlan,
+) -> Value {
+    match plan {
+        TunDnsPlan::ViaProxy { .. } if intent == CaptureIntent::Tun => local_dns_block(),
+        TunDnsPlan::Direct(dot) => minimal_dns_block_for(platform, intent, *dot),
+        TunDnsPlan::ViaProxy { .. } => local_dns_block(),
+    }
+}
+
 /// Whether this build must emit the Windows DoT DNS shape.
 pub fn windows_tun_dns(platform: HostPlatform, intent: CaptureIntent) -> bool {
     platform.is_windows() && intent == CaptureIntent::Tun
@@ -262,7 +275,7 @@ pub fn tun_avoids_local_dns(platform: HostPlatform, intent: CaptureIntent) -> bo
 
 /// Replace `type: "local"` servers with the probed DoT upstream on Linux TUN,
 /// keeping every existing tag (`final`, `domain_resolver`, rules) valid.
-fn rewrite_linux_tun_local_dns(dns: &mut Value, dot: SelectedDot) {
+fn rewrite_tun_local_dns(dns: &mut Value, dot: SelectedDot) {
     let Some(servers) = dns.get_mut("servers").and_then(Value::as_array_mut) else {
         return;
     };
@@ -270,21 +283,54 @@ fn rewrite_linux_tun_local_dns(dns: &mut Value, dot: SelectedDot) {
         if server.get("type").and_then(Value::as_str) != Some("local") {
             continue;
         }
-        let mut replacement = json!({
-            "type": "tls",
-            "server": dot.primary.address,
-            "server_port": 853,
-            "tls": {
-                "enabled": true,
-                "server_name": dot.primary.server_name,
-            },
-        });
-        if let Some(tag) = server.get("tag").and_then(Value::as_str) {
-            if let Some(obj) = replacement.as_object_mut() {
-                obj.insert("tag".into(), json!(tag));
-            }
+        let tag = server
+            .get("tag")
+            .and_then(Value::as_str)
+            .unwrap_or("local")
+            .to_string();
+        *server = dialed_server_value(dot.primary, dot.primary_dial, &tag);
+    }
+}
+
+/// Answer hijacked queries through the proxy, and keep one direct resolver
+/// for proxy server names.
+fn install_proxy_dns(dns: &mut Value, detour: &str, bootstrap: &[String]) {
+    let Some(servers) = dns.get_mut("servers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    servers.retain(|server| server.get("type").and_then(Value::as_str) != Some("local"));
+    if let Some(address) = bootstrap
+        .iter()
+        .find(|address| address.parse::<std::net::IpAddr>().is_ok())
+    {
+        let present = servers
+            .iter()
+            .any(|server| server.get("tag").and_then(Value::as_str) == Some("dns-bootstrap"));
+        if !present {
+            servers.insert(
+                0,
+                json!({
+                    "type": "udp",
+                    "tag": "dns-bootstrap",
+                    "server": address,
+                    "server_port": 53,
+                }),
+            );
         }
-        *server = replacement;
+    }
+    let present = servers
+        .iter()
+        .any(|server| server.get("tag").and_then(Value::as_str) == Some("dns-proxy"));
+    if !present {
+        let mut server =
+            dialed_server_value(FALLBACK_DOT_RESOLVERS[0], ResolverDial::Tls, "dns-proxy");
+        if let Some(object) = server.as_object_mut() {
+            object.insert("detour".into(), json!(detour));
+        }
+        servers.push(server);
+    }
+    if let Some(object) = dns.as_object_mut() {
+        object.insert("final".into(), json!("dns-proxy"));
     }
 }
 
@@ -1055,16 +1101,16 @@ fn dns_rules_name_server(rules: Option<&Value>, tag: &str) -> bool {
 
 /// Merge template + subscription profile into a sing-box config object.
 pub fn build_runtime_config(input: &BuildInput) -> Result<RuntimeConfig, ConfigError> {
-    build_runtime_config_with_dot(input, SelectedDot::fallback())
+    build_runtime_config_with_dot(input, TunDnsPlan::Direct(SelectedDot::fallback()))
 }
 
-/// [`build_runtime_config`] using an explicit DNS-over-TLS selection.
+/// [`build_runtime_config`] using the TUN DNS plan chosen before routes exist.
 ///
-/// The selection fills the Windows minimal DoT block and rewrites a built-in
-/// IP anchor. Other platforms keep their own DNS shape.
+/// `Direct` fills the Windows resolver block and rewrites `local` on macOS and
+/// Linux. `ViaProxy` answers hijacked queries through the selected proxy.
 pub fn build_runtime_config_with_dot(
     input: &BuildInput,
-    dot: SelectedDot,
+    plan: TunDnsPlan,
 ) -> Result<RuntimeConfig, ConfigError> {
     validate_template(&input.template)?;
     let capture_intent = input.capture_intent;
@@ -1269,11 +1315,10 @@ pub fn build_runtime_config_with_dot(
             .unwrap()
             .insert("rules".into(), Value::Array(final_rules));
     }
-    let mut dns = input
-        .profile
-        .dns
-        .clone()
-        .unwrap_or_else(|| minimal_dns_block_for(input.platform, input.capture_intent, dot));
+    let mut dns =
+        input.profile.dns.clone().unwrap_or_else(|| {
+            minimal_dns_block_for_plan(input.platform, input.capture_intent, &plan)
+        });
 
     // Legacy profiles parsed before the `dns.listen` removal may still carry the
     // internal listen key; strip it defensively so cached profiles keep building.
@@ -1283,16 +1328,28 @@ pub fn build_runtime_config_with_dot(
     ice_config_guard::retain_allowed_dns_servers(&mut dns);
     prune_dangling_dns_refs(&mut dns);
     if !dns_block_is_usable(&dns) {
-        dns = minimal_dns_block_for(input.platform, input.capture_intent, dot);
+        dns = minimal_dns_block_for_plan(input.platform, input.capture_intent, &plan);
     }
-    if input.platform.is_windows() && !windows_tun_dns(input.platform, input.capture_intent) {
-        strip_builtin_dot_anchor(&mut dns);
-        ensure_local_dns_resolver(&mut dns);
-    } else {
-        apply_selected_dot_anchor(&mut dns, dot);
-    }
-    if input.platform.is_linux() && capture_intent == CaptureIntent::Tun {
-        rewrite_linux_tun_local_dns(&mut dns, dot);
+    match &plan {
+        TunDnsPlan::Direct(dot) => {
+            if input.platform.is_windows() && !windows_tun_dns(input.platform, input.capture_intent)
+            {
+                strip_builtin_dot_anchor(&mut dns);
+                ensure_local_dns_resolver(&mut dns);
+            } else {
+                apply_selected_dot_anchor(&mut dns, *dot);
+            }
+            if (input.platform.is_linux() || input.platform.is_macos())
+                && capture_intent == CaptureIntent::Tun
+            {
+                rewrite_tun_local_dns(&mut dns, *dot);
+            }
+        }
+        TunDnsPlan::ViaProxy { bootstrap } if capture_intent == CaptureIntent::Tun => {
+            install_proxy_dns(&mut dns, &global_target, bootstrap);
+            prune_dangling_dns_refs(&mut dns);
+        }
+        TunDnsPlan::ViaProxy { .. } => {}
     }
     // DNS `geosite` matchers resolve to the same bundled files as route rules,
     // adding a set definition when no route rule declared it.

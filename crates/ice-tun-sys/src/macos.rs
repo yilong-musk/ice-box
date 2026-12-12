@@ -1008,6 +1008,16 @@ impl MacosTunBackend {
 }
 
 impl TunBackend for MacosTunBackend {
+    fn direct_dns_bootstrap(&self) -> Vec<String> {
+        let Ok(Some(service)) = self.host.dns_service() else {
+            return Vec::new();
+        };
+        let Ok(servers) = self.host.dns_servers(&service) else {
+            return Vec::new();
+        };
+        crate::backend::bootstrap_dns_addresses(servers)
+    }
+
     fn capability(&self) -> TunCapability {
         TunCapability {
             supported: true,

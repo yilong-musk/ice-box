@@ -75,6 +75,8 @@ export const ru: Record<MessageKey, string> = {
   "home.power.startTun": "Включить TUN-прокси",
   "home.power.stopTun": "Отключить TUN-прокси",
   "home.power.busy": "Выполнение…",
+  "home.power.starting": "Запуск…",
+  "home.power.switching": "Переключение…",
   "home.power.tunActive": "TUN активен{iface}",
   "home.power.proxyLive": "Системный прокси активен",
   "home.power.recorded": "Записано; системный прокси можно восстановить",

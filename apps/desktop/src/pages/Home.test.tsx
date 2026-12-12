@@ -1439,6 +1439,9 @@ describe("Home", () => {
     await waitFor(() => {
       expect(start).toHaveBeenCalled();
     });
+    expect(view.getByTestId("home-power-button")).toHaveTextContent(
+      t("home.power.starting"),
+    );
 
     getStatus.mockRejectedValue("clash api not ready");
     listNodes.mockRejectedValue("clash api not ready");
@@ -2207,6 +2210,9 @@ describe("Home", () => {
     expect(
       view.getByRole("button", { name: t("home.power.stopSystem") }),
     ).toBeDisabled();
+    expect(view.getByTestId("home-power-button")).toHaveTextContent(
+      t("home.power.switching"),
+    );
     expect(container.textContent).not.toContain(t("home.power.busy"));
     expect(view.getByRole("switch", { name: t("home.tunMode") })).toBeDisabled();
     expect(view.getByRole("switch", { name: t("home.tunMode") })).toHaveAttribute(
@@ -2223,6 +2229,9 @@ describe("Home", () => {
     await waitFor(() => {
       expect(view.getByRole("switch", { name: t("home.tunMode") })).toBeEnabled();
     });
+    expect(view.getByTestId("home-power-button")).not.toHaveTextContent(
+      t("home.power.switching"),
+    );
     expect(container.textContent).not.toContain(t("home.power.busy"));
   });
 

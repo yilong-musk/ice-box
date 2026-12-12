@@ -35,39 +35,6 @@ fn map_tun(err: TunError) -> AppError {
     err.into()
 }
 
-/// Bounded wait for the app's own Clash API connections to release the core
-/// ports. The `/traffic` stream lingers in `CLOSE_WAIT`, which macOS counts as a
-/// holder, so the next bind would fail with `EADDRINUSE`; the probe uses
-/// `SO_REUSEADDR` like the core, so only a live holder blocks it.
-fn wait_for_core_ports_released(settings: &AppSettings) -> bool {
-    // 7 * 300 ms = 2.1 s: the 1.5 s monitor read-loop bound + 0.6 s margin.
-    const RELEASE_WAIT_TRIES: u32 = 7;
-    const RELEASE_WAIT_DELAY_MS: u64 = 300;
-    let mixed_host = if settings.allow_lan {
-        "0.0.0.0"
-    } else {
-        settings.mixed_listen.as_str()
-    };
-    let probes: [(&str, u16); 2] = [
-        (mixed_host, settings.mixed_port),
-        (settings.clash_api_listen.as_str(), settings.clash_api_port),
-    ];
-    for _ in 0..RELEASE_WAIT_TRIES {
-        if probes
-            .iter()
-            .all(|(host, port)| ice_core::tcp_bind_available(host, *port))
-        {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(RELEASE_WAIT_DELAY_MS));
-    }
-    tracing::warn!(
-        "core ports not bindable after {} ms; the next core start may fail with bind: address already in use",
-        u64::from(RELEASE_WAIT_TRIES) * RELEASE_WAIT_DELAY_MS
-    );
-    false
-}
-
 /// The backend that currently captures traffic (`docs/tun.md` status payload).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,9 +92,9 @@ struct CaptureInner {
     transition_id: Option<String>,
     tun_interface: Option<String>,
     tun_error: Option<AppError>,
-    /// Probed DoT pair pinned for the currently active TUN session so live
-    /// config rewrites never re-probe through active TUN routes.
-    active_tun_dot: Option<ice_config::SelectedDot>,
+    /// DNS plan pinned for the currently active TUN session so live config
+    /// rewrites never re-probe through active TUN routes.
+    active_tun_dot: Option<ice_config::TunDnsPlan>,
     /// Whether the helper has run the elevated core at least once this app
     /// session; latched, never cleared, so the log view keeps merging the
     /// helper core log after TUN capture stops.
@@ -312,7 +279,7 @@ impl CaptureController {
         &self,
         settings: &AppSettings,
         intent: CaptureIntent,
-        dot: Option<ice_config::SelectedDot>,
+        dot: Option<ice_config::TunDnsPlan>,
     ) -> Result<bool, AppError> {
         generate_config_with_dot(
             &self.paths,
@@ -465,10 +432,10 @@ impl CaptureController {
         }
     }
 
-    /// The DoT resolver pair pinned for the currently active TUN session, if any.
-    pub(crate) fn active_tun_dot(&self) -> Option<ice_config::SelectedDot> {
+    /// The DNS plan pinned for the currently active TUN session, if any.
+    pub(crate) fn active_tun_dot(&self) -> Option<ice_config::TunDnsPlan> {
         let inner = self.inner.lock().ok()?;
-        (inner.active == TrafficCapture::Tun).then_some(inner.active_tun_dot)?
+        (inner.active == TrafficCapture::Tun).then_some(inner.active_tun_dot.clone())?
     }
 
     /// Report capture state; never fails (status polls must not error). The
@@ -527,6 +494,7 @@ impl CaptureController {
 }
 
 mod journal;
+mod port_release;
 mod recovery;
 mod transition;
 

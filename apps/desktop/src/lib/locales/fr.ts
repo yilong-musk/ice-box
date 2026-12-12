@@ -75,6 +75,8 @@ export const fr: Record<MessageKey, string> = {
   "home.power.startTun": "Démarrer le proxy TUN",
   "home.power.stopTun": "Arrêter le proxy TUN",
   "home.power.busy": "En cours…",
+  "home.power.starting": "Démarrage…",
+  "home.power.switching": "Basculement…",
   "home.power.tunActive": "TUN actif{iface}",
   "home.power.proxyLive": "Proxy système actif",
   "home.power.recorded": "Enregistré ; le proxy système peut être restauré",

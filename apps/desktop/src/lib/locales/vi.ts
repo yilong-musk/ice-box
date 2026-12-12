@@ -75,6 +75,8 @@ export const vi: Record<MessageKey, string> = {
   "home.power.startTun": "Bật Proxy TUN",
   "home.power.stopTun": "Tắt Proxy TUN",
   "home.power.busy": "Đang xử lý…",
+  "home.power.starting": "Đang khởi động…",
+  "home.power.switching": "Đang chuyển…",
   "home.power.tunActive": "TUN đang hoạt động{iface}",
   "home.power.proxyLive": "Proxy hệ thống đang hoạt động",
   "home.power.recorded": "Đã ghi nhận; có thể khôi phục proxy hệ thống",

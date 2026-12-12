@@ -5,6 +5,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- TUN DNS no longer treats a handshake, or a forged answer, as a usable
+  resolver. The probe keeps a public resolver only when `dns.google` comes
+  back as `8.8.8.8` or `8.8.4.4`. DNS-over-TLS is preferred; plain UDP/53
+  counts when TLS does not. If none of Cloudflare, Quad9, Google, AdGuard, or
+  Mullvad returns a genuine answer, TUN still starts and sends hijacked
+  queries through the selected proxy. Proxy server names keep using the
+  resolvers that were already configured on the host.
+- Enabling TUN, switching back to a diagnostic core, and recovery no longer
+  start sing-box while its listen port is still unbindable. A leftover
+  listener from this install's sing-box is stopped first. Another program is
+  reported by name and pid. A port with no listener is retried until it can
+  be bound, for up to the kernel TCP close window (60s). The core is not
+  started while that bind still fails. A failed TUN enable still reports the
+  original error and skips the diagnostic restart when the port stays blocked.
+  Stopping the proxy service while TUN is on, turning the TUN switch off, and
+  starting the service again waits for that same port instead of failing
+  immediately and requiring a later retry.
+
 ## [0.4.4] - 2026-12-08
 
 ### Highlights

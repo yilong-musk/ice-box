@@ -241,18 +241,11 @@ impl CaptureController {
                 "core is not running; cannot enable TUN capture",
             ));
         }
-        let platform = host_platform();
-        let needs_resolvers =
-            settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
-        let selected = if needs_resolvers {
-            Some(crate::dot_probe::dot_resolvers_for_tun()?)
-        } else {
-            None
-        };
+        let selected = tun_dns_plan(settings, &**backend);
         let mut tun_config = tun_config_from_settings(settings);
         if settings.tun.dns_hijack {
-            if let Some(selected) = selected {
-                tun_config.hijack_dns_servers = selected.addresses();
+            if let Some(selected) = &selected {
+                tun_config.hijack_dns_servers = selected.bait_addresses();
             }
         }
         backend.prepare(&tun_config).map_err(map_tun)?;
@@ -400,13 +393,21 @@ impl CaptureController {
                 // Diagnostic would race its ports or obscure RecoveryRequired.
                 if !outstanding && core.state().status == CoreStatus::Stopped {
                     let _ = self.rewrite_config(settings, CaptureIntent::Diagnostic);
-                    let core_paths = build_core_paths_best_effort(&self.paths, settings, binary);
-                    if !wait_for_core_ports_released(settings) {
-                        tracing::warn!(
-                            "enable_tun: core ports still occupied before diagnostic restart"
-                        );
+                    match super::port_release::release_for_restart(settings, &binary, || {
+                        backend.stop_elevated_core().map_err(map_tun)
+                    }) {
+                        Ok(()) => {
+                            let core_paths =
+                                build_core_paths_best_effort(&self.paths, settings, binary);
+                            let _ = core.start(&core_paths);
+                        }
+                        Err(release_err) => {
+                            tracing::warn!(
+                                error = %release_err.message,
+                                "enable_tun: diagnostic core not started; listen port still blocked"
+                            );
+                        }
                     }
-                    let _ = core.start(&core_paths);
                 }
                 // Check journal ownership before PermissionRequired so an
                 // error after a partial mutation always fails closed.
@@ -433,7 +434,7 @@ impl CaptureController {
         core: &mut dyn CoreHandle,
         binary: PathBuf,
         backend: &mut dyn TunBackend,
-    ) -> Result<(Option<String>, Option<ice_config::SelectedDot>), AppError> {
+    ) -> Result<(Option<String>, Option<ice_config::TunDnsPlan>), AppError> {
         let journal = TunJournal::new(
             self.inner
                 .lock()
@@ -446,26 +447,13 @@ impl CaptureController {
         journal.save(&self.paths.tun_state()).map_err(map_tun)?;
 
         // Choose resolvers before the elevated core installs routes, so the
-        // probe uses the physical default route. A total miss stops here,
-        // before any system DNS change.
-        let platform = host_platform();
-        let needs_resolvers =
-            settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
-        let selected = if needs_resolvers {
-            match crate::dot_probe::dot_resolvers_for_tun() {
-                Ok(selected) => Some(selected),
-                Err(err) => {
-                    self.journal_clean("DNS resolver probe failed; nothing was mutated")?;
-                    return Err(err);
-                }
-            }
-        } else {
-            None
-        };
+        // probe uses the physical default route. A miss does not stop TUN:
+        // hijacked queries then leave through the proxy.
+        let selected = tun_dns_plan(settings, backend);
         let mut tun_config = tun_config_from_settings(settings);
         if settings.tun.dns_hijack {
-            if let Some(selected) = selected {
-                tun_config.hijack_dns_servers = selected.addresses();
+            if let Some(selected) = &selected {
+                tun_config.hijack_dns_servers = selected.bait_addresses();
             }
         }
 
@@ -492,7 +480,8 @@ impl CaptureController {
         if let Some(name) = &resolved_name {
             tun_settings.tun.interface_name = Some(name.clone());
         }
-        let rewritten = self.rewrite_config_with_dot(&tun_settings, CaptureIntent::Tun, selected);
+        let rewritten =
+            self.rewrite_config_with_dot(&tun_settings, CaptureIntent::Tun, selected.clone());
         if let Err(err) = rewritten {
             self.journal_clean("tun config generation failed; nothing was mutated")?;
             return Err(err);
@@ -506,12 +495,15 @@ impl CaptureController {
             return Err(AppError::from(err));
         }
 
-        // The app's own clash API `/traffic` stream can keep the ports in
-        // CLOSE_WAIT right after the previous core's shutdown; wait for them
-        // to be bindable so the elevated core's fresh bind cannot fail with
-        // `bind: address already in use` (macOS loopback behavior).
-        if !wait_for_core_ports_released(&tun_settings) {
-            tracing::warn!("enable_tun: core ports still occupied after core stop");
+        // Bind before the elevated core starts. This install's leftover
+        // sing-box is stopped; another program is reported by name and pid;
+        // only a port with no listener is retried. A failed probe does not
+        // apply TUN.
+        if let Err(err) = super::port_release::release_for_restart(&tun_settings, &binary, || {
+            backend.stop_elevated_core().map_err(map_tun)
+        }) {
+            self.journal_clean("listen ports still blocked; elevated core was not started")?;
+            return Err(err);
         }
 
         // The backend starts the elevated core with config.json (coordinator)
@@ -813,16 +805,31 @@ impl CaptureController {
         if restart_diagnostic {
             tracing::info!("disable_tun: regenerating diagnostic config and restarting core");
             self.rewrite_config(settings, CaptureIntent::Diagnostic)?;
+            // Bind first. This install's leftover sing-box is stopped; another
+            // program is reported by name and pid; only a port with no listener
+            // is retried. A failed probe does not start the core.
+            super::port_release::release_for_restart(settings, &binary, || {
+                backend.stop_elevated_core().map_err(map_tun)
+            })?;
             let core_paths = build_core_paths(&self.paths, settings, binary)?;
-            // The app's own clash API `/traffic` stream can still hold the
-            // clash port in CLOSE_WAIT right after the elevated core's
-            // shutdown; wait for the ports to be bindable again before the
-            // restart (macOS would otherwise fail the fresh bind).
-            if !wait_for_core_ports_released(settings) {
-                tracing::warn!("disable_tun: core ports still occupied after restore");
-            }
             core.start(&core_paths).map_err(AppError::from)?;
         }
         Ok(())
     }
+}
+
+fn tun_dns_plan(
+    settings: &AppSettings,
+    backend: &dyn TunBackend,
+) -> Option<ice_config::TunDnsPlan> {
+    let platform = host_platform();
+    let needs_resolvers = settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
+    if !needs_resolvers {
+        return None;
+    }
+    let mut plan = crate::dot_probe::dot_resolvers_for_tun();
+    if let ice_config::TunDnsPlan::ViaProxy { bootstrap } = &mut plan {
+        *bootstrap = backend.direct_dns_bootstrap();
+    }
+    Some(plan)
 }

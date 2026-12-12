@@ -796,7 +796,16 @@ export function Home({
       : effectiveConfiguredTun
         ? t("home.power.startTun")
         : t("home.power.startSystem");
-  const powerLabel = proxyOn ? t("home.power.stop") : t("home.power.start");
+  // The port wait blocks the click. A live TUN ↔ system-proxy flip says
+  // "switching"; a cold start of the proxy service says "starting".
+  const captureSwitching = settingsSaving && tunOverride !== null && proxyOn;
+  const powerLabel = captureSwitching
+    ? t("home.power.switching")
+    : pending && !proxyOn
+      ? t("home.power.starting")
+      : proxyOn
+        ? t("home.power.stop")
+        : t("home.power.start");
   const activeBackendTun = proxyOn ? tunActive : effectiveConfiguredTun;
   const proxyBackendLabel = activeBackendTun
     ? t("home.backend.tun")

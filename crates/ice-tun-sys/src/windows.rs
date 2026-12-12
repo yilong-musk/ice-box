@@ -1061,6 +1061,13 @@ impl WindowsTunBackend {
 }
 
 impl TunBackend for WindowsTunBackend {
+    fn direct_dns_bootstrap(&self) -> Vec<String> {
+        let Ok(entries) = self.host.dns_v4_servers() else {
+            return Vec::new();
+        };
+        crate::backend::bootstrap_dns_addresses(entries.into_iter().flat_map(|entry| entry.servers))
+    }
+
     fn capability(&self) -> TunCapability {
         TunCapability {
             supported: true,

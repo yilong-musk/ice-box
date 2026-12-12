@@ -70,13 +70,40 @@ echo "SHA-256 ok: $ASSET"
 dest="$OUT_ROOT/$ICE_TARGET_DIR"
 mkdir -p "$dest"
 
+# windows-2025 image 20261207 has no unzip on PATH. bsdtar reads zip; GNU tar
+# does not, so tar is used only after it can list the archive.
+extract_zip() {
+  local archive="$1"
+  local dest="$2"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$archive" -d "$dest"
+    return
+  fi
+  if tar -tf "$archive" >/dev/null 2>&1; then
+    tar -xf "$archive" -C "$dest"
+    return
+  fi
+  local seven=""
+  if command -v 7z >/dev/null 2>&1; then
+    seven="$(command -v 7z)"
+  elif [[ -x "/c/Program Files/7-Zip/7z.exe" ]]; then
+    seven="/c/Program Files/7-Zip/7z.exe"
+  fi
+  if [[ -n "$seven" ]]; then
+    "$seven" x -y "-o${dest}" "$archive" >/dev/null
+    return
+  fi
+  echo "need unzip, bsdtar, or 7z to extract $archive" >&2
+  exit 1
+}
+
 case "$ASSET" in
   *.tar.gz)
     tar -xzf "$TMP/sb.archive" -C "$TMP"
     src="$(find "$TMP" -type f -name "$ICE_BIN" | head -n 1)"
     ;;
   *.zip)
-    unzip -q "$TMP/sb.archive" -d "$TMP"
+    extract_zip "$TMP/sb.archive" "$TMP"
     src="$(find "$TMP" -type f -name "$ICE_BIN" | head -n 1)"
     ;;
 esac
