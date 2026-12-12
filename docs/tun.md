@@ -82,11 +82,13 @@ into `ice-config` or the UI.
   `ForeignJournal` (belongs to another installation; nothing was touched).
 - `stop_elevated_core` reclaims an orphaned root-owned core so it cannot hold
   the inbound / Clash API ports and make the next start fail with
-  `bind: address already in use`. Before the diagnostic core binds again, a
-  listener that is this install's sing-box is stopped; another program is
+  `bind: address already in use`. The same port release runs before the
+  elevated core binds, before a diagnostic restart, and during recovery.
+  A listener that is this install's sing-box is stopped; another program is
   reported by name and pid; a port with no listener is retried until it can
   be bound, for up to the kernel TCP close window (60s). The core is not
-  started while that bind still fails.
+  started while that bind still fails. A failed TUN enable still reports the
+  original error and skips the diagnostic restart when the port stays blocked.
   `reapply_dns_if_stale` repairs system DNS that drifted after wake or a
   network change while adapter and routes stayed intact.
 

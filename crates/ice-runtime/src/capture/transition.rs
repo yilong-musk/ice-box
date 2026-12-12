@@ -400,13 +400,21 @@ impl CaptureController {
                 // Diagnostic would race its ports or obscure RecoveryRequired.
                 if !outstanding && core.state().status == CoreStatus::Stopped {
                     let _ = self.rewrite_config(settings, CaptureIntent::Diagnostic);
-                    let core_paths = build_core_paths_best_effort(&self.paths, settings, binary);
-                    if !wait_for_core_ports_released(settings) {
-                        tracing::warn!(
-                            "enable_tun: core ports still occupied before diagnostic restart"
-                        );
+                    match super::port_release::release_for_restart(settings, &binary, || {
+                        backend.stop_elevated_core().map_err(map_tun)
+                    }) {
+                        Ok(()) => {
+                            let core_paths =
+                                build_core_paths_best_effort(&self.paths, settings, binary);
+                            let _ = core.start(&core_paths);
+                        }
+                        Err(release_err) => {
+                            tracing::warn!(
+                                error = %release_err.message,
+                                "enable_tun: diagnostic core not started; listen port still blocked"
+                            );
+                        }
                     }
-                    let _ = core.start(&core_paths);
                 }
                 // Check journal ownership before PermissionRequired so an
                 // error after a partial mutation always fails closed.
@@ -506,12 +514,15 @@ impl CaptureController {
             return Err(AppError::from(err));
         }
 
-        // The app's own clash API `/traffic` stream can keep the ports in
-        // CLOSE_WAIT right after the previous core's shutdown; wait for them
-        // to be bindable so the elevated core's fresh bind cannot fail with
-        // `bind: address already in use` (macOS loopback behavior).
-        if !wait_for_core_ports_released(&tun_settings) {
-            tracing::warn!("enable_tun: core ports still occupied after core stop");
+        // Bind before the elevated core starts. This install's leftover
+        // sing-box is stopped; another program is reported by name and pid;
+        // only a port with no listener is retried. A failed probe does not
+        // apply TUN.
+        if let Err(err) = super::port_release::release_for_restart(&tun_settings, &binary, || {
+            backend.stop_elevated_core().map_err(map_tun)
+        }) {
+            self.journal_clean("listen ports still blocked; elevated core was not started")?;
+            return Err(err);
         }
 
         // The backend starts the elevated core with config.json (coordinator)
@@ -813,15 +824,13 @@ impl CaptureController {
         if restart_diagnostic {
             tracing::info!("disable_tun: regenerating diagnostic config and restarting core");
             self.rewrite_config(settings, CaptureIntent::Diagnostic)?;
-            let mut bins = vec![binary.clone()];
-            bins.extend(crate::orchestrate::elevated_core_binaries());
-            let core_paths = build_core_paths(&self.paths, settings, binary)?;
             // Bind first. This install's leftover sing-box is stopped; another
             // program is reported by name and pid; only a port with no listener
             // is retried. A failed probe does not start the core.
-            release_core_ports_for_restart(settings, &bins, || {
+            super::port_release::release_for_restart(settings, &binary, || {
                 backend.stop_elevated_core().map_err(map_tun)
             })?;
+            let core_paths = build_core_paths(&self.paths, settings, binary)?;
             core.start(&core_paths).map_err(AppError::from)?;
         }
         Ok(())

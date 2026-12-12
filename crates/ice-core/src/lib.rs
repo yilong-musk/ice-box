@@ -1302,7 +1302,12 @@ fn looks_like_windows_image_path(image: &str) -> bool {
         || image.starts_with("//")
 }
 
-fn process_image_string_matches_core(image: &str, core: &Path) -> bool {
+/// Whether `image` names the same executable as `core`.
+///
+/// Canonical paths win. When either path cannot be canonicalized, the
+/// comparison falls back to the path strings, so a replaced or unreadable
+/// copy still matches the binary this install started.
+pub fn process_image_string_matches_core(image: &str, core: &Path) -> bool {
     let image_path = adopt_image_exe_path(image);
     if let (Ok(left), Ok(right)) = (image_path.canonicalize(), core.canonicalize()) {
         return left == right;

@@ -27,8 +27,19 @@ fn temp_paths(label: &str) -> AppPaths {
     paths
 }
 
+fn assign_free_listen_ports(settings: &mut AppSettings) {
+    // Hold both sockets until both ports are known so the second bind cannot
+    // reuse the first. The listeners are dropped before the test runs; the
+    // port release then probes these ports instead of the developer's live
+    // mixed port.
+    let mixed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let clash = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    settings.mixed_port = mixed.local_addr().unwrap().port();
+    settings.clash_api_port = clash.local_addr().unwrap().port();
+}
+
 fn tun_settings(enabled: bool) -> AppSettings {
-    AppSettings {
+    let mut settings = AppSettings {
         tun: TunSettings {
             enabled,
             interface_name: Some("utun420".into()),
@@ -39,7 +50,9 @@ fn tun_settings(enabled: bool) -> AppSettings {
             ..TunSettings::default()
         },
         ..AppSettings::default()
-    }
+    };
+    assign_free_listen_ports(&mut settings);
+    settings
 }
 
 /// Core mock recording lifecycle calls for transition assertions.
@@ -292,7 +305,8 @@ fn controller(paths: &AppPaths) -> CaptureController {
 #[test]
 fn only_tun_enabled_changed_detects_a_desire_flip() {
     let off = tun_settings(false);
-    let on = tun_settings(true);
+    let mut on = off.clone();
+    on.tun.enabled = true;
     assert!(
         only_tun_enabled_changed(&off, &on),
         "flipping tun.enabled alone is routed through the live switch path"
@@ -1237,10 +1251,11 @@ fn transition_commit_failure_rolls_back_and_keeps_pending_record() {
     // Pre-reconciled selected tag: generate_config never re-saves
     // settings mid-transition, so the directory squat below fails exactly
     // the final commit and nothing else.
-    let previous = AppSettings {
+    let mut previous = AppSettings {
         selected_tag: Some("n1".into()),
         ..AppSettings::default()
     };
+    assign_free_listen_ports(&mut previous);
     let candidate = AppSettings {
         selected_tag: Some("n1".into()),
         tun: TunSettings {
