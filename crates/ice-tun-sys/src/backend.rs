@@ -162,6 +162,33 @@ pub trait TunBackend {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 
     fn attach_journal(&mut self, _path: std::path::PathBuf) {}
+
+    /// Resolvers already configured on the host, used only to resolve proxy
+    /// server names when no public resolver returned a genuine answer.
+    ///
+    /// Loopback stubs are dropped: querying them makes another process send
+    /// port 53 into the TUN and back into the DNS engine.
+    fn direct_dns_bootstrap(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Keep at most two non-loopback IP resolvers.
+pub fn bootstrap_dns_addresses(servers: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for server in servers {
+        let Ok(ip) = server.parse::<std::net::IpAddr>() else {
+            continue;
+        };
+        if ip.is_loopback() || ip.is_unspecified() || out.contains(&server) {
+            continue;
+        }
+        out.push(server);
+        if out.len() == 2 {
+            break;
+        }
+    }
+    out
 }
 
 /// Shared granular journal update used by all TUN backends.

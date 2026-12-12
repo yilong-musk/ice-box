@@ -1865,6 +1865,8 @@ fn saving_tun_enabled_while_system_proxy_is_live_switches_transactionally() {
     let mut settings = current_settings(&paths).unwrap();
     settings.tun.interface_name = Some("utun420".into());
     settings.proxy_service_enabled = true;
+    settings.mixed_port = crate::free_loopback_port();
+    settings.clash_api_port = crate::free_loopback_port();
     persist_settings(&paths.settings(), &settings, host_platform()).unwrap();
     state.capture.set_system_proxy_active().unwrap();
 

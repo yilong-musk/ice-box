@@ -693,8 +693,8 @@ mod tests {
             CaptureController::with_backend_for_tests(state.paths.clone(), Box::new(backend));
 
         let settings = ice_config::AppSettings {
-            mixed_port: 17890,
-            clash_api_port: 19090,
+            mixed_port: crate::free_loopback_port(),
+            clash_api_port: crate::free_loopback_port(),
             tun: ice_config::TunSettings {
                 enabled: true,
                 interface_name: Some("utun420".into()),

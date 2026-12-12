@@ -4659,6 +4659,89 @@ fn route_geo_rule_with_rule_set_is_dropped_not_widened() {
 }
 
 #[test]
+fn macos_tun_rewrites_local_dns_instead_of_following_system_dns() {
+    let cfg = build_runtime_config_with_dot(
+        &BuildInput {
+            template: LocalTemplate {
+                tun: TunSettings {
+                    enabled: true,
+                    interface_name: Some("utun200".into()),
+                    ..TunSettings::default()
+                },
+                ..LocalTemplate::default()
+            },
+            profile: Arc::new(NormalizedProfile::from_nodes_only(vec![socks("a")])),
+            selected_tag: None,
+            geoip_rule_set_dir: None,
+            rule_set_cache_dir: None,
+            group_selections: GroupSelections::new(),
+            rule_overrides: RuleOverrides::default(),
+            capture_intent: CaptureIntent::Tun,
+            tun_exclude_package: None,
+            shared_root: None,
+            platform: HostPlatform::MacOs,
+        },
+        TunDnsPlan::Direct(SelectedDot::fallback()),
+    )
+    .unwrap()
+    .to_json_value()
+    .unwrap();
+    let servers = cfg["dns"]["servers"].as_array().unwrap();
+    assert!(servers.iter().all(|server| server["type"] != "local"));
+    assert_eq!(servers[0]["type"], "tls");
+    assert_eq!(servers[0]["server"], "1.1.1.1");
+    assert_eq!(cfg["route"]["default_domain_resolver"], "local");
+}
+
+#[test]
+fn tun_without_a_genuine_resolver_sends_hijacked_dns_through_the_proxy() {
+    let cfg = build_runtime_config_with_dot(
+        &BuildInput {
+            template: LocalTemplate {
+                tun: TunSettings {
+                    enabled: true,
+                    interface_name: Some("utun200".into()),
+                    ..TunSettings::default()
+                },
+                ..LocalTemplate::default()
+            },
+            profile: Arc::new(NormalizedProfile::from_nodes_only(vec![socks("a")])),
+            selected_tag: None,
+            geoip_rule_set_dir: None,
+            rule_set_cache_dir: None,
+            group_selections: GroupSelections::new(),
+            rule_overrides: RuleOverrides::default(),
+            capture_intent: CaptureIntent::Tun,
+            tun_exclude_package: None,
+            shared_root: None,
+            platform: HostPlatform::MacOs,
+        },
+        TunDnsPlan::ViaProxy {
+            bootstrap: vec!["223.5.5.5".into(), "127.0.0.1".into()],
+        },
+    )
+    .unwrap()
+    .to_json_value()
+    .unwrap();
+    assert_eq!(cfg["dns"]["final"], "dns-proxy");
+    let servers = cfg["dns"]["servers"].as_array().unwrap();
+    assert!(servers.iter().all(|server| server["type"] != "local"));
+    let bootstrap = servers
+        .iter()
+        .find(|server| server["tag"] == "dns-bootstrap")
+        .unwrap();
+    assert_eq!(bootstrap["server"], "223.5.5.5");
+    assert!(bootstrap.get("detour").is_none());
+    let proxy = servers
+        .iter()
+        .find(|server| server["tag"] == "dns-proxy")
+        .unwrap();
+    assert_eq!(proxy["detour"], "proxy");
+    assert_eq!(proxy["server"], "1.1.1.1");
+    assert_eq!(cfg["route"]["default_domain_resolver"], "dns-bootstrap");
+}
+
+#[test]
 fn linux_tun_rewrites_local_dns_server_to_dot_and_sets_default_domain_resolver() {
     let mut profile = NormalizedProfile::from_nodes_only(vec![socks("a")]);
     profile.dns = Some(json!({

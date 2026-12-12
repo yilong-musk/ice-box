@@ -124,18 +124,22 @@ bypass policy. Rule ordering is significant; see the
   not silently take ownership). DNS is captured by the explicit `hijack-dns`
   route rules.
 - With `dns_hijack`, set the primary service's DNS to public resolvers so
-  queries enter TUN instead of staying on a LAN resolver. The addresses are
-  the first DNS-over-TLS resolvers that answer a one-second probe, in this
+  queries enter TUN instead of staying on a LAN resolver. Those addresses are
+  bait: the core answers the hijacked query itself. The probe runs before
+  routes are installed and keeps the first two resolvers that return a genuine
+  `dns.google` answer (`8.8.8.8` or `8.8.4.4`, and no other A record), in this
   order: Cloudflare `1.1.1.1`, Quad9 `9.9.9.9`, Google `8.8.8.8`, AdGuard
-  `94.140.14.14`, Mullvad `194.242.2.2`, AliDNS `223.5.5.5`, DNSPod
-  `1.12.12.12`. The first five are global, region-neutral providers and win
-  whenever they answer, so the default carries no territorial preference.
-  AliDNS and DNSPod are installed only when no earlier handshake succeeds.
-  The probe runs before the core installs routes. If it cannot start,
-  Cloudflare and Quad9 are used. If none answer, TUN setup stops before any
-  DNS change. Journal the previous DNS and compare before restoring it. Core
-  process bypass precedes DNS hijack to prevent the core's own DNS requests
-  from looping.
+  `94.140.14.14`, Mullvad `194.242.2.2`. DNS-over-TLS wins for a resolver.
+  Plain UDP/53 counts only when TLS did not return a genuine answer. A forged
+  address does not count. If the probe cannot start, Cloudflare and Quad9
+  over TLS are used. If every candidate misses, TUN still starts: hijacked
+  queries use DNS-over-TLS to `1.1.1.1` through the selected proxy, and the
+  resolvers that were already configured on the host resolve proxy server
+  names directly. The bait addresses are still Cloudflare and Quad9. On macOS
+  the core dials the chosen resolver directly, the same way Linux does, so a
+  hijacked query does not follow the bait system DNS. Journal the previous
+  DNS and compare before restoring it. Core process bypass precedes DNS
+  hijack to prevent the core's own DNS requests from looping.
 - Before starting the elevated core, wait until `0.0.0.0` resolves to a
   physical NIC (not a leftover `utun`) and pin that name as
   `route.default_interface` with `auto_detect_interface: false`. Launch restore
@@ -251,7 +255,8 @@ by the manual acceptance script in [testing.md](testing.md#live-tests).
   `tun-in`) exclude `ice-box`, `sing-box`, and `ice-box-cli` so direct origin
   probes, subscription fetches, and update checks avoid routing loops while
   `mixed-in` probes still follow proxy rules.
-- With `dns_hijack`, system DNS is set to the same probed resolvers as macOS.
+- With `dns_hijack`, system DNS is set to the same bait addresses as macOS,
+  and the core answers from the same probed resolver or proxy detour.
   The probe runs before routes are installed.
   - When `systemd-resolved` is active **and** `/etc/resolv.conf` routes through
     its stub listener (`stub-resolv.conf` symlink or `127.0.0.53`/`127.0.0.54`),

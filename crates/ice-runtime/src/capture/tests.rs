@@ -447,7 +447,7 @@ fn enable_tun_rejects_when_system_proxy_active() {
 }
 
 #[test]
-fn enable_tun_stops_before_mutation_when_no_resolver_answers() {
+fn enable_tun_uses_proxy_dns_when_no_resolver_answers() {
     let paths = temp_paths("enable-dot-none");
     seed_subscription(&paths);
     let c = controller(&paths);
@@ -455,21 +455,21 @@ fn enable_tun_stops_before_mutation_when_no_resolver_answers() {
     let mut settings = tun_settings(true);
     settings.tun.dns_hijack = true;
     let _guard = crate::dot_probe::TestDotProbe::set(crate::dot_probe::DotProbeStatus::NoneReached);
-    let err = c
-        .enable_tun(&settings, &mut core, PathBuf::from("/bin/true"))
-        .expect_err("probe");
-    assert_eq!(err.code, "tun.apply_failed");
-    assert!(
-        err.message.contains("DNS-over-TLS"),
-        "unexpected error: {}",
-        err.message
-    );
-    let journal = TunJournal::load(&paths.tun_state()).unwrap().unwrap();
-    assert_eq!(journal.state, JournalState::Clean, "nothing was mutated");
-    assert!(journal.dns_before.is_none() && journal.dns_after.is_none());
-    assert_eq!(core.stop_calls.get(), 0, "the core stays up");
-    assert_eq!(c.tun_status(), TunStatus::Error);
-    assert_eq!(c.active_backend(), TrafficCapture::Inactive);
+    c.enable_tun(&settings, &mut core, PathBuf::from("/bin/true"))
+        .expect("missing public resolvers still start TUN");
+    let config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(paths.config()).unwrap()).unwrap();
+    assert_eq!(config["dns"]["final"], "dns-proxy");
+    let proxy = config["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|server| server["tag"] == "dns-proxy")
+        .expect("detoured resolver");
+    assert_eq!(proxy["server"], "1.1.1.1");
+    assert_eq!(proxy["detour"], "proxy");
+    assert_ne!(config["route"]["default_domain_resolver"], "dns-proxy");
+    assert_eq!(c.tun_status(), TunStatus::Enabled);
     let _ = fs::remove_dir_all(paths.root());
 }
 
@@ -905,8 +905,13 @@ fn transition_failure_rolls_back_old_backend_and_clears_pending() {
     let mut failing = FakeTunBackend::new(OWNER);
     failing.faults.fail_apply_after_mutations = Some(0);
     let c = CaptureController::with_backend_for_tests(paths.clone(), Box::new(failing));
-    let previous = AppSettings::default();
     let candidate = tun_settings(true);
+    // Rollback restarts the diagnostic core on the previous ports.
+    let previous = AppSettings {
+        mixed_port: candidate.mixed_port,
+        clash_api_port: candidate.clash_api_port,
+        ..AppSettings::default()
+    };
     let mut core = TrackCore::running();
     let proxy = TrackProxy::default();
 

@@ -41,8 +41,8 @@ pub use bundled_rule_set::{
 pub use clash_secret::ensure_clash_api_secret;
 pub use custom_rule::validate_custom_rule_value;
 pub use dot_resolver::{
-    select_dot_resolvers, DotResolver, SelectedDot, BUILTIN_DOT_ANCHOR_FIELD, DOT_CANDIDATES,
-    FALLBACK_DOT_RESOLVERS,
+    select_dot_resolvers, DotResolver, ResolverDial, SelectedDot, TunDnsPlan,
+    BUILTIN_DOT_ANCHOR_FIELD, DOT_CANDIDATES, FALLBACK_DOT_RESOLVERS,
 };
 pub use error::{AppError, ErrorCode};
 pub use favorites::{

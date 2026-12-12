@@ -241,18 +241,11 @@ impl CaptureController {
                 "core is not running; cannot enable TUN capture",
             ));
         }
-        let platform = host_platform();
-        let needs_resolvers =
-            settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
-        let selected = if needs_resolvers {
-            Some(crate::dot_probe::dot_resolvers_for_tun()?)
-        } else {
-            None
-        };
+        let selected = tun_dns_plan(settings, &**backend);
         let mut tun_config = tun_config_from_settings(settings);
         if settings.tun.dns_hijack {
-            if let Some(selected) = selected {
-                tun_config.hijack_dns_servers = selected.addresses();
+            if let Some(selected) = &selected {
+                tun_config.hijack_dns_servers = selected.bait_addresses();
             }
         }
         backend.prepare(&tun_config).map_err(map_tun)?;
@@ -441,7 +434,7 @@ impl CaptureController {
         core: &mut dyn CoreHandle,
         binary: PathBuf,
         backend: &mut dyn TunBackend,
-    ) -> Result<(Option<String>, Option<ice_config::SelectedDot>), AppError> {
+    ) -> Result<(Option<String>, Option<ice_config::TunDnsPlan>), AppError> {
         let journal = TunJournal::new(
             self.inner
                 .lock()
@@ -454,26 +447,13 @@ impl CaptureController {
         journal.save(&self.paths.tun_state()).map_err(map_tun)?;
 
         // Choose resolvers before the elevated core installs routes, so the
-        // probe uses the physical default route. A total miss stops here,
-        // before any system DNS change.
-        let platform = host_platform();
-        let needs_resolvers =
-            settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
-        let selected = if needs_resolvers {
-            match crate::dot_probe::dot_resolvers_for_tun() {
-                Ok(selected) => Some(selected),
-                Err(err) => {
-                    self.journal_clean("DNS resolver probe failed; nothing was mutated")?;
-                    return Err(err);
-                }
-            }
-        } else {
-            None
-        };
+        // probe uses the physical default route. A miss does not stop TUN:
+        // hijacked queries then leave through the proxy.
+        let selected = tun_dns_plan(settings, backend);
         let mut tun_config = tun_config_from_settings(settings);
         if settings.tun.dns_hijack {
-            if let Some(selected) = selected {
-                tun_config.hijack_dns_servers = selected.addresses();
+            if let Some(selected) = &selected {
+                tun_config.hijack_dns_servers = selected.bait_addresses();
             }
         }
 
@@ -500,7 +480,8 @@ impl CaptureController {
         if let Some(name) = &resolved_name {
             tun_settings.tun.interface_name = Some(name.clone());
         }
-        let rewritten = self.rewrite_config_with_dot(&tun_settings, CaptureIntent::Tun, selected);
+        let rewritten =
+            self.rewrite_config_with_dot(&tun_settings, CaptureIntent::Tun, selected.clone());
         if let Err(err) = rewritten {
             self.journal_clean("tun config generation failed; nothing was mutated")?;
             return Err(err);
@@ -835,4 +816,20 @@ impl CaptureController {
         }
         Ok(())
     }
+}
+
+fn tun_dns_plan(
+    settings: &AppSettings,
+    backend: &dyn TunBackend,
+) -> Option<ice_config::TunDnsPlan> {
+    let platform = host_platform();
+    let needs_resolvers = settings.tun.dns_hijack || platform.is_windows() || platform.is_linux();
+    if !needs_resolvers {
+        return None;
+    }
+    let mut plan = crate::dot_probe::dot_resolvers_for_tun();
+    if let ice_config::TunDnsPlan::ViaProxy { bootstrap } = &mut plan {
+        *bootstrap = backend.direct_dns_bootstrap();
+    }
+    Some(plan)
 }
